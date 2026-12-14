@@ -1430,7 +1430,6 @@ class MinimapOverlay:
         self._panning = False
         self.live_status = "off"
         self.vitals: Optional[dict] = None
-        self._vitals_delta: dict = {}
         self.ui = self._ui_cfg()
         self._settings_win: Optional[tk.Toplevel] = None
         self._game_seen: Optional[bool] = None
@@ -3320,50 +3319,35 @@ class MinimapOverlay:
         bold_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
                                  "Fonts", "segoeuib.ttf")
         try:
-            name_font = ImageFont.truetype(bold_path, 11 * scale)
-            big_font = ImageFont.truetype(bold_path, 24 * scale)
-            unit_font = ImageFont.truetype(bold_path, 11 * scale)
-            delta_font = ImageFont.truetype(bold_path, 12 * scale)
+            name_font = ImageFont.truetype(bold_path, 13 * scale)
+            big_font = ImageFont.truetype(bold_path, 30 * scale)
+            unit_font = ImageFont.truetype(bold_path, 13 * scale)
         except Exception:
-            name_font = self._pil_font(11 * scale, bold=True)
-            big_font = self._pil_font(24 * scale, bold=True)
-            unit_font = self._pil_font(11 * scale, bold=True)
-            delta_font = self._pil_font(12 * scale, bold=True)
+            name_font = self._pil_font(13 * scale, bold=True)
+            big_font = self._pil_font(30 * scale, bold=True)
+            unit_font = self._pil_font(13 * scale, bold=True)
 
         percent = None if value is None else value * 100.0
         big_text = "—" if percent is None else f"{percent:.0f}"
         big_x = 35 + name_font.getlength(name) / scale + 7
-        delta = self._vitals_delta.get(key) if hasattr(self, "_vitals_delta") else None
-        delta_text = ""
-        delta_color = (240, 163, 192)
-        if delta is not None and abs(delta) >= 0.05:
-            delta_text = f"{delta:+.1f}".replace(".", ",")
-            delta_color = (240, 163, 192) if delta < 0 else (142, 240, 176)
 
         shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.text((35 * scale + scale, 5 * scale + scale), name,
+        shadow_draw.text((35 * scale + scale, 6 * scale + scale), name,
                          font=name_font, fill=(0, 0, 0, 190))
-        shadow_draw.text((big_x * scale + scale, 3 * scale + scale), big_text,
+        shadow_draw.text((big_x * scale + scale, 1 * scale + scale), big_text,
                          font=big_font, fill=(0, 0, 0, 190))
-        if delta_text:
-            shadow_draw.text(((width - 6) * scale + scale, 6 * scale + scale),
-                             delta_text, font=delta_font, fill=(0, 0, 0, 160),
-                             anchor="ra")
         shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
         image.paste(shadow, (0, 0), shadow)
         draw = ImageDraw.Draw(image)
-        draw.text((35 * scale, 5 * scale), name, font=name_font,
+        draw.text((35 * scale, 6 * scale), name, font=name_font,
                   fill=(226, 201, 245))
-        draw.text((big_x * scale, 3 * scale), big_text, font=big_font,
+        draw.text((big_x * scale, 1 * scale), big_text, font=big_font,
                   fill=(255, 255, 255))
         if percent is not None:
             draw.text((big_x * scale + big_font.getlength(big_text) + 2 * scale,
-                       13 * scale), "%", font=unit_font,
+                       12 * scale), "%", font=unit_font,
                       fill=(196, 168, 220))
-        if delta_text:
-            draw.text(((width - 6) * scale, 6 * scale), delta_text,
-                      font=delta_font, fill=delta_color, anchor="ra")
 
         x1, y1 = 8 * scale, 38 * scale
         x2, y2 = (width - 6) * scale, 49 * scale
@@ -4108,17 +4092,7 @@ class MinimapOverlay:
             threading.Thread(target=self._auto_cookie, daemon=True).start()
         if vitals is not None and vitals is not self._vitals_seen:
             self._vitals_seen = vitals
-            previous = self.vitals or {}
-            parsed = self._parse_vitals(vitals)
-            deltas = {}
-            now = time.time()
-            for stat_key, stat_value in (parsed or {}).items():
-                old = previous.get(stat_key)
-                if stat_value is not None and old is not None:
-                    deltas[stat_key] = (stat_value - old) * 100.0
-            self._vitals_delta = deltas
-            self._vitals_delta_at = now
-            self.vitals = parsed
+            self.vitals = self._parse_vitals(vitals)
             changed = True
         if changed:
             self.render()
