@@ -324,6 +324,7 @@ DEFAULTS: dict = {
         "stats": {"health": True, "stamina": False, "thirst": False, "hunger": False},
         "style": "bars",
         "position": "caption",
+        "show_stats": True,
     },
     "hud": {
         "enabled": True,
@@ -1193,12 +1194,16 @@ class MinimapOverlay:
         return [spec for spec in self.STATS if stats.get(spec[0])]
 
     def _panel_height(self) -> int:
+        if not self.ui.get("show_stats", True):
+            return 0
         if self.ui.get("position") != "panel":
             return 0
         count = len(self._selected_stats())
         return count * 16 + 8 if count else 0
 
     def _win_height(self) -> int:
+        if not self.ui.get("show_stats", True):
+            return self.size
         if self.ui.get("position") == "panel":
             return self.size + self._panel_height()
         return self.size + CAPTION_H
@@ -1355,7 +1360,7 @@ class MinimapOverlay:
         win_h = self._win_height()
         out_w = max(120, int(width))
         out_h = max(100, int(round(win_h * out_w / s)))
-        left, top, z = self._view()
+        left, top, z = 0.0, 0.0, 1.0
         iw, ih = self._img.size
         box = (int(left * iw), int(top * ih),
                int((left + 1.0 / z) * iw), int((top + 1.0 / z) * ih))
@@ -1384,8 +1389,11 @@ class MinimapOverlay:
                              fill="#00e5ff", outline="#ffffff")
 
         small = self._pil_font(max(6, int(7.5 * k)))
-        panel = self.ui.get("position") == "panel"
+        show_stats = bool(self.ui.get("show_stats", True))
+        panel = show_stats and self.ui.get("position") == "panel"
         stats = self._selected_stats()
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
+                 "hunger": "Еда"}
 
         def value_of(key: str) -> Optional[float]:
             return self._stat_value(key)
@@ -1416,7 +1424,7 @@ class MinimapOverlay:
                           fill=(215, 226, 238), anchor="ra")
             draw.text((out_w - max(4, int(6 * k)), out_w - max(3, int(4 * k))),
                       "F9", font=small, fill=(95, 114, 133), anchor="rs")
-        else:
+        elif show_stats:
             cap_h = max(18, int(26 * k))
             draw.rectangle([0, out_w, out_w, out_w + cap_h], fill=(16, 22, 29))
             if stats:
@@ -1446,6 +1454,71 @@ class MinimapOverlay:
         border = (55, 214, 122) if self.interactive else (27, 37, 48)
         draw.rectangle([0, 0, out_w - 1, out_h - 1], outline=border)
         return image
+
+    def _stats_preview_image(self, width: int = 320) -> "Image.Image":
+        """Превью полосы/панели статов для вкладки «Статы»."""
+        stats = self._selected_stats()
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
+                 "hunger": "Еда"}
+        show = bool(self.ui.get("show_stats", True))
+        panel = show and self.ui.get("position") == "panel"
+        scale = 4
+        row_h = 26
+        height = (len(stats) * row_h + 14) if panel else 42
+        if not show:
+            height = 42
+        image = Image.new("RGBA", (width * scale, height * scale),
+                          (20, 16, 32, 255))
+        draw = ImageDraw.Draw(image)
+        small = self._pil_font(9 * scale)
+        if not show:
+            draw.text((10 * scale, height * scale // 2),
+                      "Статы под картой выключены", font=small,
+                      fill=(143, 134, 168, 255), anchor="lm")
+        elif panel:
+            for i, (key, label, color) in enumerate(stats):
+                y = 8 + i * row_h
+                draw.text((10 * scale, y * scale), names.get(key, label),
+                          font=small,
+                          fill=(196, 186, 214, 255))
+                value = self._stat_value(key)
+                pct = "—" if value is None else f"{int(round(value * 100))}%"
+                draw.text(((width - 8) * scale, y * scale), pct, font=small,
+                          fill=(240, 234, 255, 255), anchor="ra")
+                bx, by = 44 * scale, (y + 12) * scale
+                bw = (width - 90) * scale
+                draw.rounded_rectangle([bx, by, bx + bw, by + 5 * scale],
+                                       radius=2 * scale,
+                                       fill=(255, 255, 255, 28))
+                if value:
+                    filled = int(bw * value)
+                    draw.rounded_rectangle(
+                        [bx, by, bx + max(2, filled), by + 5 * scale],
+                        radius=2 * scale, fill=color)
+        else:
+            if stats:
+                area = width - 20
+                item_w = area / len(stats)
+                for i, (key, label, color) in enumerate(stats):
+                    x = 10 + i * item_w
+                    value = self._stat_value(key)
+                    pct = "—" if value is None else f"{int(round(value * 100))}%"
+                    draw.text((x * scale, 10 * scale), names.get(key, label),
+                              font=small,
+                              fill=(196, 186, 214, 255))
+                    draw.text(((x + item_w - 4) * scale, 10 * scale), pct,
+                              font=small, fill=(240, 234, 255, 255),
+                              anchor="ra")
+                    bx, by = (x + 16) * scale, 24 * scale
+                    bw = (item_w - 24) * scale
+                    draw.rounded_rectangle([bx, by, bx + bw, by + 6 * scale],
+                                           radius=3 * scale,
+                                           fill=(255, 255, 255, 28))
+                    if value:
+                        draw.rounded_rectangle(
+                            [bx, by, bx + max(3, bw * value), by + 6 * scale],
+                            radius=3 * scale, fill=color)
+        return image.resize((width, height), Image.LANCZOS)
 
     @staticmethod
     def _pil_font(px: int, bold: bool = False) -> "ImageFont.FreeTypeFont":
@@ -1809,6 +1882,8 @@ class MinimapOverlay:
 
     def _draw_caption(self) -> None:
         c = self.canvas
+        if not self.ui.get("show_stats", True):
+            return
         if self.ui.get("position") == "panel":
             y0 = self.size
             c.create_rectangle(0, y0, self.size, self._win_height(),
@@ -1928,6 +2003,16 @@ class MinimapOverlay:
 
     def toggle_interactive(self) -> None:
         self.set_interactive(not self.interactive)
+
+    def _hotkey_edit_mode(self) -> None:
+        if not self.map_started:
+            self._start_map()
+        try:
+            if self._settings_open() and self._settings_win:
+                self._settings_win.withdraw()
+        except Exception:
+            pass
+        self.toggle_interactive()
 
     def resize(self, delta: int) -> None:
         new = max(180, min(900, self.size + delta))
@@ -2470,6 +2555,10 @@ class MinimapOverlay:
             if not win.winfo_exists():
                 return
             draw_preview()
+            try:
+                self._draw_stats_preview()
+            except Exception:
+                pass
             win.after(300, preview_loop)
 
         # --- «Статы» ---
@@ -2510,6 +2599,32 @@ class MinimapOverlay:
 
         toggle_row(look_card, "Отдельной панелью", self._pos_switch_var,
                    switch_position)
+        self._show_stats_var = tk.BooleanVar(
+            value=bool(self.ui.get("show_stats", True)))
+        toggle_row(look_card, "Показывать статы под картой",
+                   self._show_stats_var, self._apply_show_stats)
+
+        stats_preview_card = make_card(sp, "ПРЕДПРОСМОТР")
+        self._stats_preview_canvas = tk.Canvas(
+            stats_preview_card, width=320, height=140, bg=CARD,
+            highlightthickness=0, bd=0)
+        self._stats_preview_canvas.pack(anchor="w")
+
+        def draw_stats_preview() -> None:
+            try:
+                image = self._stats_preview_image(320)
+                self._stats_preview_photo = _pil_photo(
+                    self._stats_preview_canvas, image)
+                self._stats_preview_canvas.configure(
+                    width=image.width, height=image.height)
+                self._stats_preview_canvas.delete("all")
+                self._stats_preview_canvas.create_image(
+                    0, 0, anchor="nw", image=self._stats_preview_photo)
+            except Exception:
+                return
+
+        self._draw_stats_preview = draw_stats_preview
+        draw_stats_preview()
 
         # --- «HUD» ---
         hp_page = pages["HUD"]
@@ -2537,10 +2652,10 @@ class MinimapOverlay:
         hud_stats_row.pack(anchor="w")
         self._hud_stat_vars = {}
         hud_stats = hud.get("stats") or {}
-        for key, label, _color in self.STATS:
+        for key, _label, _color in self.STATS:
             var = tk.BooleanVar(value=bool(hud_stats.get(key)))
             self._hud_stat_vars[key] = var
-            RoundedCheck(hud_stats_row, label, var,
+            RoundedCheck(hud_stats_row, names[key], var,
                          command=self._apply_hud_settings, bg=CARD, fg=TEXT,
                          accent=ACCENT,
                          font=("Segoe UI", 10)).pack(side="left",
@@ -2617,9 +2732,14 @@ class MinimapOverlay:
 
         footer = tk.Frame(sidebar, bg=SIDEBAR)
         footer.pack(side="bottom", fill="x", pady=10, padx=10)
+        RoundedButton(footer, "Выход", command=self.quit, width=170,
+                      height=32, radius=10, bg=SIDEBAR, fill="#3a1030",
+                      hover="#4a153d", fg="#ffb3e6",
+                      font=("Segoe UI Semibold", 9)).pack(anchor="w",
+                                                          pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.7", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.8", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -2824,7 +2944,7 @@ class MinimapOverlay:
         x2, y2 = (width - 4) * scale, 40 * scale
         radius = (y2 - y1) // 2
         draw.rounded_rectangle([x1, y1, x2, y2], radius=radius,
-                               fill=(20, 28, 36, 255))
+                               fill=(255, 255, 255, 26))
         filled = int((x2 - x1) * max(0.0, min(1.0, value or 0.0)))
         if filled > 2:
             gradient = _gradient_image(
@@ -3290,6 +3410,13 @@ class MinimapOverlay:
         self.ui["position"] = str(self._pos_var.get())
         self._apply_ui()
 
+    def _apply_show_stats(self) -> None:
+        self.ui["show_stats"] = bool(self._show_stats_var.get())
+        self.cfg.save()
+        self._place_window()
+        self.render()
+        self._apply_ui()
+
     # -- cookie из браузера -------------------------------------------------- #
 
     def _cookie_profile(self) -> str:
@@ -3747,7 +3874,7 @@ class MinimapOverlay:
         self._ensure_style()
         actions = {
             "toggle_visible": self.toggle_visible,
-            "toggle_interactive": self.toggle_interactive,
+            "toggle_interactive": self._hotkey_edit_mode,
             "zoom_in": lambda: self.zoom_by(+1.0),
             "zoom_out": lambda: self.zoom_by(-1.0),
             "follow": self.toggle_follow,
@@ -3764,7 +3891,8 @@ class MinimapOverlay:
                 continue
             down = key_down(vk)
             if down and not self._prev.get(vk) and action in actions:
-                if action == "settings" or self._game_foreground():
+                if (action in ("settings", "toggle_interactive")
+                        or self._game_foreground()):
                     try:
                         actions[action]()
                     except Exception as exc:
