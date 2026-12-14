@@ -3171,7 +3171,7 @@ class MinimapOverlay:
         self.root.after(120, self.render)
     # -- отдельный HUD со статами ------------------------------------------- #
 
-    HUD_HEIGHT = 64
+    HUD_HEIGHT = 72
 
     def _hud_cfg(self) -> dict:
         hud = self.cfg.data.get("hud")
@@ -3315,22 +3315,20 @@ class MinimapOverlay:
                        (height // 2 + 2) * scale, scale)
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
-        black_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                                  "Fonts", "seguibl.ttf")
+        regular_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                    "Fonts", "segoeui.ttf")
         try:
-            small = ImageFont.truetype(black_path, 13 * scale)
-            big = ImageFont.truetype(black_path, 20 * scale)
+            small = ImageFont.truetype(regular_path, 15 * scale)
+            big = ImageFont.truetype(regular_path, 24 * scale)
         except Exception:
-            small = self._pil_font(13 * scale, bold=True)
-            big = self._pil_font(20 * scale, bold=True)
-        draw.text((40 * scale, 11 * scale), names.get(key, label), font=small,
-                  fill=(218, 210, 236), stroke_width=scale,
-                  stroke_fill=(218, 210, 236))
-        draw.text(((width - 4) * scale, 11 * scale), pct, font=big,
-                  fill=(248, 244, 255), anchor="ra", stroke_width=scale,
-                  stroke_fill=(248, 244, 255))
-        x1, y1 = 40 * scale, 42 * scale
-        bar_h = 8 * scale
+            small = self._pil_font(15 * scale)
+            big = self._pil_font(24 * scale)
+        draw.text((40 * scale, 9 * scale), names.get(key, label), font=small,
+                  fill=(192, 132, 252))
+        draw.text(((width - 4) * scale, 9 * scale), pct, font=big,
+                  fill=(217, 184, 255), anchor="ra")
+        x1, y1 = 40 * scale, 48 * scale
+        bar_h = 9 * scale
         radius = bar_h // 2
         filled = int((width - 44) * scale * max(0.0, min(1.0, value or 0.0)))
         if filled > bar_h:
