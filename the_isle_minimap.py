@@ -3315,12 +3315,20 @@ class MinimapOverlay:
                        (height // 2 + 2) * scale, scale)
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
-        small = self._pil_font(12 * scale, bold=True)
-        big = self._pil_font(19 * scale, bold=True)
-        draw.text((40 * scale, 12 * scale), names.get(key, label), font=small,
-                  fill=(214, 206, 232))
-        draw.text(((width - 4) * scale, 12 * scale), pct, font=big,
-                  fill=(245, 240, 255), anchor="ra")
+        black_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                  "Fonts", "seguibl.ttf")
+        try:
+            small = ImageFont.truetype(black_path, 13 * scale)
+            big = ImageFont.truetype(black_path, 20 * scale)
+        except Exception:
+            small = self._pil_font(13 * scale, bold=True)
+            big = self._pil_font(20 * scale, bold=True)
+        draw.text((40 * scale, 11 * scale), names.get(key, label), font=small,
+                  fill=(218, 210, 236), stroke_width=scale,
+                  stroke_fill=(218, 210, 236))
+        draw.text(((width - 4) * scale, 11 * scale), pct, font=big,
+                  fill=(248, 244, 255), anchor="ra", stroke_width=scale,
+                  stroke_fill=(248, 244, 255))
         x1, y1 = 40 * scale, 42 * scale
         bar_h = 8 * scale
         radius = bar_h // 2
