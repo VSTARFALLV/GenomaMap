@@ -1430,6 +1430,7 @@ class MinimapOverlay:
         self._panning = False
         self.live_status = "off"
         self.vitals: Optional[dict] = None
+        self._vitals_delta: dict = {}
         self.ui = self._ui_cfg()
         self._settings_win: Optional[tk.Toplevel] = None
         self._game_seen: Optional[bool] = None
@@ -3311,77 +3312,89 @@ class MinimapOverlay:
         image = Image.new("RGB", (W, H), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
-        pct = "—" if value is None else f"{int(round(value * 100))}%"
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
         name = names.get(key, label)
-        self._icon_pil(draw, key, color, 17 * scale, 32 * scale, scale)
+        self._icon_pil(draw, key, color, 16 * scale, 21 * scale, scale)
 
         bold_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
                                  "Fonts", "segoeuib.ttf")
         try:
             name_font = ImageFont.truetype(bold_path, 11 * scale)
-            pct_font = ImageFont.truetype(bold_path, 12 * scale)
+            big_font = ImageFont.truetype(bold_path, 24 * scale)
+            unit_font = ImageFont.truetype(bold_path, 11 * scale)
+            delta_font = ImageFont.truetype(bold_path, 12 * scale)
         except Exception:
             name_font = self._pil_font(11 * scale, bold=True)
-            pct_font = self._pil_font(12 * scale, bold=True)
+            big_font = self._pil_font(24 * scale, bold=True)
+            unit_font = self._pil_font(11 * scale, bold=True)
+            delta_font = self._pil_font(12 * scale, bold=True)
+
+        percent = None if value is None else value * 100.0
+        big_text = "—" if percent is None else f"{percent:.0f}"
+        big_x = 35 + name_font.getlength(name) / scale + 7
+        delta = self._vitals_delta.get(key) if hasattr(self, "_vitals_delta") else None
+        delta_text = ""
+        delta_color = (240, 163, 192)
+        if delta is not None and abs(delta) >= 0.05:
+            delta_text = f"{delta:+.1f}".replace(".", ",")
+            delta_color = (240, 163, 192) if delta < 0 else (142, 240, 176)
 
         shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.text((35 * scale, 2 * scale + scale), name,
-                         font=name_font, fill=(0, 0, 0, 170))
+        shadow_draw.text((35 * scale + scale, 5 * scale + scale), name,
+                         font=name_font, fill=(0, 0, 0, 190))
+        shadow_draw.text((big_x * scale + scale, 3 * scale + scale), big_text,
+                         font=big_font, fill=(0, 0, 0, 190))
+        if delta_text:
+            shadow_draw.text(((width - 6) * scale + scale, 6 * scale + scale),
+                             delta_text, font=delta_font, fill=(0, 0, 0, 160),
+                             anchor="ra")
         shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
         image.paste(shadow, (0, 0), shadow)
         draw = ImageDraw.Draw(image)
-        draw.text((35 * scale, 2 * scale), name, font=name_font,
-                  fill=(226, 232, 240))
+        draw.text((35 * scale, 5 * scale), name, font=name_font,
+                  fill=(226, 201, 245))
+        draw.text((big_x * scale, 3 * scale), big_text, font=big_font,
+                  fill=(255, 255, 255))
+        if percent is not None:
+            draw.text((big_x * scale + big_font.getlength(big_text) + 2 * scale,
+                       13 * scale), "%", font=unit_font,
+                      fill=(196, 168, 220))
+        if delta_text:
+            draw.text(((width - 6) * scale, 6 * scale), delta_text,
+                      font=delta_font, fill=delta_color, anchor="ra")
 
-        tx1, ty1 = 34 * scale, 19 * scale
-        tx2, ty2 = (width - 4) * scale, 51 * scale
-        track_r = (ty2 - ty1) // 2
-        track_mask = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(track_mask).rounded_rectangle(
-            [tx1, ty1, tx2, ty2], radius=track_r, fill=255)
-        dark = Image.new("RGB", (W, H), (1, 2, 3))
-        dark.paste(Image.new("RGB", (W, H), (10, 15, 23)), (0, 0), track_mask)
-        image.paste(dark, (0, 0), track_mask)
-
+        x1, y1 = 8 * scale, 38 * scale
+        x2, y2 = (width - 6) * scale, 49 * scale
+        radius = (y2 - y1) // 2
+        draw.rounded_rectangle([x1, y1, x2, y2], radius=radius,
+                               fill=(34, 24, 48))
         ring_mask = Image.new("L", (W, H), 0)
         ImageDraw.Draw(ring_mask).rounded_rectangle(
-            [tx1, ty1, tx2, ty2], radius=track_r, outline=255,
-            width=2 * scale)
-        gradient = _gradient_image((W, H), _shade(color, 1.35),
-                                   _shade(color, 0.7))
+            [x1, y1, x2, y2], radius=radius, outline=255, width=scale)
+        ring_color = Image.new("RGBA", (W, H), (124, 58, 237, 150))
         ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ring.paste(gradient, (0, 0), ring_mask)
-        glow = ring.filter(ImageFilter.GaussianBlur(4 * scale))
+        ring.paste(ring_color, (0, 0), ring_mask)
+        glow = ring.filter(ImageFilter.GaussianBlur(3 * scale))
         image.paste(glow, (0, 0), glow)
         image.paste(ring, (0, 0), ring)
 
         fraction = max(0.0, min(1.0, value or 0.0))
-        fill_w = int((tx2 - tx1) * fraction)
+        fill_w = int((x2 - x1) * fraction)
         if fill_w > 3:
             fill_mask = Image.new("L", (W, H), 0)
             ImageDraw.Draw(fill_mask).rounded_rectangle(
-                [tx1, ty1 + 2 * scale, tx1 + fill_w, ty2 - 2 * scale],
-                radius=min(track_r - 2 * scale, fill_w // 2), fill=255)
+                [x1, y1 + scale, x1 + fill_w, y2 - scale],
+                radius=min(radius - scale, fill_w // 2), fill=255)
             fill_gradient = _gradient_image(
-                (max(2, fill_w), ty2 - ty1), _shade(color, 0.45),
-                _shade(color, 1.1))
-            fill_crop = fill_mask.crop((tx1, ty1, tx1 + fill_w, ty2))
-            image.paste(fill_gradient, (tx1, ty1), fill_crop)
-
-        box_w = 44 * scale
-        box_h = 22 * scale
-        bx = int(tx1 + fill_w - box_w // 2)
-        bx = max(tx1 + 3 * scale, min(bx, tx2 - box_w - 3 * scale))
-        by = (ty1 + ty2) // 2 - box_h // 2
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle([bx, by, bx + box_w, by + box_h],
-                               radius=6 * scale, fill=(6, 9, 15),
-                               outline=_shade(color, 0.9), width=scale)
-        draw.text((bx + box_w // 2, by + box_h // 2), pct, font=pct_font,
-                  fill=(245, 240, 255), anchor="mm")
+                (max(2, fill_w), y2 - y1), "#5b21b6", "#c084fc")
+            fill_crop = fill_mask.crop((x1, y1, x1 + fill_w, y2))
+            image.paste(fill_gradient, (x1, y1), fill_crop)
+            highlight = _gradient_image((max(2, fill_w), 2 * scale),
+                                        "#e9d5ff", "#a855f7")
+            image.paste(highlight, (x1, y1 + 2 * scale),
+                        _rounded_mask((max(2, fill_w), 2 * scale), scale))
 
         image = image.resize((width, height), Image.LANCZOS)
         pixels = image.load()
@@ -4095,7 +4108,17 @@ class MinimapOverlay:
             threading.Thread(target=self._auto_cookie, daemon=True).start()
         if vitals is not None and vitals is not self._vitals_seen:
             self._vitals_seen = vitals
-            self.vitals = self._parse_vitals(vitals)
+            previous = self.vitals or {}
+            parsed = self._parse_vitals(vitals)
+            deltas = {}
+            now = time.time()
+            for stat_key, stat_value in (parsed or {}).items():
+                old = previous.get(stat_key)
+                if stat_value is not None and old is not None:
+                    deltas[stat_key] = (stat_value - old) * 100.0
+            self._vitals_delta = deltas
+            self._vitals_delta_at = now
+            self.vitals = parsed
             changed = True
         if changed:
             self.render()
