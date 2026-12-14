@@ -32,6 +32,8 @@ import sys
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.request
 import tkinter.font as tkfont
 from tkinter import ttk
 import urllib.request
@@ -941,6 +943,7 @@ class MinimapOverlay:
         self._vitals_seen: Optional[dict] = None
         self._live_error: Optional[str] = None
         self._live_at = 0.0
+        self._server_online: Optional[bool] = None
         self._live_seen: Optional[dict] = None
         self._live_stop = threading.Event()
         self._login_running = False
@@ -2191,6 +2194,10 @@ class MinimapOverlay:
         self._status_label = tk.Label(status_row, text="", bg=BG, fg=DIM,
                                       font=("Segoe UI", 9))
         self._status_label.pack(side="left", padx=(6, 0))
+        self._server_label = tk.Label(status_row, text="Сервер: проверка…",
+                                      bg=BG, fg=DIM,
+                                      font=("Segoe UI", 9))
+        self._server_label.pack(side="right")
 
         tabs = tk.Frame(left, bg=BG)
         tabs.pack(fill="x", pady=(4, 0))
@@ -2203,10 +2210,10 @@ class MinimapOverlay:
         def toggle_row(parent, text, variable, command):
             row = tk.Frame(parent, bg=CARD)
             row.pack(fill="x", padx=18, pady=(5, 0))
-            tk.Label(row, text=text, bg=CARD, fg=TEXT,
-                     font=("Segoe UI", 10)).pack(side="left")
             switch = ToggleSwitch(row, variable, command=command, bg=CARD)
-            switch.pack(side="left", padx=(10, 0))
+            switch.pack(side="right")
+            tk.Label(row, text=text, bg=CARD, fg=TEXT,
+                     font=("Segoe UI", 10)).pack(side="right", padx=(0, 10))
             return switch
 
         def select(name: str) -> None:
@@ -2465,6 +2472,14 @@ class MinimapOverlay:
                 self._status_id,
                 fill=color if pulse else _shade(color, 0.55),
             )
+            online = self._server_online
+            if online is True:
+                server_text, server_color = "Сервер: онлайн", "#3ddc84"
+            elif online is False:
+                server_text, server_color = "Сервер: нет связи", "#ff6b6b"
+            else:
+                server_text, server_color = "Сервер: проверка…", DIM
+            self._server_label.configure(text=server_text, fg=server_color)
             if reschedule:
                 win.after(500, lambda: refresh_launcher(True))
 
@@ -3190,6 +3205,28 @@ class MinimapOverlay:
         threading.Thread(target=self._live_loop, args=(dict(live),), daemon=True).start()
         threading.Thread(target=self._vitals_loop, args=(dict(live),), daemon=True).start()
 
+    def _server_loop(self) -> None:
+        live = self.cfg.data.get("live") or {}
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        ua = str(live.get("ua") or LAST_BROWSER_UA or DEFAULT_UA)
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": ua,
+            "Referer": base + "/map.html",
+        }
+        while not self._live_stop.is_set():
+            try:
+                request = urllib.request.Request(
+                    base + "/api/map/players", headers=headers)
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self._server_online = 200 <= response.status < 500
+            except urllib.error.HTTPError as exc:
+                self._server_online = exc.code < 500
+            except Exception:
+                self._server_online = False
+            self._live_stop.wait(6.0)
+
     @staticmethod
     def _live_headers(base: str, live: dict) -> dict:
         ua = str(live.get("ua") or LAST_BROWSER_UA or DEFAULT_UA)
@@ -3589,6 +3626,7 @@ class MinimapOverlay:
         if self.cfg.data.get("auto_cookie", True) and not str(live.get("cookie") or "").strip():
             threading.Thread(target=self._auto_cookie, daemon=True).start()
         self.start_live()
+        threading.Thread(target=self._server_loop, daemon=True).start()
         self.root.after(800, self._tick_live)
         self.root.after(400, self.open_settings)
         self.root.after(900, self._maybe_show_guide)
