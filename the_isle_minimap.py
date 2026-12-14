@@ -41,7 +41,7 @@ from urllib.parse import quote
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageTk
 except ImportError:  # pragma: no cover
     sys.stderr.write(
         "Не найден Pillow. Установите его командой:\n    python -m pip install pillow\n"
@@ -216,48 +216,136 @@ def prepare_data_dir(target: str) -> None:
 
 
 def show_splash() -> None:
-    """Красивая заставка made by StarFall."""
+    """Анимированная заставка: неоновая надпись расплывается на фоне."""
     try:
+        width, height = 780, 440
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        width, height = 620, 230
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
-        canvas = tk.Canvas(root, width=width, height=height,
-                           bg="#0b0f14", highlightthickness=0)
+        root.geometry(f"{width}x{height}+{(sw - width) // 2}"
+                      f"+{(sh - height) // 2}")
+        root.configure(bg="#050309")
+        canvas = tk.Canvas(root, width=width, height=height, bg="#050309",
+                           highlightthickness=0, bd=0)
         canvas.pack()
-        canvas.create_line(1, 1, width - 2, 1, fill="#1f6f7a")
-        canvas.create_line(1, height - 2, width - 2, height - 2, fill="#1f6f7a")
-        canvas.create_text(width // 2, height // 2 - 16, text="made by StarFall",
-                           fill="#f0c96a", font=("Segoe UI", 34, "bold"))
-        canvas.create_text(width // 2, height // 2 + 30,
-                           text="The Isle · Evrima minimap",
-                           fill="#6f8496", font=("Segoe UI", 11))
+
+        scale = 2
+        W, H = width * scale, height * scale
+        base = Image.new("RGBA", (W, H), (6, 4, 12, 255))
+        gradient = _gradient_image((W, H), "#0b0718", "#160c26")
+        base.paste(gradient, (0, 0))
+        vignette = Image.new("L", (W, H), 0)
+        vd = ImageDraw.Draw(vignette)
+        vd.ellipse([-W * 0.15, -H * 0.2, W * 1.15, H * 1.2], fill=110)
+        vignette = vignette.filter(ImageFilter.GaussianBlur(120 * scale // 2))
+        dark = Image.new("RGBA", (W, H), (2, 1, 5, 255))
+        base = Image.composite(base, dark, vignette)
+
+        orbs = []
+        colors = ["#6d28d9", "#e879f9", "#22d3ee", "#a855f7", "#f472b6"]
+        sizes = (420, 300, 340, 260, 380)
+        for color, size in zip(colors, sizes):
+            radius = size * scale // 2
+            sprite = Image.new("RGBA", (radius * 2, radius * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(sprite).ellipse(
+                [0, 0, radius * 2 - 1, radius * 2 - 1],
+                fill=tuple(int(color.lstrip("#")[i:i + 2], 16)
+                           for i in (0, 2, 4)) + (44,))
+            sprite = sprite.filter(ImageFilter.GaussianBlur(28 * scale))
+            orbs.append({"sprite": sprite, "radius": radius})
+
+        font_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                 "Fonts", "segoeuib.ttf")
+        try:
+            title_font = ImageFont.truetype(font_path, 86 * scale)
+            sub_font = ImageFont.truetype(font_path, 20 * scale)
+            small_font = ImageFont.truetype(font_path, 14 * scale)
+        except Exception:
+            title_font = ImageFont.load_default(size=86 * scale)
+            sub_font = ImageFont.load_default(size=20 * scale)
+            small_font = ImageFont.load_default(size=14 * scale)
+
+        started = time.time()
+        duration = 2.9
+        phase_out = {"value": 1.0}
+
+        def render(now: float) -> None:
+            t = now - started
+            frame = base.copy()
+            for index, orb in enumerate(orbs):
+                angle = t * (0.5 + index * 0.12) + index * 1.4
+                cx = W / 2 + math.cos(angle) * (W * 0.28)
+                cy = H / 2 + math.sin(angle * 1.25) * (H * 0.24)
+                frame.paste(orb["sprite"],
+                            (int(cx - orb["radius"]), int(cy - orb["radius"])),
+                            orb["sprite"])
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(layer)
+            # появление: размытие -> резкость, затем расплывание и уход
+            if t < 0.7:
+                progress = t / 0.7
+                blur = (1 - progress) * 18
+                alpha = progress
+            elif t < 2.15:
+                progress = 1.0
+                blur = 1.2 + math.sin(t * 5.0) * 0.8
+                alpha = 1.0
+            else:
+                progress = max(0.0, (t - 2.15) / (duration - 2.15))
+                blur = progress * 24
+                alpha = 1.0 - progress
+            glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            gdraw = ImageDraw.Draw(glow)
+            gdraw.text((W / 2, H / 2 - 24 * scale), "GENOMAMAP",
+                       font=title_font, anchor="mm",
+                       fill=(168, 85, 247, int(150 * alpha)),
+                       stroke_width=4 * scale,
+                       stroke_fill=(232, 121, 249, int(110 * alpha)))
+            glow = glow.filter(ImageFilter.GaussianBlur(10 * scale))
+            layer = Image.alpha_composite(layer, glow)
+            draw = ImageDraw.Draw(layer)
+            draw.text((W / 2, H / 2 - 24 * scale), "GENOMAMAP",
+                      font=title_font, anchor="mm",
+                      fill=(248, 240, 255, int(255 * alpha)),
+                      stroke_width=scale,
+                      stroke_fill=(60, 24, 90, int(220 * alpha)))
+            if blur > 0.4:
+                layer = layer.filter(ImageFilter.GaussianBlur(blur * scale / 2))
+            if t > 0.8:
+                sub_alpha = min(1.0, (t - 0.8) / 0.5) * max(
+                    0.0, 1.0 - max(0.0, (t - 2.15) / 0.5))
+                draw = ImageDraw.Draw(layer)
+                draw.text((W / 2, H / 2 + 54 * scale), "THE ISLE  ·  EVRIMA",
+                          font=sub_font, anchor="mm",
+                          fill=(214, 190, 240, int(190 * sub_alpha)))
+            frame = Image.alpha_composite(frame, layer)
+            frame = frame.resize((width, height), Image.LANCZOS)
+            photo = _pil_photo(canvas, frame.convert("RGB"))
+            canvas.delete("all")
+            canvas.create_image(0, 0, anchor="nw", image=photo)
+            canvas.image = photo
+            if t < duration:
+                root.after(33, lambda: render(time.time()))
+            else:
+                fade_out(10)
+
+        def fade_out(step: int) -> None:
+            if step <= 0:
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
+                return
+            try:
+                root.attributes("-alpha", step / 10)
+            except Exception:
+                pass
+            root.after(20, lambda: fade_out(step - 1))
+
         root.attributes("-alpha", 0.0)
-        steps = 10
-
-        def fade_in(i: int = 0) -> None:
-            if i > steps:
-                root.after(1200, lambda: fade_out(steps))
-                return
-            try:
-                root.attributes("-alpha", i / steps)
-            except Exception:
-                pass
-            root.after(25, lambda: fade_in(i + 1))
-
-        def fade_out(i: int) -> None:
-            if i < 0:
-                root.destroy()
-                return
-            try:
-                root.attributes("-alpha", i / steps)
-            except Exception:
-                pass
-            root.after(25, lambda: fade_out(i - 1))
-
-        fade_in()
+        root.after(60, lambda: render(time.time()))
+        root.after(120, lambda: root.attributes("-alpha", 1.0))
         root.mainloop()
     except Exception:
         pass
@@ -548,7 +636,7 @@ class RoundedButton(tk.Canvas):
 
     def __init__(self, master, text, command=None, width=200, height=44,
                  radius=16, bg="#0b0f14", fill="#e2b44f", hover="#f0c96a",
-                 fg="#0b0f14", font=None, outline=""):
+                 fg="#0b0f14", font=None, outline="", animated=False):
         super().__init__(master, width=width, height=height, bg=bg,
                          highlightthickness=0, bd=0, cursor="hand2")
         self._command = command
@@ -559,14 +647,27 @@ class RoundedButton(tk.Canvas):
         self._font = font or ("Segoe UI", 10, "bold")
         self._radius = radius
         self._outline = outline
+        self._animated = bool(animated)
+        self._sheen = 0.0
+        self._current = fill
         self._paint(fill)
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Enter>", lambda _e: self._paint(self._hover_fill))
         self.bind("<Leave>", lambda _e: self._paint(self._fill))
+        if self._animated:
+            self.after(50, self._sheen_tick)
+
+    def _sheen_tick(self) -> None:
+        if not self.winfo_exists():
+            return
+        self._sheen = (self._sheen + 0.018) % 1.0
+        self._paint(self._current)
+        self.after(50, self._sheen_tick)
 
     def _paint(self, fill: str) -> None:
         self.delete("all")
+        self._current = fill
         w = int(float(self["width"]))
         h = int(float(self["height"]))
         r = min(self._radius, w // 2, h // 2)
@@ -576,6 +677,19 @@ class RoundedButton(tk.Canvas):
                                    _shade(fill, 0.78))
         base = Image.new("RGB", size, self["bg"])
         base.paste(gradient, (0, 0), _rounded_mask(size, r * scale))
+        if self._animated:
+            sheen = Image.new("RGBA", size, (0, 0, 0, 0))
+            sheen_draw = ImageDraw.Draw(sheen)
+            band = max(24, int(w * scale * 0.18))
+            x = int(-w * scale * 0.6 + self._sheen * (w * scale * 2.2))
+            sheen_draw.polygon(
+                [(x, 0), (x + band, 0), (x + band * 0.55, h * scale),
+                 (x - band * 0.45, h * scale)],
+                fill=(255, 255, 255, 40))
+            mask = _rounded_mask(size, r * scale)
+            sheen.putalpha(ImageChops.multiply(sheen.getchannel("A"), mask))
+            base = Image.alpha_composite(base.convert("RGBA"), sheen).convert(
+                "RGB")
         base = base.resize((w, h), Image.LANCZOS)
         self._photo = _pil_photo(self, base)
         self.create_image(0, 0, anchor="nw", image=self._photo)
@@ -780,7 +894,8 @@ class NeonLabel(tk.Canvas):
     """Текст с неоновым свечением и обводкой (Pillow, сглаженный)."""
 
     def __init__(self, master, text, bg="#080b10", fg="#ffe9b8",
-                 glow="#e2b44f", px=16, bold=True, pad=4, blur=2):
+                 glow="#e2b44f", px=16, bold=True, pad=4, blur=2,
+                 pulse=False):
         scale = 4
         path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
                             "segoeuib.ttf" if bold else "segoeui.ttf")
@@ -813,6 +928,25 @@ class NeonLabel(tk.Canvas):
                          highlightthickness=0, bd=0)
         self._photo = _pil_photo(self, base)
         self.create_image(0, 0, anchor="nw", image=self._photo)
+        self._pulse_images = None
+        if pulse:
+            soft = Image.blend(base, Image.new("RGB", base.size, bg), 0.28)
+            self._pulse_images = (base, soft)
+            self._pulse_index = 0
+            self.after(1200, self._pulse_tick)
+
+    def _pulse_tick(self) -> None:
+        try:
+            if not self.winfo_exists() or not self._pulse_images:
+                return
+            self._pulse_index = 1 - self._pulse_index
+            self._photo = _pil_photo(
+                self, self._pulse_images[self._pulse_index])
+            self.delete("all")
+            self.create_image(0, 0, anchor="nw", image=self._photo)
+            self.after(1200, self._pulse_tick)
+        except Exception:
+            return
 
 
 def _nav_icon(name: str, size: int, color: str) -> "Image.Image":
@@ -919,6 +1053,46 @@ class MenuButton(tk.Canvas):
             return ImageFont.truetype(path, px)
         except Exception:
             return ImageFont.load_default(size=px)
+
+
+class AnimatedAccent(tk.Canvas):
+    """Переливающаяся неоновая линия сверху окна."""
+
+    def __init__(self, master, bg="#0a0810", height=3):
+        super().__init__(master, bg=bg, height=height, highlightthickness=0,
+                         bd=0)
+        self._bar_height = height
+        self._phase = 0.0
+        self.after(50, self._tick)
+
+    def _tick(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            self._draw()
+            self._phase = (self._phase + 0.02) % 1.0
+            self.after(50, self._tick)
+        except Exception:
+            return
+
+    def _draw(self) -> None:
+        width = self.winfo_width()
+        if width <= 1:
+            width = 1100
+        self.delete("all")
+        colors = ("#a855f7", "#e879f9", "#22d3ee")
+        step = max(6, width // 110)
+        for x in range(0, width, step):
+            position = (x / width + self._phase) % 1.0
+            t = position * 3
+            if t < 1:
+                color = _mix(colors[0], colors[1], t)
+            elif t < 2:
+                color = _mix(colors[1], colors[2], t - 1)
+            else:
+                color = _mix(colors[2], colors[0], t - 2)
+            self.create_rectangle(x, 0, x + step, self._bar_height,
+                                  fill=color, outline="")
 
 
 class RoundedSlider(tk.Canvas):
@@ -2399,7 +2573,7 @@ class MinimapOverlay:
         win.bind("<Destroy>", _on_destroy)
         win.protocol("WM_DELETE_WINDOW", win.destroy)
 
-        tk.Frame(win, bg=ACCENT, height=2).pack(fill="x")
+        AnimatedAccent(win, bg=BG, height=3).pack(fill="x")
 
         body = tk.Frame(win, bg=BG)
         body.pack(fill="both", expand=True, padx=14, pady=12)
@@ -2412,8 +2586,8 @@ class MinimapOverlay:
         content.pack(side="left", fill="both", expand=True, padx=(14, 0))
 
         NeonLabel(sidebar, "GENOMA MAP", bg=SIDEBAR, fg="#f5e8ff",
-                  glow=ACCENT, px=18).pack(anchor="w", padx=6,
-                                           pady=(8, 0))
+                  glow=ACCENT, px=18, pulse=True).pack(anchor="w", padx=6,
+                                                       pady=(8, 0))
         tk.Label(sidebar, text="THE ISLE · EVRIMA", bg=SIDEBAR, fg=DIM,
                  font=("Segoe UI", 7)).pack(anchor="w", padx=10)
 
@@ -2455,7 +2629,7 @@ class MinimapOverlay:
             header = tk.Frame(outer, bg=CARD)
             header.pack(fill="x", padx=12, pady=(8, 2))
             NeonLabel(header, title, bg=CARD, fg="#f3e8ff", glow=ACCENT,
-                      px=11).pack(side="left")
+                      px=11, pulse=True).pack(side="left")
             inner = tk.Frame(outer, bg=CARD)
             inner.pack(fill="x", padx=12, pady=(2, 10))
             return inner
@@ -2499,6 +2673,7 @@ class MinimapOverlay:
             fill="#6d28d9" if not self.map_started else "#3b1230",
             hover="#7c3aed" if not self.map_started else "#4a183d",
             fg="#ffffff", font=("Segoe UI Semibold", 9),
+            animated=True,
         )
         self._map_btn.pack(side="left", padx=(8, 0))
 
@@ -2544,7 +2719,8 @@ class MinimapOverlay:
                                 highlightthickness=1)
         preview_card.pack(fill="both", expand=True)
         NeonLabel(preview_card, "ПРЕДПРОСМОТР", bg=CARD, fg="#f3e8ff",
-                  glow=ACCENT, px=11).pack(anchor="w", padx=8, pady=(6, 2))
+                  glow=ACCENT, px=11, pulse=True).pack(anchor="w", padx=8,
+                                                       pady=(6, 2))
         self._preview_canvas = tk.Canvas(preview_card, width=320, height=430,
                                          bg="#0b0912", highlightthickness=0,
                                          bd=0)
@@ -2752,7 +2928,7 @@ class MinimapOverlay:
                                                           pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.8", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.9", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
