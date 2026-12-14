@@ -61,6 +61,16 @@ python -m pip install -r requirements.txt
 start.bat
 ```
 
+Сборка одного exe (уже настроена со всеми модулями Pillow/Tk):
+
+```bat
+build.bat
+```
+
+Результат: `dist\GenomaMap.exe`. Важно: в сборку обязательно попадают
+`PIL._imagingtk` и `PIL.ImageTk`, иначе карта падает с
+`ImportError: cannot import name '_imagingtk'`.
+
 ## Горячие клавиши
 
 | Клавиша | Действие |
