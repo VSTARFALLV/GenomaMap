@@ -66,6 +66,39 @@ VK: Dict[str, int] = {
 VK.update({chr(ord("A") + i): 0x41 + i for i in range(26)})
 
 
+def vk_for_name(name: object) -> int | None:
+    text = str(name or "").strip().upper()
+    if not text:
+        return None
+    if text in VK:
+        return VK[text]
+    if text.startswith("VK:"):
+        try:
+            return int(text[3:])
+        except Exception:
+            return None
+    return None
+
+
+def vk_label(name: object) -> str:
+    text = str(name or "").strip().upper()
+    if not text:
+        return "—"
+    if text.startswith("VK:"):
+        try:
+            code = int(text[3:])
+        except Exception:
+            return text
+        if 65 <= code <= 90:
+            return chr(code)
+        if 48 <= code <= 57:
+            return chr(code)
+        if 112 <= code <= 123:
+            return f"F{code - 111}"
+        return f"VK{code}"
+    return text
+
+
 def enable_dpi_awareness() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PER_MONITOR_AWARE_V2
@@ -514,6 +547,7 @@ class MinimapOverlay:
         self._cookie_found: Optional[str] = None
         self._edit_mode = False
         self._big_saved: Optional[Tuple[int, int, int]] = None
+        self.map_started = False
         self._auto_cookie_at = 0.0
 
         self.root = tk.Tk()
@@ -1323,10 +1357,11 @@ class MinimapOverlay:
             self._settings_win = None
         win = tk.Toplevel(self.root)
         self._settings_win = win
-        win.title("Настройки GenomaMap")
+        win.title("GenomaMap")
         win.configure(bg="#10161d")
         win.attributes("-topmost", True)
         win.resizable(False, False)
+        win.minsize(360, 0)
         win.protocol("WM_DELETE_WINDOW", win.destroy)
 
         def _on_settings_destroy(event: "tk.Event") -> None:
@@ -1338,6 +1373,20 @@ class MinimapOverlay:
             self.root.after(50, self.render)
 
         win.bind("<Destroy>", _on_settings_destroy)
+
+        header = tk.Frame(win, bg="#10161d")
+        header.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(header, text="GenomaMap", bg="#10161d", fg="#f0c96a",
+                 font=("Segoe UI", 20, "bold")).pack(side="left")
+        tk.Label(header, text="The Isle: Evrima", bg="#10161d", fg="#6f8496",
+                 font=self.font_hint).pack(side="left", padx=(8, 0), pady=(8, 0))
+        self._map_btn = tk.Button(
+            win, text="Скрыть карту" if self.map_started else "Запустить карту",
+            command=self._toggle_map_from_launcher, bg="#1d3a2a", fg="#b8f0c8",
+            relief="flat", activebackground="#26503a",
+            font=self.font_cap, height=1,
+        )
+        self._map_btn.pack(fill="x", padx=14, pady=(8, 0))
 
         style = ttk.Style(win)
         try:
@@ -1408,6 +1457,10 @@ class MinimapOverlay:
                 return
 
         _refresh_game_state()
+        tk.Button(map_tab, text="Войти через Steam (F5)", command=self.login_browser,
+                  bg="#1d3a2a", fg="#b8f0c8", relief="flat",
+                  activebackground="#26503a", width=26).pack(
+            anchor="w", padx=10, pady=(8, 6))
 
         # --- вкладка «Статы» ---
         caption(stats_tab, "Что показывать", (10, 2))
@@ -1438,7 +1491,7 @@ class MinimapOverlay:
                            font=self.font_hint, anchor="w").pack(anchor="w", padx=18)
 
         # --- вкладка «Бинды» ---
-        tk.Label(binds_tab, text="Клавиши (F1–F12 и M)", bg="#10161d",
+        tk.Label(binds_tab, text="Клавиши (любая клавиша)", bg="#10161d",
                  fg="#d7e2ee", font=self.font_cap).pack(anchor="w", padx=10, pady=(10, 4))
         grid = tk.Frame(binds_tab, bg="#10161d")
         grid.pack(anchor="w", padx=10)
@@ -1455,34 +1508,44 @@ class MinimapOverlay:
             ("toggle_grid", "Сетка"),
             ("quit", "Выход"),
         )
-        choices = [f"F{i}" for i in range(1, 13)] + ["M"]
         hotkeys = self.cfg.data.setdefault("hotkeys", {})
         for r, (action, title) in enumerate(actions):
             tk.Label(grid, text=title, bg="#10161d", fg="#8fa3b5",
                      font=self.font_hint, anchor="w", width=16).grid(
                 row=r, column=0, sticky="w", pady=1)
-            var = tk.StringVar(value=str(hotkeys.get(action, "")))
-            combo = ttk.Combobox(grid, textvariable=var, values=choices,
-                                 width=6, state="readonly")
-            combo.grid(row=r, column=1, sticky="w", padx=(6, 0), pady=1)
+            btn = tk.Button(grid, text=vk_label(hotkeys.get(action, "")), width=10,
+                            bg="#1b2530", fg="#d7e2ee", relief="flat",
+                            activebackground="#26384a")
+            btn.grid(row=r, column=1, sticky="w", padx=(6, 0), pady=1)
 
-            def handler(_event=None, action=action, var=var):
-                hotkeys[action] = str(var.get())
-                self.cfg.save()
+            def arm(_event=None, btn=btn, action=action):
+                btn.configure(text="Нажмите...")
+                btn.focus_set()
 
-            combo.bind("<<ComboboxSelected>>", handler)
-        tk.Label(binds_tab, text="Если клавиша занята игрой — выберите другую.",
+                def grab(event, action=action, btn=btn):
+                    code = int(getattr(event, "keycode", 0) or 0)
+                    if not code:
+                        return "break"
+                    hotkeys[action] = f"VK:{code}"
+                    btn.configure(text=vk_label(hotkeys[action]))
+                    btn.unbind("<KeyPress>")
+                    self.cfg.save()
+                    return "break"
+
+                btn.bind("<KeyPress>", grab)
+
+            btn.configure(command=arm)
+        tk.Label(binds_tab, text="Нажмите на клавишу справа и введите новую.",
                  bg="#10161d", fg="#6f8496", font=self.font_grid).pack(
             anchor="w", padx=10, pady=(8, 4))
 
-        buttons = tk.Frame(win, bg="#10161d")
-        buttons.pack(pady=(0, 10))
-        tk.Button(buttons, text="Закрыть", command=win.destroy, bg="#1d2a36",
-                  fg="#d7e2ee", relief="flat", activebackground="#26384a",
-                  width=12).pack(side="left", padx=4)
-        tk.Button(buttons, text="Выход", command=self.quit, bg="#3a1d1d",
+        bottom = tk.Frame(win, bg="#10161d")
+        bottom.pack(fill="x", padx=14, pady=(4, 8))
+        tk.Button(bottom, text="Выход", command=self.quit, bg="#3a1d1d",
                   fg="#e8a0a0", relief="flat", activebackground="#4a2626",
-                  width=12).pack(side="left", padx=4)
+                  width=10).pack(side="left")
+        tk.Label(bottom, text="made by StarFall", bg="#10161d", fg="#f0c96a",
+                 font=("Segoe UI", 10, "italic")).pack(side="right")
         win.geometry(f"+{max(0, self.root.winfo_x() - 400)}+{max(0, self.root.winfo_y())}")
         self.root.after(120, self.render)
 
@@ -1503,6 +1566,30 @@ class MinimapOverlay:
         except Exception:
             pass
         self.render()
+
+    def _start_map(self) -> None:
+        self.map_started = True
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.render()
+
+    def _stop_map(self) -> None:
+        self.map_started = False
+        self.root.withdraw()
+
+    def _toggle_map_from_launcher(self) -> None:
+        if self.map_started:
+            self._stop_map()
+            try:
+                self._map_btn.configure(text="Запустить карту")
+            except Exception:
+                pass
+        else:
+            self._start_map()
+            try:
+                self._settings_win.withdraw()
+            except Exception:
+                pass
 
     def _maybe_onboarding(self) -> None:
         live = self.cfg.data.get("live") or {}
@@ -1605,7 +1692,7 @@ class MinimapOverlay:
             self._settings_win = None
         win = tk.Toplevel(self.root)
         self._settings_win = win
-        win.title("Настройки GenomaMap")
+        win.title("GenomaMap")
         win.configure(bg="#10161d")
         win.attributes("-topmost", True)
         win.resizable(False, False)
@@ -1906,9 +1993,16 @@ class MinimapOverlay:
             return json.loads(resp.read().decode("utf-8"))
 
     def _tick_live(self) -> None:
+        flag = os.path.join(self.base_dir, "open_launcher.flag")
+        if os.path.exists(flag):
+            try:
+                os.remove(flag)
+            except Exception:
+                pass
+            self.open_settings()
         if time.time() - self._game_check_at > 0.5:
             self._game_check_at = time.time()
-            if self.ui.get("game_only"):
+            if self.ui.get("game_only") and self.map_started:
                 active = self._game_active()
                 now = time.time()
                 if active:
@@ -2184,7 +2278,7 @@ class MinimapOverlay:
             "quit": self.quit,
         }
         for action, name in (self.cfg.data.get("hotkeys") or {}).items():
-            vk = VK.get(str(name).upper())
+            vk = vk_for_name(name)
             if vk is None:
                 continue
             down = key_down(vk)
@@ -2219,12 +2313,13 @@ class MinimapOverlay:
     def run(self) -> None:
         self.render()
         self.root.after_idle(self._apply_flags)
+        self.root.withdraw()
         live = self.cfg.data.get("live") or {}
         if self.cfg.data.get("auto_cookie", True) and not str(live.get("cookie") or "").strip():
             threading.Thread(target=self._auto_cookie, daemon=True).start()
         self.start_live()
         self.root.after(800, self._tick_live)
-        self.root.after(600, self._maybe_onboarding)
+        self.root.after(400, self.open_settings)
         self.root.mainloop()
 
 
@@ -2277,12 +2372,22 @@ _MUTEX_HANDLE = None
 
 def main() -> int:
     global _MUTEX_HANDLE
-    # один экземпляр: два оверлея друг над другом ломают клики
+    if getattr(sys, "frozen", False):
+        base = app_data_dir()
+        prepare_data_dir(base)
+    else:
+        base = os.path.dirname(os.path.abspath(sys.argv[0]))
+    # один экземпляр: второй запуск просто открывает лаунчер первого
     try:
         _MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(
             None, False, "Local\\TheIsleMinimapOverlay"
         )
         if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            try:
+                with open(os.path.join(base, "open_launcher.flag"), "w", encoding="utf-8") as fh:
+                    fh.write("1")
+            except Exception:
+                pass
             return 0
     except Exception:
         _MUTEX_HANDLE = None
@@ -2297,11 +2402,6 @@ def main() -> int:
         except Exception:
             pass
     enable_dpi_awareness()
-    if getattr(sys, "frozen", False):
-        base = app_data_dir()
-        prepare_data_dir(base)
-    else:
-        base = os.path.dirname(os.path.abspath(sys.argv[0]))
     if getattr(sys, "frozen", False) or os.environ.get("MINIMAP_SPLASH") == "1":
         show_splash()
     app = MinimapOverlay(base)
