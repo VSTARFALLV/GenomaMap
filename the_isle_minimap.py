@@ -251,8 +251,8 @@ def show_splash() -> None:
             ImageDraw.Draw(sprite).ellipse(
                 [0, 0, radius * 2 - 1, radius * 2 - 1],
                 fill=tuple(int(color.lstrip("#")[i:i + 2], 16)
-                           for i in (0, 2, 4)) + (44,))
-            sprite = sprite.filter(ImageFilter.GaussianBlur(28 * scale))
+                           for i in (0, 2, 4)) + (34,))
+            sprite = sprite.filter(ImageFilter.GaussianBlur(16 * scale))
             orbs.append({"sprite": sprite, "radius": radius})
 
         font_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
@@ -267,7 +267,7 @@ def show_splash() -> None:
             small_font = ImageFont.load_default(size=14 * scale)
 
         started = time.time()
-        duration = 2.9
+        duration = 3.2
         phase_out = {"value": 1.0}
 
         def render(now: float) -> None:
@@ -282,18 +282,22 @@ def show_splash() -> None:
                             orb["sprite"])
             layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             draw = ImageDraw.Draw(layer)
-            # появление: размытие -> резкость, затем расплывание и уход
-            if t < 0.7:
-                progress = t / 0.7
-                blur = (1 - progress) * 18
+            # мягкие плавные фазы через smoothstep
+            def _ease(value: float) -> float:
+                value = max(0.0, min(1.0, value))
+                return value * value * (3.0 - 2.0 * value)
+
+            if t < 0.9:
+                progress = _ease(t / 0.9)
+                blur = (1.0 - progress) * 10.0
                 alpha = progress
-            elif t < 2.15:
+            elif t < 2.35:
                 progress = 1.0
-                blur = 1.2 + math.sin(t * 5.0) * 0.8
+                blur = 0.5 + (math.sin(t * 3.0) + 1.0) * 0.25
                 alpha = 1.0
             else:
-                progress = max(0.0, (t - 2.15) / (duration - 2.15))
-                blur = progress * 24
+                progress = _ease((t - 2.35) / (duration - 2.35))
+                blur = progress * 12.0
                 alpha = 1.0 - progress
             glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             gdraw = ImageDraw.Draw(glow)
@@ -302,7 +306,7 @@ def show_splash() -> None:
                        fill=(168, 85, 247, int(150 * alpha)),
                        stroke_width=4 * scale,
                        stroke_fill=(232, 121, 249, int(110 * alpha)))
-            glow = glow.filter(ImageFilter.GaussianBlur(10 * scale))
+            glow = glow.filter(ImageFilter.GaussianBlur(6 * scale))
             layer = Image.alpha_composite(layer, glow)
             draw = ImageDraw.Draw(layer)
             draw.text((W / 2, H / 2 - 24 * scale), "GENOMAMAP",
@@ -312,9 +316,9 @@ def show_splash() -> None:
                       stroke_fill=(60, 24, 90, int(220 * alpha)))
             if blur > 0.4:
                 layer = layer.filter(ImageFilter.GaussianBlur(blur * scale / 2))
-            if t > 0.8:
-                sub_alpha = min(1.0, (t - 0.8) / 0.5) * max(
-                    0.0, 1.0 - max(0.0, (t - 2.15) / 0.5))
+            if t > 1.0:
+                sub_alpha = _ease(min(1.0, (t - 1.0) / 0.6)) * max(
+                    0.0, 1.0 - _ease(max(0.0, (t - 2.35) / 0.6)))
                 draw = ImageDraw.Draw(layer)
                 draw.text((W / 2, H / 2 + 54 * scale), "THE ISLE  ·  EVRIMA",
                           font=sub_font, anchor="mm",
@@ -661,7 +665,7 @@ class RoundedButton(tk.Canvas):
     def _sheen_tick(self) -> None:
         if not self.winfo_exists():
             return
-        self._sheen = (self._sheen + 0.018) % 1.0
+        self._sheen = (self._sheen + 0.01) % 1.0
         self._paint(self._current)
         self.after(50, self._sheen_tick)
 
@@ -685,7 +689,8 @@ class RoundedButton(tk.Canvas):
             sheen_draw.polygon(
                 [(x, 0), (x + band, 0), (x + band * 0.55, h * scale),
                  (x - band * 0.45, h * scale)],
-                fill=(255, 255, 255, 40))
+                fill=(255, 255, 255, 24))
+            sheen = sheen.filter(ImageFilter.GaussianBlur(2 * scale))
             mask = _rounded_mask(size, r * scale)
             sheen.putalpha(ImageChops.multiply(sheen.getchannel("A"), mask))
             base = Image.alpha_composite(base.convert("RGBA"), sheen).convert(
@@ -928,23 +933,25 @@ class NeonLabel(tk.Canvas):
                          highlightthickness=0, bd=0)
         self._photo = _pil_photo(self, base)
         self.create_image(0, 0, anchor="nw", image=self._photo)
-        self._pulse_images = None
+        self._pulse_pair = None
         if pulse:
             soft = Image.blend(base, Image.new("RGB", base.size, bg), 0.28)
-            self._pulse_images = (base, soft)
-            self._pulse_index = 0
-            self.after(1200, self._pulse_tick)
+            self._pulse_pair = (base, soft)
+            self._pulse_phase = 0.0
+            self.after(80, self._pulse_tick)
 
     def _pulse_tick(self) -> None:
         try:
-            if not self.winfo_exists() or not self._pulse_images:
+            if not self.winfo_exists() or not self._pulse_pair:
                 return
-            self._pulse_index = 1 - self._pulse_index
-            self._photo = _pil_photo(
-                self, self._pulse_images[self._pulse_index])
+            self._pulse_phase = (self._pulse_phase + 0.12) % (2 * math.pi)
+            amount = 0.14 * (1.0 - math.cos(self._pulse_phase)) / 2.0
+            blended = Image.blend(self._pulse_pair[0], self._pulse_pair[1],
+                                  amount)
+            self._photo = _pil_photo(self, blended)
             self.delete("all")
             self.create_image(0, 0, anchor="nw", image=self._photo)
-            self.after(1200, self._pulse_tick)
+            self.after(80, self._pulse_tick)
         except Exception:
             return
 
@@ -3346,7 +3353,9 @@ class MinimapOverlay:
         while name_size > 9:
             label_w = name_font.getlength(name) / scale
             needed = (35 + label_w + 7
-                      + big_font.getlength(big_text) / scale + 6)
+                      + big_font.getlength(big_text) / scale + 8
+                      + (unit_font.getlength("%") / scale
+                         if percent is not None else 0))
             if needed <= width:
                 break
             name_size -= 1
@@ -3362,6 +3371,10 @@ class MinimapOverlay:
                          font=name_font, fill=(0, 0, 0, 190))
         shadow_draw.text((big_x * scale + scale, 5 * scale + scale), big_text,
                          font=big_font, fill=(0, 0, 0, 190))
+        if percent is not None:
+            shadow_draw.text(((width - 6) * scale + scale, 12 * scale + scale),
+                             "%", font=unit_font, fill=(0, 0, 0, 150),
+                             anchor="ra")
         shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
         image.paste(shadow, (0, 0), shadow)
         draw = ImageDraw.Draw(image)
@@ -3369,6 +3382,9 @@ class MinimapOverlay:
                   fill=(226, 201, 245))
         draw.text((big_x * scale, 5 * scale), big_text, font=big_font,
                   fill=(255, 255, 255))
+        if percent is not None:
+            draw.text(((width - 6) * scale, 12 * scale), "%",
+                      font=unit_font, fill=(196, 168, 220), anchor="ra")
 
         x1, y1 = 8 * scale, 38 * scale
         x2, y2 = (width - 6) * scale, 49 * scale
@@ -3400,19 +3416,6 @@ class MinimapOverlay:
                                         "#e9d5ff", "#a855f7")
             image.paste(highlight, (x1, y1 + 2 * scale),
                         _rounded_mask((max(2, fill_w), 2 * scale), scale))
-
-        # проценты всегда справа полоски
-        pct_center_y = (y1 + y2) / 2
-        pct_x = (width - 10) * scale
-        pct_shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ImageDraw.Draw(pct_shadow).text(
-            (pct_x + scale, pct_center_y + scale), pct, font=unit_font,
-            fill=(0, 0, 0, 190), anchor="rm")
-        pct_shadow = pct_shadow.filter(ImageFilter.GaussianBlur(scale))
-        image.paste(pct_shadow, (0, 0), pct_shadow)
-        ImageDraw.Draw(image).text((pct_x, pct_center_y), pct,
-                                   font=unit_font, fill=(245, 240, 255),
-                                   anchor="rm")
 
         image = image.resize((width, height), Image.LANCZOS)
         pixels = image.load()
