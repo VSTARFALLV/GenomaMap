@@ -780,7 +780,7 @@ class NeonLabel(tk.Canvas):
     """Текст с неоновым свечением и обводкой (Pillow, сглаженный)."""
 
     def __init__(self, master, text, bg="#080b10", fg="#ffe9b8",
-                 glow="#e2b44f", px=15, bold=True, pad=7, blur=3):
+                 glow="#e2b44f", px=16, bold=True, pad=4, blur=2):
         scale = 4
         path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
                             "segoeuib.ttf" if bold else "segoeui.ttf")
@@ -2411,9 +2411,9 @@ class MinimapOverlay:
         content = tk.Frame(body, bg=BG)
         content.pack(side="left", fill="both", expand=True, padx=(14, 0))
 
-        NeonLabel(sidebar, "GENOMAMAP", bg=SIDEBAR, fg="#f5e8ff",
-                  glow=ACCENT, px=17, pad=6).pack(anchor="w", padx=8,
-                                                 pady=(16, 0))
+        NeonLabel(sidebar, "GENOMA MAP", bg=SIDEBAR, fg="#f5e8ff",
+                  glow=ACCENT, px=18).pack(anchor="w", padx=6,
+                                           pady=(8, 0))
         tk.Label(sidebar, text="THE ISLE · EVRIMA", bg=SIDEBAR, fg=DIM,
                  font=("Segoe UI", 7)).pack(anchor="w", padx=10)
 
@@ -2455,7 +2455,7 @@ class MinimapOverlay:
             header = tk.Frame(outer, bg=CARD)
             header.pack(fill="x", padx=12, pady=(8, 2))
             NeonLabel(header, title, bg=CARD, fg="#f3e8ff", glow=ACCENT,
-                      px=10).pack(side="left")
+                      px=11).pack(side="left")
             inner = tk.Frame(outer, bg=CARD)
             inner.pack(fill="x", padx=12, pady=(2, 10))
             return inner
@@ -2526,12 +2526,25 @@ class MinimapOverlay:
                       fg="#e9d5ff",
                       font=("Segoe UI Semibold", 9)).pack(side="left")
 
+        hint_card = make_card(mp_left, "ПОДСКАЗКА")
+        hint_keys = self.cfg.data.get("hotkeys") or {}
+        follow_key = vk_label(hint_keys.get("follow", "F1"))
+        edit_key = vk_label(hint_keys.get("toggle_interactive", "F9"))
+        big_key = vk_label(hint_keys.get("big_map", "M"))
+        for line in (
+            f"Слежение за игроком — {follow_key}",
+            f"Режим просмотра/правки карты — {edit_key}",
+            f"Большая карта — {big_key}",
+        ):
+            tk.Label(hint_card, text=line, bg=CARD, fg=DIM,
+                     font=("Segoe UI", 9)).pack(anchor="w", pady=1)
+
         # --- превью ---
         preview_card = tk.Frame(mp_right, bg=CARD, highlightbackground=BORDER,
                                 highlightthickness=1)
         preview_card.pack(fill="both", expand=True)
         NeonLabel(preview_card, "ПРЕДПРОСМОТР", bg=CARD, fg="#f3e8ff",
-                  glow=ACCENT, px=10).pack(anchor="w", padx=10, pady=(8, 4))
+                  glow=ACCENT, px=11).pack(anchor="w", padx=8, pady=(6, 2))
         self._preview_canvas = tk.Canvas(preview_card, width=320, height=430,
                                          bg="#0b0912", highlightthickness=0,
                                          bd=0)
@@ -2836,10 +2849,6 @@ class MinimapOverlay:
                 win.attributes("-transparentcolor", "#010203")
             except Exception:
                 pass
-            try:
-                win.attributes("-alpha", float(self._hud_cfg().get("opacity", 0.98)))
-            except Exception:
-                pass
             canvas = tk.Canvas(win, bg="#010203", highlightthickness=0, bd=0)
             canvas.pack()
             canvas.bind("<ButtonPress-1>",
@@ -2927,31 +2936,41 @@ class MinimapOverlay:
         width = int(self._hud_cfg().get("width", 210))
         height = self.HUD_HEIGHT
         scale = 4
-        image = Image.new("RGBA", (width * scale, height * scale),
-                          (0, 0, 0, 0))
+        image = Image.new("RGB", (width * scale, height * scale), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
         self._icon_pil(draw, key, color, 19 * scale,
                        (height // 2 + 2) * scale, scale)
-        small = self._pil_font(8 * scale)
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
+                 "hunger": "Еда"}
+        small = self._pil_font(9 * scale)
         big = self._pil_font(15 * scale)
-        draw.text((38 * scale, 13 * scale), label, font=small,
-                  fill=(159, 179, 198, 255))
-        draw.text(((width - 4) * scale, 16 * scale), pct, font=big,
-                  fill=(242, 247, 255, 255), anchor="ra")
-        x1, y1 = 38 * scale, 32 * scale
-        x2, y2 = (width - 4) * scale, 40 * scale
-        radius = (y2 - y1) // 2
-        draw.rounded_rectangle([x1, y1, x2, y2], radius=radius,
-                               fill=(255, 255, 255, 26))
-        filled = int((x2 - x1) * max(0.0, min(1.0, value or 0.0)))
-        if filled > 2:
+        draw.text((38 * scale, 11 * scale), names.get(key, label), font=small,
+                  fill=(214, 206, 232))
+        draw.text(((width - 4) * scale, 11 * scale), pct, font=big,
+                  fill=(245, 240, 255), anchor="ra")
+        x1, y1 = 38 * scale, 34 * scale
+        bar_h = 7 * scale
+        radius = bar_h // 2
+        filled = int((width - 42) * scale * max(0.0, min(1.0, value or 0.0)))
+        if filled > bar_h:
             gradient = _gradient_image(
-                (filled, y2 - y1), _shade(color, 1.3), _shade(color, 0.85))
-            mask = _rounded_mask((filled, y2 - y1),
-                                 min(radius, filled // 2))
+                (filled, bar_h), _shade(color, 1.3), _shade(color, 0.85))
+            mask = _rounded_mask((filled, bar_h), min(radius, filled // 2))
+            rgb = tuple(int(color.lstrip("#")[i:i + 2], 16)
+                        for i in (0, 2, 4))
+            pad = 4 * scale
+            glow = Image.new("RGBA", (filled + pad * 2, bar_h + pad * 2),
+                             (0, 0, 0, 0))
+            ImageDraw.Draw(glow).rounded_rectangle(
+                [pad, pad, filled + pad, bar_h + pad],
+                radius=radius + pad // 2, fill=rgb + (120,))
+            glow = glow.filter(ImageFilter.GaussianBlur(2 * scale))
+            image.paste(glow, (x1 - pad, y1 - pad), glow)
             image.paste(gradient, (x1, y1), mask)
+        elif filled > 0:
+            draw.ellipse([x1, y1, x1 + bar_h, y1 + bar_h], fill=color)
         image = image.resize((width, height), Image.LANCZOS)
         canvas.configure(width=width, height=height)
         canvas.delete("all")
@@ -3008,10 +3027,6 @@ class MinimapOverlay:
                 positions[key] = position
             self._draw_hud_one(key, label, color)
             win.geometry(f"{width}x{self.HUD_HEIGHT}+{int(position[0])}+{int(position[1])}")
-            try:
-                win.attributes("-alpha", float(hud.get("opacity", 0.98)))
-            except Exception:
-                pass
         selected = {row[0] for row in self._hud_rows()}
         for key, win in self._hud_wins.items():
             if key not in selected:
@@ -3020,12 +3035,12 @@ class MinimapOverlay:
         self._set_hud_click_through(not self._settings_open())
 
     def _set_hud_click_through(self, on: bool) -> None:
-        alpha = float(self._hud_cfg().get("opacity", 0.98))
+        alpha = 1.0
         for win in self._hud_wins.values():
             try:
                 if not win.winfo_exists():
                     continue
-                set_click_through(win, on, alpha)
+                set_click_through(win, on, alpha, color_key=0x00030201)
             except Exception:
                 pass
 
@@ -3954,7 +3969,8 @@ def window_handles(root: tk.Tk) -> List[int]:
     return handles
 
 
-def set_click_through(root: tk.Tk, on: bool, alpha: float = 1.0) -> None:
+def set_click_through(root: tk.Tk, on: bool, alpha: float = 1.0,
+                      color_key: Optional[int] = None) -> None:
     """WS_EX_TRANSPARENT — клики проходят сквозь окно в игру.
 
     Важно: WS_EX_LAYERED выставляем только вместе с SetLayeredWindowAttributes,
@@ -3970,7 +3986,9 @@ def set_click_through(root: tk.Tk, on: bool, alpha: float = 1.0) -> None:
             else:
                 new &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new)
-            if new & WS_EX_LAYERED:
+            if color_key is not None:
+                user32.SetLayeredWindowAttributes(hwnd, color_key, 0, 1)
+            elif new & WS_EX_LAYERED and alpha < 0.999:
                 # без этого вызова слоистое окно не рисуется вообще
                 user32.SetLayeredWindowAttributes(
                     hwnd, 0, max(1, int(round(alpha * 255))), LWA_ALPHA
