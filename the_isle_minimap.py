@@ -3306,7 +3306,7 @@ class MinimapOverlay:
         canvas = self._hud_canvases[key]
         width = int(self._hud_cfg().get("width", 210))
         height = self.HUD_HEIGHT
-        scale = 6
+        scale = 8
         image = Image.new("RGB", (width * scale, height * scale), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
@@ -3315,8 +3315,8 @@ class MinimapOverlay:
                        (height // 2 + 2) * scale, scale)
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
-        small = self._pil_font(11 * scale)
-        big = self._pil_font(18 * scale, bold=True)
+        small = self._pil_font(12 * scale, bold=True)
+        big = self._pil_font(19 * scale, bold=True)
         draw.text((40 * scale, 12 * scale), names.get(key, label), font=small,
                   fill=(214, 206, 232))
         draw.text(((width - 4) * scale, 12 * scale), pct, font=big,
