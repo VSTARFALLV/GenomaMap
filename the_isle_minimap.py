@@ -3046,7 +3046,7 @@ class MinimapOverlay:
 
     def _update_hud_visibility(self) -> None:
         hud = self._hud_cfg()
-        allowed = bool(hud.get("enabled"))
+        allowed = bool(hud.get("enabled")) and self.map_started
         if allowed and self.ui.get("game_only") and not self._game_active():
             allowed = False
         selected = {row[0] for row in self._hud_rows()}
@@ -3104,10 +3104,12 @@ class MinimapOverlay:
         self.root.deiconify()
         self.root.attributes("-topmost", True)
         self.render()
+        self._update_hud_visibility()
 
     def _stop_map(self) -> None:
         self.map_started = False
         self.root.withdraw()
+        self._update_hud_visibility()
 
     def _toggle_map_from_launcher(self) -> None:
         if self.map_started:
