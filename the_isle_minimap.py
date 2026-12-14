@@ -486,6 +486,53 @@ def _persist_session_cookies(ctx) -> None:
         pass
 
 
+class RoundedButton(tk.Canvas):
+    """Кнопка со скруглёнными углами и hover-эффектом."""
+
+    def __init__(self, master, text, command=None, width=200, height=44,
+                 radius=16, bg="#0b0f14", fill="#e2b44f", hover="#f0c96a",
+                 fg="#0b0f14", font=None, outline=""):
+        super().__init__(master, width=width, height=height, bg=bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._command = command
+        self._fill = fill
+        self._hover_fill = hover
+        self._text = text
+        self._fg = fg
+        self._font = font or ("Segoe UI", 10, "bold")
+        self._radius = radius
+        self._outline = outline
+        self._paint(fill)
+        self.bind("<Button-1>", self._click)
+        self.bind("<Enter>", lambda _e: self._paint(self._hover_fill))
+        self.bind("<Leave>", lambda _e: self._paint(self._fill))
+
+    def _paint(self, fill: str) -> None:
+        self.delete("all")
+        w = int(float(self["width"]))
+        h = int(float(self["height"]))
+        r = min(self._radius, w // 2, h // 2)
+        self.create_rectangle(r, 0, w - r, h, fill=fill, outline="")
+        self.create_rectangle(0, r, w, h - r, fill=fill, outline="")
+        for x0, y0, start in ((0, 0, 90), (w - 2 * r, 0, 0),
+                              (0, h - 2 * r, 180), (w - 2 * r, h - 2 * r, 270)):
+            self.create_arc(x0, y0, x0 + 2 * r, y0 + 2 * r, start=start,
+                            extent=90, fill=fill, outline="")
+        if self._outline:
+            self.create_rectangle(r, 0, w - r, h, outline=self._outline)
+            self.create_rectangle(0, r, w, h - r, outline=self._outline)
+        self.create_text(w / 2, h / 2, text=self._text, fill=self._fg,
+                         font=self._font)
+
+    def _click(self, _event) -> None:
+        if self._command:
+            self._command()
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._paint(self._fill)
+
+
 class MinimapOverlay:
     MAX_ZOOM = 20.0
     ZOOM_STEP = 1.3
@@ -1359,12 +1406,18 @@ class MinimapOverlay:
         else:
             self.root.deiconify()
 
-    def open_settings(self) -> None:
+    def _launcher_basic(self) -> None:
         try:
             if self._settings_win and self._settings_win.winfo_exists():
                 self._settings_win.deiconify()
                 self._settings_win.lift()
                 self._settings_win.focus_force()
+                try:
+                    self._map_btn.set_text(
+                        "Скрыть карту" if self.map_started else "Запустить карту"
+                    )
+                except Exception:
+                    pass
                 return
         except Exception:
             self._settings_win = None
@@ -1562,6 +1615,241 @@ class MinimapOverlay:
         win.geometry(f"+{max(0, self.root.winfo_x() - 400)}+{max(0, self.root.winfo_y())}")
         self.root.after(120, self.render)
 
+    def open_settings(self) -> None:
+        try:
+            if self._settings_win and self._settings_win.winfo_exists():
+                self._settings_win.deiconify()
+                self._settings_win.lift()
+                self._settings_win.focus_force()
+                return
+        except Exception:
+            self._settings_win = None
+
+        BG = "#080b10"
+        CARD = "#0f151d"
+        TEXT = "#dbe6f0"
+        DIM = "#7d8b99"
+        GOLD = "#e2b44f"
+        f_title = ("Segoe UI Light", 30)
+        f_sub = ("Segoe UI", 10)
+        f_h = ("Segoe UI Semibold", 11)
+        f_body = ("Segoe UI", 10)
+        f_note = ("Segoe UI", 8)
+
+        win = tk.Toplevel(self.root)
+        self._settings_win = win
+        win.title("GenomaMap")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        width, height = 600, 740
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
+
+        def _on_settings_destroy(event: "tk.Event") -> None:
+            if event.widget is not win:
+                return
+            if self._edit_mode:
+                self._edit_mode = False
+                self.set_interactive(False)
+            self.root.after(50, self.render)
+
+        win.bind("<Destroy>", _on_settings_destroy)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+
+        tk.Frame(win, bg=GOLD, height=3).pack(fill="x")
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=28, pady=(18, 0))
+        tk.Label(head, text="GenomaMap", bg=BG, fg="#f3e3c0",
+                 font=f_title).pack(anchor="w")
+        tk.Label(head, text="The Isle: Evrima  ·  minimap", bg=BG, fg=DIM,
+                 font=f_sub).pack(anchor="w")
+
+        self._map_btn = RoundedButton(
+            win, "Скрыть карту" if self.map_started else "Запустить карту",
+            command=self._toggle_map_from_launcher,
+            width=width - 56, height=54, radius=18, bg=BG,
+            fill=GOLD, hover="#f0c96a", fg="#0a0e12",
+            font=("Segoe UI Semibold", 13),
+        )
+        self._map_btn.pack(padx=28, pady=(16, 12))
+
+        tabs = tk.Frame(win, bg=BG)
+        tabs.pack(fill="x", padx=28)
+        holder = tk.Frame(win, bg=BG)
+        holder.pack(fill="both", expand=True, padx=28, pady=(10, 0))
+        pages = {name: tk.Frame(holder, bg=CARD) for name in ("Карта", "Статы", "Бинды")}
+        tab_buttons = {}
+
+        def select(name: str) -> None:
+            for tab_name, btn in tab_buttons.items():
+                btn._fill = GOLD if tab_name == name else "#141c24"
+                btn._fg = "#0a0e12" if tab_name == name else "#a8b7c6"
+                btn._paint(btn._fill)
+            for frame in pages.values():
+                frame.pack_forget()
+            pages[name].pack(fill="both", expand=True)
+
+        tab_width = (width - 56 - 16) // 3
+        for i, name in enumerate(pages):
+            btn = RoundedButton(
+                tabs, name, command=lambda n=name: select(n),
+                width=tab_width, height=38, radius=14, bg=BG,
+                fill="#141c24", hover="#1f2a36", fg="#a8b7c6",
+                font=("Segoe UI Semibold", 10),
+            )
+            btn.pack(side="left", padx=(0 if i == 0 else 8, 0))
+            tab_buttons[name] = btn
+
+        # --- страница «Карта» ---
+        mp = pages["Карта"]
+        tk.Label(mp, text="Управление картой", bg=CARD, fg=GOLD,
+                 font=f_h).pack(anchor="w", padx=20, pady=(16, 4))
+        self._edit_btn = RoundedButton(
+            mp, "Двигать карту", command=self._toggle_edit_mode,
+            width=220, height=40, radius=14, bg=CARD,
+            fill="#1b2a36", hover="#25384a", fg=TEXT,
+            font=("Segoe UI Semibold", 10),
+        )
+        self._edit_btn.pack(anchor="w", padx=20)
+        tk.Label(mp, text="Ручки на карте: ↖ тащить, ↘ размер. F9 не нужен.",
+                 bg=CARD, fg=DIM, font=f_note).pack(anchor="w", padx=20, pady=(4, 0))
+
+        tk.Label(mp, text="Показывать карту", bg=CARD, fg=TEXT,
+                 font=f_h).pack(anchor="w", padx=20, pady=(14, 0))
+        self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
+        for text, value in (("Всегда", False), ("Только в активном окне игры", True)):
+            tk.Radiobutton(mp, text=text, value=value,
+                           variable=self._game_only_var, command=self._apply_game_only,
+                           bg=CARD, fg=TEXT, selectcolor="#1b2530",
+                           activebackground=CARD, activeforeground=TEXT,
+                           font=f_body, anchor="w").pack(anchor="w", padx=24)
+
+        tk.Label(mp, text="Задержка скрытия, сек", bg=CARD, fg=TEXT,
+                 font=f_h).pack(anchor="w", padx=20, pady=(12, 0))
+        self._delay_var = tk.DoubleVar(value=float(self.ui.get("hide_delay", 1.5)))
+        tk.Scale(mp, from_=0.0, to=5.0, resolution=0.5, orient="horizontal",
+                 variable=self._delay_var, command=lambda _v: self._apply_delay(),
+                 bg=CARD, fg=DIM, troughcolor="#1b2530",
+                 highlightthickness=0, sliderrelief="flat", length=300).pack(
+            anchor="w", padx=20)
+
+        self._game_state_label = tk.Label(mp, text="Окно игры: —", bg=CARD,
+                                          fg=DIM, font=f_note)
+        self._game_state_label.pack(anchor="w", padx=20, pady=(2, 0))
+
+        def _refresh_game_state() -> None:
+            try:
+                state = "активно" if self._game_foreground() else "не активно"
+                self._game_state_label.configure(text=f"Окно игры: {state}")
+                win.after(1000, _refresh_game_state)
+            except Exception:
+                return
+
+        _refresh_game_state()
+        RoundedButton(
+            mp, "Войти через Steam (F5)", command=self.login_browser,
+            width=250, height=40, radius=14, bg=CARD,
+            fill="#1d3a2a", hover="#26503a", fg="#b8f0c8",
+            font=("Segoe UI Semibold", 10),
+        ).pack(anchor="w", padx=20, pady=(10, 14))
+
+        # --- страница «Статы» ---
+        sp = pages["Статы"]
+        tk.Label(sp, text="Что показывать", bg=CARD, fg=GOLD,
+                 font=f_h).pack(anchor="w", padx=20, pady=(16, 4))
+        row = tk.Frame(sp, bg=CARD)
+        row.pack(anchor="w", padx=20)
+        self._stat_vars = {}
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода", "hunger": "Еда"}
+        for key, _label, _color in self.STATS:
+            var = tk.BooleanVar(value=bool((self.ui.get("stats") or {}).get(key)))
+            self._stat_vars[key] = var
+            tk.Checkbutton(row, text=names[key], variable=var,
+                           command=self._apply_stats, bg=CARD, fg=TEXT,
+                           selectcolor="#1b2530", activebackground=CARD,
+                           font=f_body).pack(side="left", padx=(0, 10))
+
+        tk.Frame(sp, bg="#1b2530", height=1).pack(fill="x", padx=20, pady=14)
+        tk.Label(sp, text="Стиль", bg=CARD, fg=TEXT, font=f_h).pack(anchor="w", padx=20)
+        self._style_var = tk.StringVar(value=str(self.ui.get("style", "bars")))
+        for text, val in (("Полоски", "bars"), ("Цифры", "numbers")):
+            tk.Radiobutton(sp, text=text, value=val, variable=self._style_var,
+                           command=self._apply_style, bg=CARD, fg=TEXT,
+                           selectcolor="#1b2530", activebackground=CARD,
+                           activeforeground=TEXT, font=f_body).pack(anchor="w", padx=24)
+
+        tk.Label(sp, text="Как показывать", bg=CARD, fg=TEXT,
+                 font=f_h).pack(anchor="w", padx=20, pady=(10, 0))
+        self._pos_var = tk.StringVar(value=str(self.ui.get("position", "caption")))
+        for text, val in (("Одна полоса", "caption"), ("Отдельной панелью", "panel")):
+            tk.Radiobutton(sp, text=text, value=val, variable=self._pos_var,
+                           command=self._apply_position_mode, bg=CARD, fg=TEXT,
+                           selectcolor="#1b2530", activebackground=CARD,
+                           activeforeground=TEXT, font=f_body).pack(anchor="w", padx=24)
+
+        # --- страница «Бинды» ---
+        bp = pages["Бинды"]
+        tk.Label(bp, text="Клавиши (Esc — очистить)", bg=CARD, fg=GOLD,
+                 font=f_h).pack(anchor="w", padx=20, pady=(14, 6))
+        actions = (
+            ("toggle_visible", "Показать/скрыть"),
+            ("toggle_interactive", "Режим правки"),
+            ("big_map", "Большая карта"),
+            ("zoom_in", "Зум +"),
+            ("zoom_out", "Зум −"),
+            ("follow", "Слежение"),
+            ("settings", "Лаунчер"),
+            ("login", "Вход Steam"),
+            ("calibrate", "Калибровка"),
+            ("toggle_grid", "Сетка"),
+            ("quit", "Выход"),
+        )
+        hotkeys = self.cfg.data.setdefault("hotkeys", {})
+        grid = tk.Frame(bp, bg=CARD)
+        grid.pack(fill="x", padx=20)
+        for r, (action, title) in enumerate(actions):
+            tk.Label(grid, text=title, bg=CARD, fg=DIM, font=f_body,
+                     anchor="w", width=18).grid(row=r, column=0, sticky="w", pady=2)
+            btn = RoundedButton(
+                grid, vk_label(hotkeys.get(action, "")), width=112, height=30,
+                radius=10, bg=CARD, fill="#141c24", hover="#1f2a36",
+                fg=TEXT, font=("Segoe UI", 9),
+            )
+            btn.grid(row=r, column=1, sticky="w", pady=2)
+
+            def arm(btn=btn, action=action):
+                btn.set_text("Нажмите…")
+                btn.focus_set()
+
+                def grab(event, action=action, btn=btn):
+                    code = int(getattr(event, "keycode", 0) or 0)
+                    if code == 27:
+                        hotkeys[action] = ""
+                    elif code:
+                        hotkeys[action] = f"VK:{code}"
+                    else:
+                        return "break"
+                    btn.set_text(vk_label(hotkeys[action]))
+                    btn.unbind("<KeyPress>")
+                    self.cfg.save()
+                    return "break"
+
+                btn.bind("<KeyPress>", grab)
+
+            btn._command = arm
+
+        bottom = tk.Frame(win, bg=BG)
+        bottom.pack(fill="x", padx=28, pady=(10, 12))
+        RoundedButton(bottom, "Выход", command=self.quit, width=112, height=34,
+                      radius=12, bg=BG, fill="#2a1414", hover="#3a1d1d",
+                      fg="#e8a0a0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(bottom, text="made by StarFall", bg=BG, fg=GOLD,
+                 font=("Segoe UI", 11, "italic")).pack(side="right")
+
+        select("Карта")
+        self.root.after(120, self.render)
+
     def _settings_open(self) -> bool:
         try:
             win = self._settings_win
@@ -1573,9 +1861,11 @@ class MinimapOverlay:
         self._edit_mode = not self._edit_mode
         self.set_interactive(self._edit_mode)
         try:
-            self._edit_btn.configure(
-                text="Готово" if self._edit_mode else "Двигать карту"
-            )
+            text = "Готово" if self._edit_mode else "Двигать карту"
+            if hasattr(self._edit_btn, "set_text"):
+                self._edit_btn.set_text(text)
+            else:
+                self._edit_btn.configure(text=text)
         except Exception:
             pass
         self.render()
@@ -1594,7 +1884,10 @@ class MinimapOverlay:
         if self.map_started:
             self._stop_map()
             try:
-                self._map_btn.configure(text="Запустить карту")
+                if hasattr(self._map_btn, "set_text"):
+                    self._map_btn.set_text("Запустить карту")
+                else:
+                    self._map_btn.configure(text="Запустить карту")
             except Exception:
                 pass
         else:
