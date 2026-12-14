@@ -987,6 +987,156 @@ def _nav_icon(name: str, size: int, color: str) -> "Image.Image":
     return image.resize((size, size), Image.LANCZOS)
 
 
+class GlowButton(tk.Canvas):
+    """Кнопка-пилюля с неоновой градиентной обводкой, как на референсе."""
+
+    def __init__(self, master, text, command=None, width=200, height=46,
+                 bg="#0a0810", color="#a855f7", fg="#ffffff", font=None,
+                 body="#141020"):
+        super().__init__(master, width=width, height=height, bg=bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self._command = command
+        self._text = text
+        self._font = font or ("Segoe UI Semibold", 10)
+        self._fg = fg
+        self._color = color
+        self._bg = bg
+        self._body = body
+        self._btn_w = width
+        self._btn_h = height
+        self._hover = False
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self._paint()
+
+    def _paint(self) -> None:
+        scale = 4
+        w, h = self._btn_w, self._btn_h
+        W, H = w * scale, h * scale
+        margin = 6 * scale
+        color = _shade(self._color, 1.2 if self._hover else 1.0)
+        image = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ring_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(ring_mask).rounded_rectangle(
+            [margin, margin, W - margin - 1, H - margin - 1],
+            radius=(H - 2 * margin) // 2, outline=255, width=2 * scale)
+        gradient = _gradient_image((W, H), _shade(color, 1.25),
+                                   _shade(color, 0.6))
+        ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ring.paste(gradient, (0, 0), ring_mask)
+        glow = ring.filter(ImageFilter.GaussianBlur(6 * scale))
+        body_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(body_mask).rounded_rectangle(
+            [margin, margin, W - margin - 1, H - margin - 1],
+            radius=(H - 2 * margin) // 2, fill=255)
+        body_gradient = _gradient_image((W, H), _shade(self._body, 1.25),
+                                        _shade(self._body, 0.75))
+        base = Image.new("RGB", (W, H), self._bg)
+        base.paste(glow, (0, 0), glow)
+        base.paste(body_gradient, (0, 0), body_mask)
+        base.paste(ring, (0, 0), ring)
+        draw = ImageDraw.Draw(base)
+        draw.text((W / 2, H / 2), self._text, fill=self._fg, anchor="mm",
+                  font=self._pil_font(int(10.5 * scale), bold=True))
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+
+    @staticmethod
+    def _pil_font(px: int, bold: bool = False):
+        path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
+                            "segoeuib.ttf" if bold else "segoeui.ttf")
+        try:
+            return ImageFont.truetype(path, px)
+        except Exception:
+            return ImageFont.load_default(size=px)
+
+    def _press(self, _event) -> None:
+        self.move("all", 0, 1)
+
+    def _release(self, _event) -> None:
+        self.move("all", 0, -1)
+        if self._command:
+            self._command()
+
+    def _enter(self, _event) -> None:
+        self._hover = True
+        self._paint()
+
+    def _leave(self, _event) -> None:
+        self._hover = False
+        self._paint()
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self._paint()
+
+    def set_style(self, color: str, fg: str | None = None,
+                  hover: str | None = None) -> None:
+        self._color = color
+        if fg is not None:
+            self._fg = fg
+        self._paint()
+
+
+class GlowCard(tk.Frame):
+    """Карточка со скруглёнными краями и мягким неоновым свечением."""
+
+    def __init__(self, master, bg="#0a0810", fill="#141020",
+                 glow="#a855f7", radius=16, inset=14):
+        super().__init__(master, bg=bg)
+        self._bg = bg
+        self._fill = fill
+        self._glow = glow
+        self._radius = radius
+        self._inset = inset
+        self._label = tk.Label(self, bg=bg, bd=0, highlightthickness=0)
+        self._label.place(x=0, y=0, relwidth=1, relheight=1)
+        self.inner = tk.Frame(self, bg=fill)
+        self.inner.pack(fill="both", expand=True, padx=inset, pady=inset)
+        self._last = None
+        self.bind("<Configure>", self._on_configure)
+
+    def _on_configure(self, event: "tk.Event") -> None:
+        size = (event.width, event.height)
+        if size == self._last or event.width < 20 or event.height < 20:
+            return
+        self._last = size
+        try:
+            self._render(*size)
+        except Exception:
+            pass
+
+    def _render(self, width: int, height: int) -> None:
+        scale = 2
+        W, H = width * scale, height * scale
+        radius = self._radius * scale
+        image = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, W - 1, H - 1], radius=radius, fill=255)
+        gradient = _gradient_image((W, H), _shade(self._glow, 1.15),
+                                   _shade(self._glow, 0.55))
+        body = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        body.paste(gradient, (0, 0), mask)
+        glow = body.filter(ImageFilter.GaussianBlur(7 * scale))
+        core = Image.new("RGB", (W, H), self._fill)
+        core_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(core_mask).rounded_rectangle(
+            [2 * scale, 2 * scale, W - 2 * scale - 1, H - 2 * scale - 1],
+            radius=radius - 2 * scale, fill=255)
+        base = Image.new("RGB", (W, H), self._bg)
+        base.paste(glow, (0, 0), glow)
+        base.paste(core, (0, 0), core_mask)
+        base = base.resize((width, height), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self._label.configure(image=self._photo)
+        self._label.image = self._photo
+
+
 class MenuButton(tk.Canvas):
     """Пункт бокового меню с иконкой и подсветкой."""
 
@@ -2639,17 +2789,15 @@ class MinimapOverlay:
 
         card_frames = []
 
-        def make_card(parent, title):
-            outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER,
-                             highlightthickness=1)
-            card_frames.append(outer)
-            outer.pack(fill="x", pady=(0, 10))
-            header = tk.Frame(outer, bg=CARD)
-            header.pack(fill="x", padx=12, pady=(8, 2))
+        def make_card(parent, title, glow=ACCENT):
+            card = GlowCard(parent, bg=BG, fill=CARD, glow=glow)
+            card.pack(fill="x", pady=(0, 10))
+            header = tk.Frame(card.inner, bg=CARD)
+            header.pack(fill="x", padx=6, pady=(2, 2))
             NeonLabel(header, title, bg=CARD, fg="#f3e8ff", glow=ACCENT,
                       px=11, pulse=True).pack(side="left")
-            inner = tk.Frame(outer, bg=CARD)
-            inner.pack(fill="x", padx=12, pady=(2, 10))
+            inner = tk.Frame(card.inner, bg=CARD)
+            inner.pack(fill="x", padx=6, pady=(2, 4))
             return inner
 
         def toggle_row(parent, text, variable, command):
@@ -2682,23 +2830,18 @@ class MinimapOverlay:
         mp_right.pack(side="right", fill="y")
 
         manage = make_card(mp_left, "УПРАВЛЕНИЕ КАРТОЙ")
-        self._edit_btn = RoundedButton(
+        self._edit_btn = GlowButton(
             manage, "Двигать карту", command=self._toggle_edit_mode,
-            width=170, height=34, radius=11, bg=CARD, fill="#241a38",
-            hover="#312249", fg="#e9d5ff", font=("Segoe UI Semibold", 9),
-        )
+            width=180, height=44, bg=CARD, color="#7c3aed")
         self._edit_btn.pack(side="left")
-        self._map_btn = RoundedButton(
+        self._map_btn = GlowButton(
             manage,
             "Закрыть миникарту" if self.map_started else "Запустить карту",
             command=self._toggle_map_from_launcher,
-            width=185, height=34, radius=11, bg=CARD,
-            fill="#6d28d9" if not self.map_started else "#3b1230",
-            hover="#7c3aed" if not self.map_started else "#4a183d",
-            fg="#ffffff", font=("Segoe UI Semibold", 9),
-            animated=True,
+            width=200, height=44, bg=CARD,
+            color="#a855f7" if not self.map_started else "#f472b6",
         )
-        self._map_btn.pack(side="left", padx=(8, 0))
+        self._map_btn.pack(side="left", padx=(10, 0))
 
         display = make_card(mp_left, "ОТОБРАЖЕНИЕ")
         self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
@@ -2718,11 +2861,9 @@ class MinimapOverlay:
         self._delay_value.pack(side="left")
 
         account = make_card(mp_left, "АККАУНТ")
-        RoundedButton(account, "Войти через Steam (F5)",
-                      command=self.login_browser, width=230, height=34,
-                      radius=11, bg=CARD, fill="#2a1b3f", hover="#3a2755",
-                      fg="#e9d5ff",
-                      font=("Segoe UI Semibold", 9)).pack(side="left")
+        GlowButton(account, "Войти через Steam (F5)",
+                   command=self.login_browser, width=240, height=44, bg=CARD,
+                   color="#22d3ee").pack(side="left")
 
         hint_card = make_card(mp_left, "ПОДСКАЗКА")
         hint_keys = self.cfg.data.get("hotkeys") or {}
@@ -2738,14 +2879,13 @@ class MinimapOverlay:
                      font=("Segoe UI", 9)).pack(anchor="w", pady=1)
 
         # --- превью ---
-        preview_card = tk.Frame(mp_right, bg=CARD, highlightbackground=BORDER,
-                                highlightthickness=1)
-        card_frames.append(preview_card)
+        preview_card = GlowCard(mp_right, bg=BG, fill=CARD, glow=PINK)
         preview_card.pack(fill="both", expand=True)
-        NeonLabel(preview_card, "ПРЕДПРОСМОТР", bg=CARD, fg="#f3e8ff",
-                  glow=ACCENT, px=11, pulse=True).pack(anchor="w", padx=8,
-                                                       pady=(6, 2))
-        self._preview_canvas = tk.Canvas(preview_card, width=320, height=430,
+        NeonLabel(preview_card.inner, "ПРЕДПРОСМОТР", bg=CARD, fg="#f3e8ff",
+                  glow=ACCENT, px=11, pulse=True).pack(anchor="w", padx=6,
+                                                       pady=(2, 2))
+        self._preview_canvas = tk.Canvas(preview_card.inner, width=320,
+                                         height=430,
                                          bg="#0b0912", highlightthickness=0,
                                          bd=0)
         self._preview_canvas.pack(padx=10, pady=(0, 10))
@@ -2945,26 +3085,21 @@ class MinimapOverlay:
 
         footer = tk.Frame(sidebar, bg=SIDEBAR)
         footer.pack(side="bottom", fill="x", pady=10, padx=10)
-        RoundedButton(footer, "Выход", command=self.quit, width=170,
-                      height=32, radius=10, bg=SIDEBAR, fill="#3a1030",
-                      hover="#4a153d", fg="#ffb3e6",
-                      font=("Segoe UI Semibold", 9)).pack(anchor="w",
-                                                          pady=(0, 8))
+        GlowButton(footer, "Выход", command=self.quit, width=180, height=42,
+                   bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.9", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.10", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
             active = self.map_started
             if active:
                 self._map_btn.set_text("Закрыть миникарту")
-                self._map_btn.set_style("#3b1230", "#ffffff",
-                                        hover="#4a183d")
+                self._map_btn.set_style("#f472b6", "#ffffff")
             else:
                 self._map_btn.set_text("Запустить карту")
-                self._map_btn.set_style("#6d28d9", "#ffffff",
-                                        hover="#7c3aed")
+                self._map_btn.set_style("#a855f7", "#ffffff")
             if not active:
                 text, color = "Карта выключена", "#5d5478"
             elif self.root.winfo_viewable():
