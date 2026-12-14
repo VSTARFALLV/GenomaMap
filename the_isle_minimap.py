@@ -3171,7 +3171,7 @@ class MinimapOverlay:
         self.root.after(120, self.render)
     # -- отдельный HUD со статами ------------------------------------------- #
 
-    HUD_HEIGHT = 72
+    HUD_HEIGHT = 60
 
     def _hud_cfg(self) -> dict:
         hud = self.cfg.data.get("hud")
@@ -3307,67 +3307,83 @@ class MinimapOverlay:
         width = int(self._hud_cfg().get("width", 210))
         height = self.HUD_HEIGHT
         scale = 8
-        image = Image.new("RGB", (width * scale, height * scale), (1, 2, 3))
+        W, H = width * scale, height * scale
+        image = Image.new("RGB", (W, H), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
-        self._icon_pil(draw, key, color, 20 * scale,
-                       (height // 2 + 2) * scale, scale)
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
-        regular_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                                    "Fonts", "segoeui.ttf")
+        name = names.get(key, label)
+        self._icon_pil(draw, key, color, 17 * scale, 32 * scale, scale)
+
+        bold_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                 "Fonts", "segoeuib.ttf")
         try:
-            small = ImageFont.truetype(regular_path, 15 * scale)
-            big = ImageFont.truetype(regular_path, 24 * scale)
+            name_font = ImageFont.truetype(bold_path, 11 * scale)
+            pct_font = ImageFont.truetype(bold_path, 12 * scale)
         except Exception:
-            small = self._pil_font(15 * scale)
-            big = self._pil_font(24 * scale)
-        # мягкая тень под текстом, чтобы читалось и на небе, и на земле
-        shadow = Image.new("RGBA", (width * scale, height * scale),
-                           (0, 0, 0, 0))
+            name_font = self._pil_font(11 * scale, bold=True)
+            pct_font = self._pil_font(12 * scale, bold=True)
+
+        shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.text((40 * scale + 2 * scale, 9 * scale + 2 * scale),
-                         names.get(key, label), font=small,
-                         fill=(0, 0, 0, 190))
-        shadow_draw.text(((width - 4) * scale + 2 * scale,
-                          9 * scale + 2 * scale), pct, font=big,
-                         fill=(0, 0, 0, 190), anchor="ra")
-        shadow = shadow.filter(ImageFilter.GaussianBlur(2 * scale))
+        shadow_draw.text((35 * scale, 2 * scale + scale), name,
+                         font=name_font, fill=(0, 0, 0, 170))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
         image.paste(shadow, (0, 0), shadow)
         draw = ImageDraw.Draw(image)
-        draw.text((40 * scale, 9 * scale), names.get(key, label), font=small,
-                  fill=(232, 228, 240))
-        draw.text(((width - 4) * scale, 9 * scale), pct, font=big,
-                  fill=(245, 240, 255), anchor="ra")
-        x1, y1 = 40 * scale, 48 * scale
-        bar_h = 9 * scale
-        radius = bar_h // 2
-        filled = int((width - 44) * scale * max(0.0, min(1.0, value or 0.0)))
-        if filled > bar_h:
-            gradient = _gradient_image(
-                (filled, bar_h), _shade(color, 1.3), _shade(color, 0.85))
-            mask = _rounded_mask((filled, bar_h), min(radius, filled // 2))
-            image.paste(gradient, (x1, y1), mask)
-            # переливающаяся обводка вокруг полоски
-            canvas_size = (width * scale, height * scale)
-            ring_mask = Image.new("L", canvas_size, 0)
-            pad = 2 * scale
-            ImageDraw.Draw(ring_mask).rounded_rectangle(
-                [x1 - pad, y1 - pad, x1 + filled + pad, y1 + bar_h + pad],
-                radius=radius + pad, outline=255, width=2 * scale)
-            iridescent = _gradient_image(canvas_size, "#a855f7",
-                                         "#22d3ee")
-            ring = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-            ring.paste(iridescent, (0, 0), ring_mask)
-            glow = ring.filter(ImageFilter.GaussianBlur(3 * scale))
-            image.paste(glow, (0, 0), glow)
-            image.paste(ring, (0, 0), ring)
-        elif filled > 0:
-            draw.ellipse([x1, y1, x1 + bar_h, y1 + bar_h], fill=color)
+        draw.text((35 * scale, 2 * scale), name, font=name_font,
+                  fill=(226, 232, 240))
+
+        tx1, ty1 = 34 * scale, 19 * scale
+        tx2, ty2 = (width - 4) * scale, 51 * scale
+        track_r = (ty2 - ty1) // 2
+        track_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(track_mask).rounded_rectangle(
+            [tx1, ty1, tx2, ty2], radius=track_r, fill=255)
+        dark = Image.new("RGB", (W, H), (1, 2, 3))
+        dark.paste(Image.new("RGB", (W, H), (10, 15, 23)), (0, 0), track_mask)
+        image.paste(dark, (0, 0), track_mask)
+
+        ring_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(ring_mask).rounded_rectangle(
+            [tx1, ty1, tx2, ty2], radius=track_r, outline=255,
+            width=2 * scale)
+        gradient = _gradient_image((W, H), _shade(color, 1.35),
+                                   _shade(color, 0.7))
+        ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ring.paste(gradient, (0, 0), ring_mask)
+        glow = ring.filter(ImageFilter.GaussianBlur(4 * scale))
+        image.paste(glow, (0, 0), glow)
+        image.paste(ring, (0, 0), ring)
+
+        fraction = max(0.0, min(1.0, value or 0.0))
+        fill_w = int((tx2 - tx1) * fraction)
+        if fill_w > 3:
+            fill_mask = Image.new("L", (W, H), 0)
+            ImageDraw.Draw(fill_mask).rounded_rectangle(
+                [tx1, ty1 + 2 * scale, tx1 + fill_w, ty2 - 2 * scale],
+                radius=min(track_r - 2 * scale, fill_w // 2), fill=255)
+            fill_gradient = _gradient_image(
+                (max(2, fill_w), ty2 - ty1), _shade(color, 0.45),
+                _shade(color, 1.1))
+            fill_crop = fill_mask.crop((tx1, ty1, tx1 + fill_w, ty2))
+            image.paste(fill_gradient, (tx1, ty1), fill_crop)
+
+        box_w = 44 * scale
+        box_h = 22 * scale
+        bx = int(tx1 + fill_w - box_w // 2)
+        bx = max(tx1 + 3 * scale, min(bx, tx2 - box_w - 3 * scale))
+        by = (ty1 + ty2) // 2 - box_h // 2
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle([bx, by, bx + box_w, by + box_h],
+                               radius=6 * scale, fill=(6, 9, 15),
+                               outline=_shade(color, 0.9), width=scale)
+        draw.text((bx + box_w // 2, by + box_h // 2), pct, font=pct_font,
+                  fill=(245, 240, 255), anchor="mm")
+
         image = image.resize((width, height), Image.LANCZOS)
-        # убираем тёмный ореол у краёв: пиксели, близкие к ключевому цвету,
-        # делаем ровно ключевыми (иначе Windows колоркей не убирает их)
         pixels = image.load()
         for py in range(height):
             for px in range(width):
