@@ -2430,10 +2430,14 @@ class MinimapOverlay:
                     h = self._win_height()
                 x = left + (right - left - self.size) // 2
                 y = top + (bottom - top - h) // 2
+                self._edit_mode = True
+                self.set_interactive(True)
             else:
                 self.size, x, y = self._big_saved
                 self._big_saved = None
                 h = self._win_height()
+                self._edit_mode = False
+                self.set_interactive(False)
             self._photo_key = None
             self.root.geometry(f"{self.size}x{h}+{x}+{y}")
             self.render()
@@ -2680,7 +2684,10 @@ class MinimapOverlay:
             if self._settings_win and self._settings_win.winfo_exists():
                 self._settings_win.deiconify()
                 self._settings_win.lift()
-                self._settings_win.focus_force()
+                try:
+                    self._settings_win.attributes("-topmost", True)
+                except Exception:
+                    pass
                 return
         except Exception:
             self._settings_win = None
@@ -4282,10 +4289,13 @@ class MinimapOverlay:
             if down and not self._prev.get(vk) and action in actions:
                 if (action in ("settings", "toggle_interactive")
                         or self._game_foreground()):
-                    try:
-                        actions[action]()
-                    except Exception as exc:
-                        sys.stderr.write(f"hotkey {name}: {exc}\n")
+                    # повторное нажатие клавиши лаунчера не должно его
+                    # закрывать: если окно уже открыто, просто ничего не делаем
+                    if not (action == "settings" and self._settings_open()):
+                        try:
+                            actions[action]()
+                        except Exception as exc:
+                            sys.stderr.write(f"hotkey {name}: {exc}\n")
             self._prev[vk] = down
         self.root.after(50, self._poll_hotkeys)
 
