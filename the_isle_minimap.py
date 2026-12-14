@@ -26,7 +26,9 @@ import io
 import json
 import math
 import os
+import queue
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -267,7 +269,7 @@ def show_splash() -> None:
             small_font = ImageFont.load_default(size=14 * scale)
 
         started = time.time()
-        duration = 3.2
+        duration = 1.6
         phase_out = {"value": 1.0}
 
         def render(now: float) -> None:
@@ -287,16 +289,16 @@ def show_splash() -> None:
                 value = max(0.0, min(1.0, value))
                 return value * value * (3.0 - 2.0 * value)
 
-            if t < 0.9:
-                progress = _ease(t / 0.9)
+            if t < 0.55:
+                progress = _ease(t / 0.55)
                 blur = (1.0 - progress) * 10.0
                 alpha = progress
-            elif t < 2.35:
+            elif t < 1.2:
                 progress = 1.0
                 blur = 0.5 + (math.sin(t * 3.0) + 1.0) * 0.25
                 alpha = 1.0
             else:
-                progress = _ease((t - 2.35) / (duration - 2.35))
+                progress = _ease((t - 1.2) / (duration - 1.2))
                 blur = progress * 12.0
                 alpha = 1.0 - progress
             glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -316,9 +318,9 @@ def show_splash() -> None:
                       stroke_fill=(60, 24, 90, int(220 * alpha)))
             if blur > 0.4:
                 layer = layer.filter(ImageFilter.GaussianBlur(blur * scale / 2))
-            if t > 1.0:
-                sub_alpha = _ease(min(1.0, (t - 1.0) / 0.6)) * max(
-                    0.0, 1.0 - _ease(max(0.0, (t - 2.35) / 0.6)))
+            if t > 0.6:
+                sub_alpha = _ease(min(1.0, (t - 0.6) / 0.4)) * max(
+                    0.0, 1.0 - _ease(max(0.0, (t - 1.2) / 0.4)))
                 draw = ImageDraw.Draw(layer)
                 draw.text((W / 2, H / 2 + 54 * scale), "THE ISLE  ·  EVRIMA",
                           font=sub_font, anchor="mm",
@@ -1443,6 +1445,9 @@ class MinimapOverlay:
         self._gl_proc = None
         self._gl_state_at = 0.0
         self._gl_preview_at = 0.0
+        self._ipc_queue: "queue.Queue" = queue.Queue()
+        self._ipc_sock = None
+        self._ipc_port: Optional[int] = None
         self._game_seen: Optional[bool] = None
         self._hide_at: Optional[float] = None
         self._game_check_at = 0.0
@@ -1492,6 +1497,8 @@ class MinimapOverlay:
         self._apply_flags()
         self.root.after(50, self._poll_hotkeys)
         self.root.after(1200, self._first_run_tip)
+        threading.Thread(target=self._ipc_loop, daemon=True).start()
+        self.root.after(50, self._tick_ipc)
 
     # -- служебное ---------------------------------------------------------- #
 
@@ -2692,6 +2699,63 @@ class MinimapOverlay:
 
     # -- GPU-лаунчер (pyglet / OpenGL) --------------------------------------- #
 
+    def _ipc_loop(self) -> None:
+        try:
+            server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            server.settimeout(0.5)
+            self._ipc_sock = server
+            self._ipc_port = int(server.getsockname()[1])
+            while True:
+                try:
+                    conn, _addr = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.settimeout(1.0)
+                    buffer = b""
+                    while True:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        buffer += chunk
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            if not line.strip():
+                                continue
+                            try:
+                                payload = json.loads(line.decode("utf-8"))
+                            except Exception:
+                                continue
+                            self._ipc_queue.put(payload)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        except Exception:
+            self._ipc_port = None
+
+    def _tick_ipc(self) -> None:
+        try:
+            for _ in range(8):
+                payload = self._ipc_queue.get_nowait()
+                self._handle_gl_command(payload)
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        try:
+            self.root.after(40, self._tick_ipc)
+        except Exception:
+            pass
+
     def _gl_paths(self) -> Tuple[str, str, str]:
         return (os.path.join(self.base_dir, "launcher_state.json"),
                 os.path.join(self.base_dir, "launcher_cmd.json"),
@@ -2735,6 +2799,7 @@ class MinimapOverlay:
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
             "map_status": self._map_status_text(),
             "version": "1.12",
+            "ipc_port": self._ipc_port,
         }
         tmp = state_path + ".tmp"
         try:
@@ -2747,7 +2812,7 @@ class MinimapOverlay:
     def _write_launcher_preview(self) -> None:
         _state, _cmd, preview = self._gl_paths()
         try:
-            image = self._preview_image(320)
+            image = self._preview_image(420)
             if image is not None:
                 image.save(preview)
         except Exception:
@@ -2763,8 +2828,14 @@ class MinimapOverlay:
         self._write_launcher_preview()
         try:
             if getattr(sys, "frozen", False):
-                args = [sys.executable, "--gl-launcher", state_path,
-                        cmd_path, preview_path]
+                launcher_exe = os.path.join(
+                    os.path.dirname(os.path.abspath(sys.executable)),
+                    "GenomaMapLauncher.exe")
+                if os.path.isfile(launcher_exe):
+                    args = [launcher_exe, state_path, cmd_path, preview_path]
+                else:
+                    args = [sys.executable, "--gl-launcher", state_path,
+                            cmd_path, preview_path]
             else:
                 script = os.path.join(self.base_dir, "gl_launcher.py")
                 if not os.path.isfile(script):
@@ -4253,10 +4324,10 @@ class MinimapOverlay:
             self.open_settings()
         if self._gl_running():
             now = time.time()
-            if now - self._gl_state_at > 0.4:
+            if now - self._gl_state_at > 0.12:
                 self._gl_state_at = now
                 self._write_launcher_state()
-            if now - self._gl_preview_at > 0.8:
+            if now - self._gl_preview_at > 0.25:
                 self._gl_preview_at = now
                 self._write_launcher_preview()
             self._poll_gl_commands()
@@ -4325,7 +4396,7 @@ class MinimapOverlay:
                 self._draw_hud()
             except Exception:
                 pass
-        self.root.after(600, self._tick_live)
+        self.root.after(150, self._tick_live)
 
     def _parse_vitals(self, payload: dict) -> Optional[dict]:
         if not isinstance(payload, dict) or "state" not in payload:
@@ -4602,7 +4673,7 @@ class MinimapOverlay:
         self.start_live()
         threading.Thread(target=self._server_loop, daemon=True).start()
         self.root.after(800, self._tick_live)
-        self.root.after(400, self.open_settings)
+        self.root.after(100, self.open_settings)
         self.root.after(900, self._maybe_show_guide)
         self.root.mainloop()
 

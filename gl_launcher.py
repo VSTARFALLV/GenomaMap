@@ -30,6 +30,10 @@ CYAN = (34, 211, 238)
 GREEN = (74, 222, 128)
 RED = (248, 113, 113)
 
+STRUCTURAL_KEYS = ("map_started", "edit_mode", "game_only", "hide_delay",
+                   "stats", "style", "position", "show_stats", "hud",
+                   "hotkeys", "version")
+
 VK_NAMES = {}
 for _i, _ch in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
     VK_NAMES[_ch] = 0x41 + _i
@@ -95,6 +99,8 @@ class Launcher:
         self.cmd_path = cmd_path
         self.preview_path = preview_path
         self.state = _read_json(state_path)
+        self.ipc = None
+        self.ipc_port = None
         self.page = "map"
         self.hover = None
         self.dragging = None
@@ -103,6 +109,7 @@ class Launcher:
         self.command_at = 0.0
         self.last_preview = 0.0
         self.started = time.time()
+        self.topmost_at = 0.0
 
         self.window = pyglet.window.Window(
             W, H, caption="GenomaMap",
@@ -133,7 +140,7 @@ class Launcher:
                 hwnd = ctypes.windll.user32.FindWindowW(None, "GenomaMap")
             if hwnd:
                 ctypes.windll.user32.SetWindowPos(
-                    hwnd, -1, 0, 0, 0, 0, 0x0002 | 0x0001)
+                    hwnd, -1, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)
         except Exception:
             pass
 
@@ -169,19 +176,91 @@ class Launcher:
 
     # ------------------------------------------------------------------ #
     def _send(self, cmd: str, **args) -> None:
-        _write_json(self.cmd_path, {"cmd": cmd, "args": args})
+        payload = {"cmd": cmd, "args": args}
+        if self.ipc is not None:
+            try:
+                line = json.dumps(payload, ensure_ascii=False) + "\n"
+                self.ipc.sendall(line.encode("utf-8"))
+                return
+            except Exception:
+                try:
+                    self.ipc.close()
+                except Exception:
+                    pass
+                self.ipc = None
+                self.ipc_port = None
+        _write_json(self.cmd_path, payload)
 
     def _sync_state(self) -> None:
         state = _read_json(self.state_path)
         if not state:
             return
-        if state != self.state:
-            self.state = state
+        if state == self.state:
+            return
+        previous = self.state
+        self.state = state
+        port = state.get("ipc_port")
+        if port and port != self.ipc_port:
+            self._connect_ipc(int(port))
+        structural = any(previous.get(key) != state.get(key)
+                         for key in STRUCTURAL_KEYS)
+        if structural:
             self._build()
+        else:
+            self._update_dynamic()
+
+    def _connect_ipc(self, port: int) -> None:
+        try:
+            if self.ipc is not None:
+                self.ipc.close()
+        except Exception:
+            pass
+        try:
+            import socket as _socket
+            sock = _socket.create_connection(("127.0.0.1", port), timeout=0.5)
+            sock.settimeout(0.5)
+            self.ipc = sock
+            self.ipc_port = port
+        except Exception:
+            self.ipc = None
+
+    def _update_dynamic(self) -> None:
+        state = self.state
+        online = state.get("server_online")
+        server_text = "Сервер: онлайн" if online is True else (
+            "Сервер: нет связи" if online is False else "Сервер: проверка…")
+        server_color = GREEN if online is True else (
+            RED if online is False else DIM)
+        status = state.get("map_status") or "Карта выключена"
+        for label, text, color in (
+                (getattr(self, "status_label", None), status,
+                 (210, 190, 230)),
+                (getattr(self, "server_header", None), server_text,
+                 server_color),
+                (getattr(self, "server_sidebar", None), server_text,
+                 server_color)):
+            if label is None:
+                continue
+            try:
+                label.text = text
+                label.color = color + (255,)
+            except Exception:
+                pass
+        game_label = getattr(self, "game_label", None)
+        if game_label is not None:
+            try:
+                game_label.text = ("Окно игры: активно"
+                                   if state.get("game_active")
+                                   else "Окно игры: не активно")
+            except Exception:
+                pass
 
     def _update(self, dt: float) -> None:
         self.orb_phase += dt * 0.25
         now = time.time()
+        if now - self.topmost_at > 1.0:
+            self.topmost_at = now
+            self._topmost()
         if now - self.started > 8:
             try:
                 fresh = os.path.getmtime(self.state_path)
@@ -190,7 +269,7 @@ class Launcher:
             if now - fresh > 8:
                 self.close()
                 return
-        if now - self.command_at > 0.5:
+        if now - self.command_at > 0.1:
             self.command_at = now
             self._sync_state()
         for index, orb in enumerate(self.orbs):
@@ -204,7 +283,7 @@ class Launcher:
             shape = value.get("shape")
             if shape is not None:
                 shape.x = value["x0"] + (value["x1"] - value["x0"]) * pos
-        if now - self.last_preview > 0.4:
+        if now - self.last_preview > 0.15:
             self.last_preview = now
             self._load_preview()
 
@@ -222,7 +301,9 @@ class Launcher:
             else:
                 self.preview_sprite.image = image
             self.preview_sprite.scale = min(330 / image.width,
-                                            430 / image.height, 1.6)
+                                            430 / image.height)
+            self.preview_sprite.x = 826
+            self.preview_sprite.y = 116
         except Exception:
             pass
 
@@ -361,20 +442,23 @@ class Launcher:
             "Сервер: нет связи" if online is False else "Сервер: проверка…")
         server_color = GREEN if online is True else (
             RED if online is False else DIM)
-        self._text(server_text, 24, 64, size=9, color=server_color)
+        self.server_sidebar = self._text(server_text, 24, 64, size=9,
+                                         color=server_color)
         self._text("made by StarFall", 24, 40, size=9, color=PINK)
         self._text("GenomaMap 1.12", 24, 22, size=8, color=(90, 78, 112))
 
         # шапка
         self._text("НАСТРОЙКИ", 250, H - 44, size=17, weight="bold")
-        self._text("Окно игры: активно" if state.get("game_active")
-                   else "Окно игры: не активно", 250, H - 68, size=9,
-                   color=DIM)
+        self.game_label = self._text(
+            "Окно игры: активно" if state.get("game_active")
+            else "Окно игры: не активно", 250, H - 68, size=9,
+            color=DIM)
         status = state.get("map_status") or "Карта выключена"
-        self._text(status, W - 34, H - 44, size=9, color=(210, 190, 230),
-                   anchor_x="right")
-        self._text(server_text, W - 34, H - 64, size=9,
-                   color=server_color, anchor_x="right")
+        self.status_label = self._text(status, W - 34, H - 44, size=9,
+                                       color=(210, 190, 230),
+                                       anchor_x="right")
+        self.server_header = self._text(server_text, W - 34, H - 64, size=9,
+                                        color=server_color, anchor_x="right")
 
         # кнопка закрытия
         close = shapes.Circle(W - 28, H - 26, 12, color=(44, 26, 60))
@@ -681,6 +765,13 @@ class Launcher:
 
 
 def run(state_path: str, cmd_path: str, preview_path: str) -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
     launcher = Launcher(state_path, cmd_path, preview_path)
     pyglet.app.run()
 

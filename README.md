@@ -2,11 +2,17 @@
 
 ## Готовое приложение
 
-Собран один файл:
+Собрано два файла (лежат в одной папке):
 
 ```
-C:\Users\negrila\AppData\Local\Programs\GenomaMap\StarFallMinimap.exe
+C:\Users\negrila\AppData\Local\Programs\GenomaMap\GenomaMap.exe
+C:\Users\negrila\AppData\Local\Programs\GenomaMap\GenomaMapLauncher.exe
 ```
+
+`GenomaMap.exe` — оверлей и основная логика. `GenomaMapLauncher.exe` — быстрый
+отдельный GPU-лаунчер (OpenGL/pyglet); если его нет рядом, приложение запустит
+встроенный лаунчер само (медленнее). В релизе на GitHub лежат оба файла —
+скачивайте оба в одну папку.
 
 Ярлыки **GenomaMap** лежат на рабочем столе и в меню Пуск — запускать
 нужно их (или сам exe). Python и pip для работы больше не нужны, но для входа
