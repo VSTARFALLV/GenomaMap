@@ -515,6 +515,31 @@ def _mix(first: str, second: str, amount: float) -> str:
         return first
 
 
+def _rounded_mask(size: Tuple[int, int], radius: int) -> "Image.Image":
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, size[0] - 1, size[1] - 1], radius=radius, fill=255)
+    return mask
+
+
+def _gradient_image(size: Tuple[int, int], first: str,
+                    second: str) -> "Image.Image":
+    image = Image.new("RGB", size)
+    draw = ImageDraw.Draw(image)
+    height = max(1, size[1])
+    for y in range(height):
+        draw.line([(0, y), (size[0], y)],
+                  fill=_mix(first, second, y / max(1, height - 1)))
+    return image
+
+
+def _pil_photo(master, image: "Image.Image") -> tk.PhotoImage:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return tk.PhotoImage(master=master, data=data)
+
+
 class RoundedButton(tk.Canvas):
     """Кнопка со скруглёнными углами и hover-эффектом."""
 
@@ -542,19 +567,15 @@ class RoundedButton(tk.Canvas):
         w = int(float(self["width"]))
         h = int(float(self["height"]))
         r = min(self._radius, w // 2, h // 2)
-        top = _shade(fill, 1.22)
-        bottom = _shade(fill, 0.8)
-        for y in range(h):
-            if y < r:
-                dy = r - y
-                dx = r - int(max(0.0, r * r - dy * dy) ** 0.5)
-            elif y > h - r:
-                dy = y - (h - r)
-                dx = r - int(max(0.0, r * r - dy * dy) ** 0.5)
-            else:
-                dx = 0
-            self.create_line(dx, y, w - dx, y,
-                             fill=_mix(top, bottom, y / max(1, h - 1)))
+        scale = 4
+        size = (w * scale, h * scale)
+        gradient = _gradient_image(size, _shade(fill, 1.26),
+                                   _shade(fill, 0.78))
+        base = Image.new("RGB", size, self["bg"])
+        base.paste(gradient, (0, 0), _rounded_mask(size, r * scale))
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
         if self._outline:
             self.create_rectangle(1, 1, w - 1, h - 1, outline=self._outline)
         self.create_text(w / 2, h / 2, text=self._text, fill=self._fg,
@@ -619,11 +640,22 @@ class RoundedCheck(tk.Canvas):
         selected = bool(self.variable.get())
         fill = self._accent if selected else "#141c24"
         outline = self._accent if selected else "#2a3d4d"
-        _round_rect(self, 3, 5, 21, 23, 5, fill)
-        self.create_rectangle(3, 5, 21, 23, outline=outline)
+        w = int(float(self["width"]))
+        h = 26
+        scale = 4
+        size = (w * scale, h * scale)
+        base = Image.new("RGB", size, self["bg"])
+        draw = ImageDraw.Draw(base)
+        draw.rounded_rectangle([3 * scale, 5 * scale, 21 * scale, 23 * scale],
+                               radius=5 * scale, fill=fill,
+                               outline=outline, width=scale)
         if selected:
-            self.create_line(7, 14, 11, 19, 18, 9, fill="#0a0e12",
-                             width=2, capstyle="round", joinstyle="round")
+            draw.line([(7 * scale, 14 * scale), (11 * scale, 19 * scale),
+                       (18 * scale, 9 * scale)], fill="#0a0e12",
+                      width=2 * scale, joint="curve")
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
         self.create_text(28, 14, anchor="w", text=self._text,
                          fill=self._fg, font=self._font)
 
@@ -657,11 +689,22 @@ class RoundedRadio(tk.Canvas):
     def _paint(self) -> None:
         self.delete("all")
         selected = self.variable.get() == self.value
-        self.create_oval(4, 6, 20, 22, width=2,
-                         outline=self._accent if selected else "#2a3d4d",
-                         fill="#141c24")
+        w = int(float(self["width"]))
+        h = 26
+        scale = 4
+        size = (w * scale, h * scale)
+        base = Image.new("RGB", size, self["bg"])
+        draw = ImageDraw.Draw(base)
+        draw.ellipse([4 * scale, 6 * scale, 20 * scale, 22 * scale],
+                     fill="#141c24",
+                     outline=self._accent if selected else "#2a3d4d",
+                     width=2 * scale)
         if selected:
-            self.create_oval(9, 11, 15, 17, fill=self._accent, outline="")
+            draw.ellipse([9 * scale, 11 * scale, 15 * scale, 17 * scale],
+                         fill=self._accent)
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
         self.create_text(28, 14, anchor="w", text=self._text,
                          fill=self._fg, font=self._font)
 
@@ -693,17 +736,24 @@ class ToggleSwitch(tk.Canvas):
     def _paint(self) -> None:
         self.delete("all")
         w, h = self._track_w, self._track_h
-        r = h // 2
+        scale = 4
+        size = (w * scale, h * scale)
+        base = Image.new("RGB", size, self["bg"])
+        draw = ImageDraw.Draw(base)
         color = _mix(self._off, self._on, self._pos)
-        self.create_oval(0, 0, h, h, fill=color, outline="")
-        self.create_oval(w - h, 0, w, h, fill=color, outline="")
-        self.create_rectangle(r, 0, w - r, h, fill=color, outline="")
-        knob = h - 8
-        cx = 4 + (w - 8 - knob) * self._pos
-        self.create_oval(cx, 4, cx + knob, 4 + knob, fill="#ffffff",
-                         outline="")
-        self.create_oval(cx + 2, 6, cx + knob - 2, knob + 2,
-                         fill=_shade("#ffffff", 0.92), outline="")
+        draw.rounded_rectangle([0, 0, size[0] - 1, size[1] - 1],
+                               radius=(h // 2) * scale, fill=color)
+        knob = (h - 8) * scale
+        cx = int((4 + (w - 8 - (h - 8)) * self._pos) * scale)
+        draw.ellipse([cx + scale, 5 * scale, cx + knob + scale,
+                      knob + 5 * scale], fill=_shade(color, 0.55))
+        draw.ellipse([cx, 4 * scale, cx + knob, 4 * scale + knob],
+                     fill="#ffffff")
+        draw.ellipse([cx + 2 * scale, 6 * scale, cx + knob - 2 * scale,
+                      knob + 2 * scale], fill="#f2f5f8")
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
 
     def _toggle(self, _event=None) -> None:
         self.var.set(not bool(self.var.get()))
@@ -721,6 +771,78 @@ class ToggleSwitch(tk.Canvas):
                 self.after(16, lambda: step(i + 1))
 
         step()
+
+
+class RoundedSlider(tk.Canvas):
+    """Гладкий слайдер со скруглённым треком."""
+
+    def __init__(self, master, variable, from_, to, step=1.0, width=210,
+                 height=28, bg="#0f151d", color="#e2b44f", command=None):
+        super().__init__(master, width=width, height=height, bg=bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.var = variable
+        self.lo = float(from_)
+        self.hi = float(to)
+        self.step = float(step)
+        self.command = command
+        self._widget_w = width
+        self._widget_h = height
+        self._color = color
+        self.bind("<Button-1>", self._click)
+        self.bind("<B1-Motion>", self._click)
+        variable.trace_add("write", lambda *_a: self._paint())
+        self._paint()
+
+    def _paint(self) -> None:
+        w, h = self._widget_w, self._widget_h
+        scale = 4
+        size = (w * scale, h * scale)
+        try:
+            value = float(self.var.get())
+        except Exception:
+            value = self.lo
+        ratio = max(0.0, min(1.0, (value - self.lo) / max(0.001,
+                                                      self.hi - self.lo)))
+        base = Image.new("RGB", size, self["bg"])
+        draw = ImageDraw.Draw(base)
+        top = (h // 2 - 5) * scale
+        bottom = (h // 2 + 5) * scale
+        left, right = 10 * scale, (w - 10) * scale
+        radius = (bottom - top) // 2
+        draw.rounded_rectangle([left, top, right, bottom], radius=radius,
+                               fill="#151d26")
+        filled = int((right - left) * ratio)
+        if filled > 2:
+            gradient = _gradient_image(
+                (max(2, filled), bottom - top), _shade(self._color, 1.25),
+                _shade(self._color, 0.85))
+            mask = _rounded_mask((max(2, filled), bottom - top),
+                                 min(radius, max(2, filled) // 2))
+            base.paste(gradient, (left, top), mask)
+        cx = int(left + (right - left) * ratio)
+        knob = 9 * scale
+        draw.ellipse([cx - knob // 2 + 2 * scale, h * scale // 2 - knob // 2
+                      + 2 * scale, cx + knob // 2 + 2 * scale,
+                      h * scale // 2 + knob // 2 + 2 * scale],
+                     fill="#05080c")
+        draw.ellipse([cx - knob // 2, h * scale // 2 - knob // 2,
+                      cx + knob // 2, h * scale // 2 + knob // 2],
+                     fill="#ffffff", outline=self._color,
+                     width=2 * scale)
+        base = base.resize((w, h), Image.LANCZOS)
+        self._photo = _pil_photo(self, base)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+
+    def _click(self, event: "tk.Event") -> None:
+        span = max(1, self._widget_w - 20)
+        ratio = max(0.0, min(1.0, (event.x - 10) / span))
+        value = self.lo + (self.hi - self.lo) * ratio
+        if self.step:
+            value = round(value / self.step) * self.step
+        self.var.set(value)
+        if self.command:
+            self.command()
 
 
 class ScrollFrame(tk.Frame):
@@ -2078,6 +2200,15 @@ class MinimapOverlay:
                  for name in ("Карта", "Статы", "HUD", "Бинды")}
         tab_buttons = {}
 
+        def toggle_row(parent, text, variable, command):
+            row = tk.Frame(parent, bg=CARD)
+            row.pack(fill="x", padx=18, pady=(5, 0))
+            tk.Label(row, text=text, bg=CARD, fg=TEXT,
+                     font=("Segoe UI", 10)).pack(side="left")
+            switch = ToggleSwitch(row, variable, command=command, bg=CARD)
+            switch.pack(side="left", padx=(10, 0))
+            return switch
+
         def select(name: str) -> None:
             for tab_name, btn in tab_buttons.items():
                 btn.set_style(GOLD if tab_name == name else "#141c24",
@@ -2110,24 +2241,17 @@ class MinimapOverlay:
                  font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
                                                       pady=(10, 0))
         self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
-        toggle_row = tk.Frame(mp, bg=CARD)
-        toggle_row.pack(fill="x", padx=18, pady=(4, 0))
-        tk.Label(toggle_row, text="Только в активном окне игры", bg=CARD,
-                 fg=TEXT, font=("Segoe UI", 9)).pack(side="left")
-        self._game_only_switch = ToggleSwitch(
-            toggle_row, self._game_only_var,
-            command=self._apply_game_only, bg=CARD)
-        self._game_only_switch.pack(side="right")
+        self._game_only_switch = toggle_row(
+            mp, "Только в активном окне игры", self._game_only_var,
+            self._apply_game_only)
 
         delay_row = tk.Frame(mp, bg=CARD)
         delay_row.pack(fill="x", padx=18, pady=(8, 0))
         tk.Label(delay_row, text="Задержка скрытия, сек", bg=CARD, fg=TEXT,
-                 font=("Segoe UI Semibold", 10)).pack(side="left")
+                 font=("Segoe UI", 10)).pack(side="left")
         self._delay_var = tk.DoubleVar(value=float(self.ui.get("hide_delay", 1.5)))
-        tk.Scale(delay_row, from_=0.0, to=5.0, resolution=0.5, orient="horizontal",
-                 variable=self._delay_var, command=lambda _v: self._apply_delay(),
-                 bg=CARD, fg=DIM, troughcolor="#1b2530", highlightthickness=0,
-                 sliderrelief="flat", length=170, showvalue=False).pack(
+        RoundedSlider(delay_row, self._delay_var, 0.0, 5.0, 0.5, width=180,
+                      bg=CARD, command=self._apply_delay).pack(
             side="left", padx=(10, 0))
         self._delay_value = tk.Label(
             delay_row, text=f"{self._delay_var.get():g} с", bg=CARD, fg=TEXT,
@@ -2167,25 +2291,31 @@ class MinimapOverlay:
             self._stat_vars[key] = var
             RoundedCheck(row, names[key], var, command=self._apply_stats,
                          bg=CARD, fg=TEXT,
-                         font=("Segoe UI", 9)).pack(side="left", padx=(0, 10))
+                         font=("Segoe UI", 10)).pack(side="left", padx=(0, 10))
 
         tk.Frame(sp, bg="#1b2530", height=1).pack(fill="x", padx=18, pady=12)
-        tk.Label(sp, text="Стиль", bg=CARD, fg=TEXT,
-                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18)
         self._style_var = tk.StringVar(value=str(self.ui.get("style", "bars")))
-        for text, val in (("Полоски", "bars"), ("Цифры", "numbers")):
-            RoundedRadio(sp, text, self._style_var, val,
-                         command=self._apply_style, bg=CARD, fg=TEXT,
-                         font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+        self._style_switch_var = tk.BooleanVar(
+            value=self._style_var.get() == "numbers")
 
-        tk.Label(sp, text="Как показывать", bg=CARD, fg=TEXT,
-                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
-                                                      pady=(8, 0))
+        def switch_style() -> None:
+            self._style_var.set("numbers" if self._style_switch_var.get()
+                                else "bars")
+            self._apply_style()
+
+        toggle_row(sp, "Цифрами вместо полосок", self._style_switch_var,
+                   switch_style)
         self._pos_var = tk.StringVar(value=str(self.ui.get("position", "caption")))
-        for text, val in (("Одна полоса", "caption"), ("Отдельной панелью", "panel")):
-            RoundedRadio(sp, text, self._pos_var, val,
-                         command=self._apply_position_mode, bg=CARD, fg=TEXT,
-                         font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+        self._pos_switch_var = tk.BooleanVar(
+            value=self._pos_var.get() == "panel")
+
+        def switch_position() -> None:
+            self._pos_var.set("panel" if self._pos_switch_var.get()
+                              else "caption")
+            self._apply_position_mode()
+
+        toggle_row(sp, "Отдельной панелью", self._pos_switch_var,
+                   switch_position)
 
         # --- «HUD» ---
         hp = pages["HUD"]
@@ -2194,25 +2324,24 @@ class MinimapOverlay:
                  font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
                                                       pady=(14, 4))
         self._hud_enabled_var = tk.BooleanVar(value=bool(hud.get("enabled")))
-        RoundedCheck(hp, "Показывать отдельный HUD со статами",
-                     self._hud_enabled_var,
-                     command=self._apply_hud_settings, bg=CARD, fg=TEXT,
-                     font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+        toggle_row(hp, "Показывать HUD со статами", self._hud_enabled_var,
+                   self._apply_hud_settings)
         width_row = tk.Frame(hp, bg=CARD)
         width_row.pack(fill="x", padx=18, pady=(10, 0))
         tk.Label(width_row, text="Ширина", bg=CARD, fg=TEXT,
-                 font=("Segoe UI Semibold", 10)).pack(side="left")
+                 font=("Segoe UI", 10)).pack(side="left")
         self._hud_width_var = tk.IntVar(value=int(hud.get("width", 240)))
-        tk.Scale(width_row, from_=180, to=360, resolution=10,
-                 orient="horizontal", variable=self._hud_width_var,
-                 command=lambda _v: self._apply_hud_settings(),
-                 bg=CARD, fg=DIM, troughcolor="#1b2530", highlightthickness=0,
-                 sliderrelief="flat", length=220, showvalue=False).pack(
+        RoundedSlider(width_row, self._hud_width_var, 180, 360, 10, width=200,
+                      bg=CARD, command=self._apply_hud_settings).pack(
             side="left", padx=(10, 0))
+        self._hud_width_value = tk.Label(
+            width_row, text=f"{int(self._hud_width_var.get())} px", bg=CARD,
+            fg=TEXT, font=("Segoe UI", 10, "bold"), width=5)
+        self._hud_width_value.pack(side="left", padx=(6, 0))
 
         tk.Label(hp, text="Статы в HUD", bg=CARD, fg=TEXT,
-                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
-                                                      pady=(10, 0))
+                 font=("Segoe UI", 10)).pack(anchor="w", padx=18,
+                                             pady=(10, 0))
         hud_stats_row = tk.Frame(hp, bg=CARD)
         hud_stats_row.pack(anchor="w", padx=20)
         self._hud_stat_vars = {}
@@ -2222,7 +2351,7 @@ class MinimapOverlay:
             self._hud_stat_vars[key] = var
             RoundedCheck(hud_stats_row, label, var,
                          command=self._apply_hud_settings, bg=CARD, fg=TEXT,
-                         font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
+                         font=("Segoe UI", 10)).pack(side="left", padx=(0, 8))
         tk.Label(hp, text="Плашку можно перетащить мышью при открытом лаунчере.",
                  bg=CARD, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w",
                                                              padx=18,
@@ -2490,16 +2619,66 @@ class MinimapOverlay:
         canvas = self._hud_canvases[key]
         width = int(self._hud_cfg().get("width", 210))
         height = self.HUD_HEIGHT
-        canvas.configure(width=width, height=height)
-        canvas.delete("all")
+        scale = 4
+        image = Image.new("RGBA", (width * scale, height * scale),
+                          (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
-        self._draw_stat_icon(canvas, key, color, 19, height // 2 + 2)
-        canvas.create_text(38, 13, anchor="w", text=label, fill="#9fb3c6",
-                           font=("Segoe UI", 8, "bold"))
-        canvas.create_text(width - 4, 16, anchor="e", text=pct,
-                           fill="#f2f7ff", font=("Segoe UI", 15, "bold"))
-        self._draw_hud_bar(canvas, 38, 32, width - 4, 40, value, color)
+        self._icon_pil(draw, key, color, 19 * scale,
+                       (height // 2 + 2) * scale, scale)
+        small = self._pil_font(8 * scale)
+        big = self._pil_font(15 * scale)
+        draw.text((38 * scale, 13 * scale), label, font=small,
+                  fill=(159, 179, 198, 255))
+        draw.text(((width - 4) * scale, 16 * scale), pct, font=big,
+                  fill=(242, 247, 255, 255), anchor="ra")
+        x1, y1 = 38 * scale, 32 * scale
+        x2, y2 = (width - 4) * scale, 40 * scale
+        radius = (y2 - y1) // 2
+        draw.rounded_rectangle([x1, y1, x2, y2], radius=radius,
+                               fill=(20, 28, 36, 255))
+        filled = int((x2 - x1) * max(0.0, min(1.0, value or 0.0)))
+        if filled > 2:
+            gradient = _gradient_image(
+                (filled, y2 - y1), _shade(color, 1.3), _shade(color, 0.85))
+            mask = _rounded_mask((filled, y2 - y1),
+                                 min(radius, filled // 2))
+            image.paste(gradient, (x1, y1), mask)
+        image = image.resize((width, height), Image.LANCZOS)
+        canvas.configure(width=width, height=height)
+        canvas.delete("all")
+        photos = getattr(self, "_hud_photos", None)
+        if photos is None:
+            photos = {}
+            self._hud_photos = photos
+        photos[key] = _pil_photo(canvas, image)
+        canvas.create_image(0, 0, anchor="nw", image=photos[key])
+
+    def _icon_pil(self, draw, key: str, color: str, cx: int, cy: int,
+                  k: int) -> None:
+        if key == "health":
+            draw.ellipse([cx - 9 * k, cy - 9 * k, cx - 1 * k, cy - 1 * k],
+                         fill=color)
+            draw.ellipse([cx + 1 * k, cy - 9 * k, cx + 9 * k, cy - 1 * k],
+                         fill=color)
+            draw.polygon([(cx - 9 * k, cy - 3 * k), (cx + 9 * k, cy - 3 * k),
+                          (cx, cy + 9 * k)], fill=color)
+        elif key == "stamina":
+            draw.polygon([(cx + 3 * k, cy - 10 * k), (cx - 7 * k, cy + 2 * k),
+                          (cx - 1 * k, cy + 2 * k), (cx - 3 * k, cy + 10 * k),
+                          (cx + 7 * k, cy - 3 * k), (cx + 1 * k, cy - 3 * k)],
+                         fill=color)
+        elif key == "thirst":
+            draw.ellipse([cx - 6 * k, cy - 3 * k, cx + 6 * k, cy + 9 * k],
+                         fill=color)
+            draw.polygon([(cx - 5 * k, cy + 1 * k), (cx + 5 * k, cy + 1 * k),
+                          (cx, cy - 10 * k)], fill=color)
+        else:
+            draw.ellipse([cx - 8 * k, cy - 6 * k, cx + 8 * k, cy + 9 * k],
+                         fill=color)
+            draw.line([(cx, cy - 7 * k), (cx + 4 * k, cy - 12 * k)],
+                      fill="#7bd88f", width=2 * k)
 
     def _draw_hud(self) -> None:
         for key, label, color in self._hud_rows():
@@ -2569,6 +2748,10 @@ class MinimapOverlay:
         stats = hud.setdefault("stats", {})
         for key, var in self._hud_stat_vars.items():
             stats[key] = bool(var.get())
+        try:
+            self._hud_width_value.configure(text=f"{hud['width']} px")
+        except Exception:
+            pass
         self.cfg.save()
         self._apply_hud()
 
