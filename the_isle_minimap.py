@@ -41,7 +41,7 @@ from urllib.parse import quote
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ImageTk
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 except ImportError:  # pragma: no cover
     sys.stderr.write(
         "Не найден Pillow. Установите его командой:\n    python -m pip install pillow\n"
@@ -773,6 +773,45 @@ class ToggleSwitch(tk.Canvas):
                 self.after(16, lambda: step(i + 1))
 
         step()
+
+
+class NeonLabel(tk.Canvas):
+    """Текст с неоновым свечением и обводкой (Pillow, сглаженный)."""
+
+    def __init__(self, master, text, bg="#080b10", fg="#ffe9b8",
+                 glow="#e2b44f", px=15, bold=True, pad=7, blur=3):
+        scale = 4
+        path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
+                            "segoeuib.ttf" if bold else "segoeui.ttf")
+        try:
+            font = ImageFont.truetype(path, px * scale)
+        except Exception:
+            font = ImageFont.load_default(size=px * scale)
+        bbox = font.getbbox(text)
+        text_w = max(1, bbox[2] - bbox[0])
+        text_h = max(1, bbox[3] - bbox[1])
+        pad_scaled = pad * scale
+        blur_scaled = blur * scale
+        width = text_w + pad_scaled * 2 + blur_scaled * 2
+        height = text_h + pad_scaled * 2 + blur_scaled * 2
+        glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow_layer)
+        origin = (pad_scaled + blur_scaled - bbox[0],
+                  pad_scaled + blur_scaled - bbox[1])
+        glow_draw.text(origin, text, font=font, fill=glow,
+                       stroke_width=2 * scale, stroke_fill=glow)
+        glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(blur_scaled))
+        base = Image.new("RGB", (width, height), bg)
+        base.paste(glow_layer, (0, 0), glow_layer)
+        sharp = ImageDraw.Draw(base)
+        sharp.text(origin, text, font=font, fill=fg,
+                   stroke_width=scale, stroke_fill="#241806")
+        base = base.resize((max(1, width // scale), max(1, height // scale)),
+                           Image.LANCZOS)
+        super().__init__(master, width=base.width, height=base.height, bg=bg,
+                         highlightthickness=0, bd=0)
+        self._photo = _pil_photo(self, base)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
 
 
 class RoundedSlider(tk.Canvas):
@@ -2165,8 +2204,8 @@ class MinimapOverlay:
         right = tk.Frame(body, bg=BG, width=372)
         right.pack(side="right", fill="y")
 
-        tk.Label(left, text="GenomaMap", bg=BG, fg="#f3e3c0",
-                 font=("Segoe UI Light", 26)).pack(anchor="w")
+        NeonLabel(left, "GenomaMap", bg=BG, fg="#ffeec2", glow="#e2b44f",
+                  px=30, bold=False).pack(anchor="w", pady=(2, 0))
         tk.Label(left, text="The Isle: Evrima  ·  minimap", bg=BG, fg=DIM,
                  font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
 
@@ -2211,9 +2250,9 @@ class MinimapOverlay:
             row = tk.Frame(parent, bg=CARD)
             row.pack(fill="x", padx=18, pady=(5, 0))
             switch = ToggleSwitch(row, variable, command=command, bg=CARD)
-            switch.pack(side="right")
+            switch.pack(side="left")
             tk.Label(row, text=text, bg=CARD, fg=TEXT,
-                     font=("Segoe UI", 10)).pack(side="right", padx=(0, 10))
+                     font=("Segoe UI", 10)).pack(side="left", padx=(10, 0))
             return switch
 
         def select(name: str) -> None:
@@ -2234,9 +2273,8 @@ class MinimapOverlay:
 
         # --- «Карта» ---
         mp = pages["Карта"]
-        tk.Label(mp, text="Управление картой", bg=CARD, fg=GOLD,
-                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
-                                                      pady=(14, 3))
+        NeonLabel(mp, "Управление картой", bg=CARD, fg="#ffe6a3",
+                  glow=GOLD, px=13).pack(anchor="w", padx=12, pady=(8, 0))
         self._edit_btn = RoundedButton(
             mp, "Двигать карту", command=self._toggle_edit_mode,
             width=210, height=38, radius=13, bg=CARD, fill="#1b2a36",
@@ -2286,9 +2324,8 @@ class MinimapOverlay:
 
         # --- «Статы» ---
         sp = pages["Статы"]
-        tk.Label(sp, text="Что показывать", bg=CARD, fg=GOLD,
-                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
-                                                      pady=(14, 4))
+        NeonLabel(sp, "Что показывать", bg=CARD, fg="#ffe6a3", glow=GOLD,
+                  px=13).pack(anchor="w", padx=12, pady=(8, 0))
         row = tk.Frame(sp, bg=CARD)
         row.pack(anchor="w", padx=18)
         self._stat_vars = {}
@@ -2327,9 +2364,8 @@ class MinimapOverlay:
         # --- «HUD» ---
         hp = pages["HUD"]
         hud = self._hud_cfg()
-        tk.Label(hp, text="Отдельный HUD", bg=CARD, fg=GOLD,
-                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
-                                                      pady=(14, 4))
+        NeonLabel(hp, "Отдельный HUD", bg=CARD, fg="#ffe6a3", glow=GOLD,
+                  px=13).pack(anchor="w", padx=12, pady=(8, 0))
         self._hud_enabled_var = tk.BooleanVar(value=bool(hud.get("enabled")))
         toggle_row(hp, "Показывать HUD со статами", self._hud_enabled_var,
                    self._apply_hud_settings)
@@ -2366,9 +2402,8 @@ class MinimapOverlay:
 
         # --- «Бинды» ---
         bp = pages["Бинды"]
-        tk.Label(bp, text="Клавиши (Esc — очистить)", bg=CARD, fg=GOLD,
-                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
-                                                      pady=(12, 4))
+        NeonLabel(bp, "Клавиши (Esc — очистить)", bg=CARD, fg="#ffe6a3",
+                  glow=GOLD, px=12).pack(anchor="w", padx=12, pady=(8, 0))
         actions = (
             ("toggle_visible", "Показать/скрыть"),
             ("toggle_interactive", "Режим правки"),
@@ -2420,9 +2455,8 @@ class MinimapOverlay:
         # --- предпросмотр ---
         card = tk.Frame(right, bg=CARD)
         card.pack(fill="both", expand=True)
-        tk.Label(card, text="ПРЕДПРОСМОТР", bg=CARD, fg=GOLD,
-                 font=("Segoe UI Semibold", 9)).pack(anchor="w", padx=14,
-                                                     pady=(10, 4))
+        NeonLabel(card, "ПРЕДПРОСМОТР", bg=CARD, fg="#ffe6a3", glow=GOLD,
+                  px=11).pack(anchor="w", padx=12, pady=(6, 2))
         self._preview_canvas = tk.Canvas(card, width=340, height=440,
                                          bg="#0b0f14", highlightthickness=0,
                                          bd=0)
