@@ -3322,6 +3322,7 @@ class MinimapOverlay:
         image = Image.new("RGB", (W, H), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
+        pct = "—" if value is None else f"{int(round(value * 100))}%"
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
         name = names.get(key, label)
@@ -3344,8 +3345,8 @@ class MinimapOverlay:
         # подгоняем подпись, чтобы строка не вылезала за плашку
         while name_size > 9:
             label_w = name_font.getlength(name) / scale
-            needed = (35 + label_w + 7 + big_font.getlength(big_text) / scale
-                      + 2 + unit_font.getlength("%") / scale + 6)
+            needed = (35 + label_w + 7
+                      + big_font.getlength(big_text) / scale + 6)
             if needed <= width:
                 break
             name_size -= 1
@@ -3357,21 +3358,17 @@ class MinimapOverlay:
 
         shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.text((35 * scale + scale, 6 * scale + scale), name,
+        shadow_draw.text((35 * scale + scale, 10 * scale + scale), name,
                          font=name_font, fill=(0, 0, 0, 190))
-        shadow_draw.text((big_x * scale + scale, 1 * scale + scale), big_text,
+        shadow_draw.text((big_x * scale + scale, 5 * scale + scale), big_text,
                          font=big_font, fill=(0, 0, 0, 190))
         shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
         image.paste(shadow, (0, 0), shadow)
         draw = ImageDraw.Draw(image)
-        draw.text((35 * scale, 6 * scale), name, font=name_font,
+        draw.text((35 * scale, 10 * scale), name, font=name_font,
                   fill=(226, 201, 245))
-        draw.text((big_x * scale, 1 * scale), big_text, font=big_font,
+        draw.text((big_x * scale, 5 * scale), big_text, font=big_font,
                   fill=(255, 255, 255))
-        if percent is not None:
-            draw.text((big_x * scale + big_font.getlength(big_text) + 2 * scale,
-                       12 * scale), "%", font=unit_font,
-                      fill=(196, 168, 220))
 
         x1, y1 = 8 * scale, 38 * scale
         x2, y2 = (width - 6) * scale, 49 * scale
@@ -3403,6 +3400,19 @@ class MinimapOverlay:
                                         "#e9d5ff", "#a855f7")
             image.paste(highlight, (x1, y1 + 2 * scale),
                         _rounded_mask((max(2, fill_w), 2 * scale), scale))
+
+        # проценты всегда справа полоски
+        pct_center_y = (y1 + y2) / 2
+        pct_x = (width - 10) * scale
+        pct_shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(pct_shadow).text(
+            (pct_x + scale, pct_center_y + scale), pct, font=unit_font,
+            fill=(0, 0, 0, 190), anchor="rm")
+        pct_shadow = pct_shadow.filter(ImageFilter.GaussianBlur(scale))
+        image.paste(pct_shadow, (0, 0), pct_shadow)
+        ImageDraw.Draw(image).text((pct_x, pct_center_y), pct,
+                                   font=unit_font, fill=(245, 240, 255),
+                                   anchor="rm")
 
         image = image.resize((width, height), Image.LANCZOS)
         pixels = image.load()
