@@ -39,7 +39,7 @@ from urllib.parse import quote
 from typing import Dict, List, Optional, Tuple
 
 try:
-    from PIL import Image, ImageTk
+    from PIL import Image, ImageDraw, ImageTk
 except ImportError:  # pragma: no cover
     sys.stderr.write(
         "Не найден Pillow. Установите его командой:\n    python -m pip install pillow\n"
@@ -486,6 +486,16 @@ def _persist_session_cookies(ctx) -> None:
         pass
 
 
+def _shade(color: str, factor: float) -> str:
+    try:
+        text = color.lstrip("#")
+        r, g, b = (int(text[i:i + 2], 16) for i in (0, 2, 4))
+        r, g, b = (max(0, min(255, int(c * factor))) for c in (r, g, b))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except Exception:
+        return color
+
+
 class RoundedButton(tk.Canvas):
     """Кнопка со скруглёнными углами и hover-эффектом."""
 
@@ -503,7 +513,8 @@ class RoundedButton(tk.Canvas):
         self._radius = radius
         self._outline = outline
         self._paint(fill)
-        self.bind("<Button-1>", self._click)
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Enter>", lambda _e: self._paint(self._hover_fill))
         self.bind("<Leave>", lambda _e: self._paint(self._fill))
 
@@ -524,12 +535,26 @@ class RoundedButton(tk.Canvas):
         self.create_text(w / 2, h / 2, text=self._text, fill=self._fg,
                          font=self._font)
 
-    def _click(self, _event) -> None:
+    def _press(self, _event) -> None:
+        self._paint(_shade(self._fill, 0.82))
+        self.move("all", 0, 1)
+
+    def _release(self, _event) -> None:
+        self._paint(self._hover_fill)
+        self.move("all", 0, -1)
         if self._command:
             self._command()
 
     def set_text(self, text: str) -> None:
         self._text = text
+        self._paint(self._fill)
+
+    def set_style(self, fill: str, fg: str | None = None,
+                  hover: str | None = None) -> None:
+        self._fill = fill
+        self._hover_fill = hover or _shade(fill, 1.12)
+        if fg is not None:
+            self._fg = fg
         self._paint(self._fill)
 
 
@@ -816,6 +841,39 @@ class MinimapOverlay:
         image.save(buffer, format="PNG")
         data = base64.b64encode(buffer.getvalue()).decode("ascii")
         return tk.PhotoImage(data=data, master=self.root)
+
+    def _photo_from_pil(self, image: "Image.Image") -> tk.PhotoImage:
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        data = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return tk.PhotoImage(data=data, master=self.root)
+
+    def _preview_image(self, size: int = 340) -> Optional["Image.Image"]:
+        """Предпросмотр текущего вида карты для лаунчера."""
+        if self._img is None:
+            return None
+        left, top, z = self._view()
+        iw, ih = self._img.size
+        box = (int(left * iw), int(top * ih),
+               int((left + 1.0 / z) * iw), int((top + 1.0 / z) * ih))
+        image = self._img.crop(box).resize((size, size), Image.LANCZOS).convert("RGB")
+        draw = ImageDraw.Draw(image)
+
+        def to_px(frac):
+            return ((frac[0] - left) / z * size, (frac[1] - top) / z * size)
+
+        for item in self.friends:
+            x, y = to_px(item["frac"])
+            if -10 <= x <= size + 10 and -10 <= y <= size + 10:
+                draw.ellipse([x - 3, y - 3, x + 3, y + 3],
+                             fill="#8ef07a", outline="#07120a")
+        pos = self.self_frac or self._marker()
+        if pos:
+            x, y = to_px(pos)
+            if -10 <= x <= size + 10 and -10 <= y <= size + 10:
+                draw.ellipse([x - 6, y - 6, x + 6, y + 6],
+                             fill="#00e5ff", outline="#ffffff")
+        return image
 
     # -- отрисовка ---------------------------------------------------------- #
 
@@ -1630,11 +1688,6 @@ class MinimapOverlay:
         TEXT = "#dbe6f0"
         DIM = "#7d8b99"
         GOLD = "#e2b44f"
-        f_title = ("Segoe UI Light", 30)
-        f_sub = ("Segoe UI", 10)
-        f_h = ("Segoe UI Semibold", 11)
-        f_body = ("Segoe UI", 10)
-        f_note = ("Segoe UI", 8)
 
         win = tk.Toplevel(self.root)
         self._settings_win = win
@@ -1642,11 +1695,13 @@ class MinimapOverlay:
         win.configure(bg=BG)
         win.resizable(False, False)
         win.attributes("-topmost", True)
-        width, height = 600, 740
-        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-        win.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
+        width, height = 1020, 620
+        screen_w, screen_h = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(
+            f"{width}x{height}+{(screen_w - width) // 2}+{(screen_h - height) // 2}"
+        )
 
-        def _on_settings_destroy(event: "tk.Event") -> None:
+        def _on_destroy(event: "tk.Event") -> None:
             if event.widget is not win:
                 return
             if self._edit_mode:
@@ -1654,89 +1709,126 @@ class MinimapOverlay:
                 self.set_interactive(False)
             self.root.after(50, self.render)
 
-        win.bind("<Destroy>", _on_settings_destroy)
+        win.bind("<Destroy>", _on_destroy)
         win.protocol("WM_DELETE_WINDOW", win.destroy)
 
         tk.Frame(win, bg=GOLD, height=3).pack(fill="x")
-        head = tk.Frame(win, bg=BG)
-        head.pack(fill="x", padx=28, pady=(18, 0))
-        tk.Label(head, text="GenomaMap", bg=BG, fg="#f3e3c0",
-                 font=f_title).pack(anchor="w")
-        tk.Label(head, text="The Isle: Evrima  ·  minimap", bg=BG, fg=DIM,
-                 font=f_sub).pack(anchor="w")
 
-        self._map_btn = RoundedButton(
-            win, "Скрыть карту" if self.map_started else "Запустить карту",
-            command=self._toggle_map_from_launcher,
-            width=width - 56, height=54, radius=18, bg=BG,
+        bottom = tk.Frame(win, bg=BG)
+        bottom.pack(side="bottom", fill="x", padx=28, pady=(6, 12))
+        RoundedButton(bottom, "Выход", command=self.quit, width=110, height=32,
+                      radius=11, bg=BG, fill="#2a1414", hover="#3a1d1d",
+                      fg="#e8a0a0", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(bottom, text="made by StarFall", bg=BG, fg=GOLD,
+                 font=("Segoe UI", 11, "italic")).pack(side="right")
+
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill="both", expand=True, padx=26, pady=(12, 0))
+
+        left = tk.Frame(body, bg=BG)
+        left.pack(side="left", fill="both", expand=True)
+        right = tk.Frame(body, bg=BG, width=372)
+        right.pack(side="right", fill="y")
+
+        tk.Label(left, text="GenomaMap", bg=BG, fg="#f3e3c0",
+                 font=("Segoe UI Light", 26)).pack(anchor="w")
+        tk.Label(left, text="The Isle: Evrima  ·  minimap", bg=BG, fg=DIM,
+                 font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
+
+        controls = tk.Frame(left, bg=BG)
+        controls.pack(fill="x")
+        self._map_on_btn = RoundedButton(
+            controls, "Запустить карту", width=268, height=44, radius=15, bg=BG,
             fill=GOLD, hover="#f0c96a", fg="#0a0e12",
-            font=("Segoe UI Semibold", 13),
+            font=("Segoe UI Semibold", 11),
         )
-        self._map_btn.pack(padx=28, pady=(16, 12))
+        self._map_on_btn.pack(side="left")
+        self._map_off_btn = RoundedButton(
+            controls, "Закрыть миникарту", width=228, height=44, radius=15, bg=BG,
+            fill="#141c24", hover="#1f2a36", fg="#5b6976",
+            font=("Segoe UI Semibold", 11),
+        )
+        self._map_off_btn.pack(side="left", padx=(10, 0))
 
-        tabs = tk.Frame(win, bg=BG)
-        tabs.pack(fill="x", padx=28)
-        holder = tk.Frame(win, bg=BG)
-        holder.pack(fill="both", expand=True, padx=28, pady=(10, 0))
+        status_row = tk.Frame(left, bg=BG)
+        status_row.pack(fill="x", pady=(7, 8))
+        self._status_dot = tk.Canvas(status_row, width=14, height=14, bg=BG,
+                                     highlightthickness=0, bd=0)
+        self._status_dot.pack(side="left")
+        self._status_id = self._status_dot.create_oval(2, 2, 12, 12,
+                                                       fill="#45525e", outline="")
+        self._status_label = tk.Label(status_row, text="", bg=BG, fg=DIM,
+                                      font=("Segoe UI", 9))
+        self._status_label.pack(side="left", padx=(6, 0))
+
+        tabs = tk.Frame(left, bg=BG)
+        tabs.pack(fill="x", pady=(4, 0))
+        holder = tk.Frame(left, bg=BG)
+        holder.pack(fill="both", expand=True, pady=(10, 0))
         pages = {name: tk.Frame(holder, bg=CARD) for name in ("Карта", "Статы", "Бинды")}
         tab_buttons = {}
 
         def select(name: str) -> None:
             for tab_name, btn in tab_buttons.items():
-                btn._fill = GOLD if tab_name == name else "#141c24"
-                btn._fg = "#0a0e12" if tab_name == name else "#a8b7c6"
-                btn._paint(btn._fill)
+                btn.set_style(GOLD if tab_name == name else "#141c24",
+                              "#0a0e12" if tab_name == name else "#a8b7c6")
             for frame in pages.values():
                 frame.pack_forget()
             pages[name].pack(fill="both", expand=True)
 
-        tab_width = (width - 56 - 16) // 3
         for i, name in enumerate(pages):
-            btn = RoundedButton(
-                tabs, name, command=lambda n=name: select(n),
-                width=tab_width, height=38, radius=14, bg=BG,
-                fill="#141c24", hover="#1f2a36", fg="#a8b7c6",
-                font=("Segoe UI Semibold", 10),
-            )
+            btn = RoundedButton(tabs, name, command=lambda n=name: select(n),
+                                width=170, height=36, radius=13, bg=BG,
+                                fill="#141c24", hover="#1f2a36", fg="#a8b7c6",
+                                font=("Segoe UI Semibold", 10))
             btn.pack(side="left", padx=(0 if i == 0 else 8, 0))
             tab_buttons[name] = btn
 
-        # --- страница «Карта» ---
+        # --- «Карта» ---
         mp = pages["Карта"]
         tk.Label(mp, text="Управление картой", bg=CARD, fg=GOLD,
-                 font=f_h).pack(anchor="w", padx=20, pady=(16, 4))
+                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
+                                                      pady=(14, 3))
         self._edit_btn = RoundedButton(
             mp, "Двигать карту", command=self._toggle_edit_mode,
-            width=220, height=40, radius=14, bg=CARD,
-            fill="#1b2a36", hover="#25384a", fg=TEXT,
-            font=("Segoe UI Semibold", 10),
+            width=210, height=38, radius=13, bg=CARD, fill="#1b2a36",
+            hover="#25384a", fg=TEXT, font=("Segoe UI Semibold", 10),
         )
-        self._edit_btn.pack(anchor="w", padx=20)
+        self._edit_btn.pack(anchor="w", padx=18)
         tk.Label(mp, text="Ручки на карте: ↖ тащить, ↘ размер. F9 не нужен.",
-                 bg=CARD, fg=DIM, font=f_note).pack(anchor="w", padx=20, pady=(4, 0))
+                 bg=CARD, fg=DIM, font=("Segoe UI", 8)).pack(anchor="w", padx=18,
+                                                             pady=(3, 0))
 
         tk.Label(mp, text="Показывать карту", bg=CARD, fg=TEXT,
-                 font=f_h).pack(anchor="w", padx=20, pady=(14, 0))
+                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
+                                                      pady=(10, 0))
         self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
         for text, value in (("Всегда", False), ("Только в активном окне игры", True)):
             tk.Radiobutton(mp, text=text, value=value,
-                           variable=self._game_only_var, command=self._apply_game_only,
-                           bg=CARD, fg=TEXT, selectcolor="#1b2530",
-                           activebackground=CARD, activeforeground=TEXT,
-                           font=f_body, anchor="w").pack(anchor="w", padx=24)
+                           variable=self._game_only_var,
+                           command=self._apply_game_only, bg=CARD, fg=TEXT,
+                           selectcolor="#1b2530", activebackground=CARD,
+                           activeforeground=TEXT, font=("Segoe UI", 9),
+                           anchor="w").pack(anchor="w", padx=22)
 
-        tk.Label(mp, text="Задержка скрытия, сек", bg=CARD, fg=TEXT,
-                 font=f_h).pack(anchor="w", padx=20, pady=(12, 0))
+        delay_row = tk.Frame(mp, bg=CARD)
+        delay_row.pack(fill="x", padx=18, pady=(8, 0))
+        tk.Label(delay_row, text="Задержка скрытия, сек", bg=CARD, fg=TEXT,
+                 font=("Segoe UI Semibold", 10)).pack(side="left")
         self._delay_var = tk.DoubleVar(value=float(self.ui.get("hide_delay", 1.5)))
-        tk.Scale(mp, from_=0.0, to=5.0, resolution=0.5, orient="horizontal",
+        tk.Scale(delay_row, from_=0.0, to=5.0, resolution=0.5, orient="horizontal",
                  variable=self._delay_var, command=lambda _v: self._apply_delay(),
-                 bg=CARD, fg=DIM, troughcolor="#1b2530",
-                 highlightthickness=0, sliderrelief="flat", length=300).pack(
-            anchor="w", padx=20)
+                 bg=CARD, fg=DIM, troughcolor="#1b2530", highlightthickness=0,
+                 sliderrelief="flat", length=170, showvalue=False).pack(
+            side="left", padx=(10, 0))
+        self._delay_value = tk.Label(
+            delay_row, text=f"{self._delay_var.get():g} с", bg=CARD, fg=TEXT,
+            font=("Segoe UI", 9, "bold"), width=5)
+        self._delay_value.pack(side="left")
 
         self._game_state_label = tk.Label(mp, text="Окно игры: —", bg=CARD,
-                                          fg=DIM, font=f_note)
-        self._game_state_label.pack(anchor="w", padx=20, pady=(2, 0))
+                                          fg=DIM, font=("Segoe UI", 8))
+        self._game_state_label.pack(anchor="w", padx=18, pady=(2, 0))
 
         def _refresh_game_state() -> None:
             try:
@@ -1747,19 +1839,19 @@ class MinimapOverlay:
                 return
 
         _refresh_game_state()
-        RoundedButton(
-            mp, "Войти через Steam (F5)", command=self.login_browser,
-            width=250, height=40, radius=14, bg=CARD,
-            fill="#1d3a2a", hover="#26503a", fg="#b8f0c8",
-            font=("Segoe UI Semibold", 10),
-        ).pack(anchor="w", padx=20, pady=(10, 14))
+        RoundedButton(mp, "Войти через Steam (F5)", command=self.login_browser,
+                      width=240, height=38, radius=13, bg=CARD, fill="#1d3a2a",
+                      hover="#26503a", fg="#b8f0c8",
+                      font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
+                                                           pady=(8, 14))
 
-        # --- страница «Статы» ---
+        # --- «Статы» ---
         sp = pages["Статы"]
         tk.Label(sp, text="Что показывать", bg=CARD, fg=GOLD,
-                 font=f_h).pack(anchor="w", padx=20, pady=(16, 4))
+                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
+                                                      pady=(14, 4))
         row = tk.Frame(sp, bg=CARD)
-        row.pack(anchor="w", padx=20)
+        row.pack(anchor="w", padx=18)
         self._stat_vars = {}
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода", "hunger": "Еда"}
         for key, _label, _color in self.STATS:
@@ -1768,30 +1860,35 @@ class MinimapOverlay:
             tk.Checkbutton(row, text=names[key], variable=var,
                            command=self._apply_stats, bg=CARD, fg=TEXT,
                            selectcolor="#1b2530", activebackground=CARD,
-                           font=f_body).pack(side="left", padx=(0, 10))
+                           font=("Segoe UI", 9)).pack(side="left", padx=(0, 8))
 
-        tk.Frame(sp, bg="#1b2530", height=1).pack(fill="x", padx=20, pady=14)
-        tk.Label(sp, text="Стиль", bg=CARD, fg=TEXT, font=f_h).pack(anchor="w", padx=20)
+        tk.Frame(sp, bg="#1b2530", height=1).pack(fill="x", padx=18, pady=12)
+        tk.Label(sp, text="Стиль", bg=CARD, fg=TEXT,
+                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18)
         self._style_var = tk.StringVar(value=str(self.ui.get("style", "bars")))
         for text, val in (("Полоски", "bars"), ("Цифры", "numbers")):
             tk.Radiobutton(sp, text=text, value=val, variable=self._style_var,
                            command=self._apply_style, bg=CARD, fg=TEXT,
                            selectcolor="#1b2530", activebackground=CARD,
-                           activeforeground=TEXT, font=f_body).pack(anchor="w", padx=24)
+                           activeforeground=TEXT, font=("Segoe UI", 9)).pack(
+                anchor="w", padx=22)
 
         tk.Label(sp, text="Как показывать", bg=CARD, fg=TEXT,
-                 font=f_h).pack(anchor="w", padx=20, pady=(10, 0))
+                 font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
+                                                      pady=(8, 0))
         self._pos_var = tk.StringVar(value=str(self.ui.get("position", "caption")))
         for text, val in (("Одна полоса", "caption"), ("Отдельной панелью", "panel")):
             tk.Radiobutton(sp, text=text, value=val, variable=self._pos_var,
                            command=self._apply_position_mode, bg=CARD, fg=TEXT,
                            selectcolor="#1b2530", activebackground=CARD,
-                           activeforeground=TEXT, font=f_body).pack(anchor="w", padx=24)
+                           activeforeground=TEXT, font=("Segoe UI", 9)).pack(
+                anchor="w", padx=22)
 
-        # --- страница «Бинды» ---
+        # --- «Бинды» ---
         bp = pages["Бинды"]
         tk.Label(bp, text="Клавиши (Esc — очистить)", bg=CARD, fg=GOLD,
-                 font=f_h).pack(anchor="w", padx=20, pady=(14, 6))
+                 font=("Segoe UI Semibold", 11)).pack(anchor="w", padx=18,
+                                                      pady=(12, 4))
         actions = (
             ("toggle_visible", "Показать/скрыть"),
             ("toggle_interactive", "Режим правки"),
@@ -1807,16 +1904,15 @@ class MinimapOverlay:
         )
         hotkeys = self.cfg.data.setdefault("hotkeys", {})
         grid = tk.Frame(bp, bg=CARD)
-        grid.pack(fill="x", padx=20)
+        grid.pack(fill="x", padx=18)
         for r, (action, title) in enumerate(actions):
-            tk.Label(grid, text=title, bg=CARD, fg=DIM, font=f_body,
-                     anchor="w", width=18).grid(row=r, column=0, sticky="w", pady=2)
-            btn = RoundedButton(
-                grid, vk_label(hotkeys.get(action, "")), width=112, height=30,
-                radius=10, bg=CARD, fill="#141c24", hover="#1f2a36",
-                fg=TEXT, font=("Segoe UI", 9),
-            )
-            btn.grid(row=r, column=1, sticky="w", pady=2)
+            tk.Label(grid, text=title, bg=CARD, fg=DIM, font=("Segoe UI", 9),
+                     anchor="w", width=17).grid(row=r, column=0, sticky="w")
+            btn = RoundedButton(grid, vk_label(hotkeys.get(action, "")),
+                                width=110, height=26, radius=9, bg=CARD,
+                                fill="#141c24", hover="#1f2a36", fg=TEXT,
+                                font=("Segoe UI", 8))
+            btn.grid(row=r, column=1, sticky="w", pady=1)
 
             def arm(btn=btn, action=action):
                 btn.set_text("Нажмите…")
@@ -1839,15 +1935,87 @@ class MinimapOverlay:
 
             btn._command = arm
 
-        bottom = tk.Frame(win, bg=BG)
-        bottom.pack(fill="x", padx=28, pady=(10, 12))
-        RoundedButton(bottom, "Выход", command=self.quit, width=112, height=34,
-                      radius=12, bg=BG, fill="#2a1414", hover="#3a1d1d",
-                      fg="#e8a0a0", font=("Segoe UI", 9)).pack(side="left")
-        tk.Label(bottom, text="made by StarFall", bg=BG, fg=GOLD,
-                 font=("Segoe UI", 11, "italic")).pack(side="right")
+        # --- предпросмотр ---
+        card = tk.Frame(right, bg=CARD)
+        card.pack(fill="both", expand=True)
+        tk.Label(card, text="ПРЕДПРОСМОТР", bg=CARD, fg=GOLD,
+                 font=("Segoe UI Semibold", 9)).pack(anchor="w", padx=14,
+                                                     pady=(12, 0))
+        tk.Label(card, text="так карта выглядит сейчас", bg=CARD, fg=DIM,
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=14)
+        self._preview_canvas = tk.Canvas(card, width=340, height=340,
+                                         bg="#0b0f14", highlightthickness=0,
+                                         bd=0)
+        self._preview_canvas.pack(padx=14, pady=10)
+        self._preview_note = tk.Label(card, text="", bg=CARD, fg=DIM,
+                                      font=("Segoe UI", 8))
+        self._preview_note.pack(anchor="w", padx=14, pady=(0, 10))
+
+        def update_preview() -> None:
+            try:
+                image = self._preview_image(340)
+                self._preview_canvas.delete("all")
+                if image is not None:
+                    self._preview_photo = self._photo_from_pil(image)
+                    self._preview_canvas.create_image(170, 170,
+                                                      image=self._preview_photo)
+                else:
+                    self._preview_canvas.create_text(170, 170, text="нет карты",
+                                                     fill=DIM)
+                pos = self.self_frac or self._marker()
+                world = self._frac_to_world(*pos) if pos else None
+                note = "позиция неизвестна"
+                if world:
+                    note = f"X {int(round(world[0]))}   Y {int(round(world[1]))}"
+                self._preview_note.configure(text=note)
+                win.after(1600, update_preview)
+            except Exception:
+                return
+
+        def refresh_launcher(reschedule: bool = True) -> None:
+            active = self.map_started
+            if active:
+                self._map_on_btn.set_style("#2a2f36", "#66737f",
+                                           hover="#2a2f36")
+                self._map_off_btn.set_style("#1d3a2a", "#b8f0c8",
+                                            hover="#26503a")
+            else:
+                self._map_on_btn.set_style(GOLD, "#0a0e12", hover="#f0c96a")
+                self._map_off_btn.set_style("#141c24", "#5b6976",
+                                            hover="#141c24")
+            if not active:
+                text, color = "Карта выключена", "#45525e"
+            elif self.root.winfo_viewable():
+                text, color = "Карта показана", "#3ddc84"
+            elif self.ui.get("game_only"):
+                text, color = "Скрыта: режим «только в игре» — активно другое окно", GOLD
+            else:
+                text, color = "Карта скрыта", "#45525e"
+            self._status_label.configure(text=text)
+            pulse = not getattr(self, "_pulse_state", False)
+            self._pulse_state = pulse
+            self._status_dot.itemconfigure(
+                self._status_id,
+                fill=color if pulse else _shade(color, 0.55),
+            )
+            if reschedule:
+                win.after(500, lambda: refresh_launcher(True))
+
+        def start_map() -> None:
+            self._start_map()
+            refresh_launcher(False)
+            update_preview()
+
+        def stop_map() -> None:
+            self._stop_map()
+            refresh_launcher(False)
+
+        self._map_on_btn._command = start_map
+        self._map_off_btn._command = stop_map
 
         select("Карта")
+        update_preview()
+        refresh_launcher()
         self.root.after(120, self.render)
 
     def _settings_open(self) -> bool:
@@ -2127,6 +2295,10 @@ class MinimapOverlay:
         except Exception:
             return
         self.ui["hide_delay"] = round(max(0.0, min(5.0, value)), 1)
+        try:
+            self._delay_value.configure(text=f"{self.ui['hide_delay']:g} с")
+        except Exception:
+            pass
         self.cfg.save()
 
     def _apply_stats(self) -> None:
