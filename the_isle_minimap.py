@@ -3323,10 +3323,23 @@ class MinimapOverlay:
         except Exception:
             small = self._pil_font(15 * scale)
             big = self._pil_font(24 * scale)
+        # мягкая тень под текстом, чтобы читалось и на небе, и на земле
+        shadow = Image.new("RGBA", (width * scale, height * scale),
+                           (0, 0, 0, 0))
+        shadow_draw = ImageDraw.Draw(shadow)
+        shadow_draw.text((40 * scale + 2 * scale, 9 * scale + 2 * scale),
+                         names.get(key, label), font=small,
+                         fill=(0, 0, 0, 190))
+        shadow_draw.text(((width - 4) * scale + 2 * scale,
+                          9 * scale + 2 * scale), pct, font=big,
+                         fill=(0, 0, 0, 190), anchor="ra")
+        shadow = shadow.filter(ImageFilter.GaussianBlur(2 * scale))
+        image.paste(shadow, (0, 0), shadow)
+        draw = ImageDraw.Draw(image)
         draw.text((40 * scale, 9 * scale), names.get(key, label), font=small,
-                  fill=(192, 132, 252))
+                  fill=(232, 228, 240))
         draw.text(((width - 4) * scale, 9 * scale), pct, font=big,
-                  fill=(217, 184, 255), anchor="ra")
+                  fill=(245, 240, 255), anchor="ra")
         x1, y1 = 40 * scale, 48 * scale
         bar_h = 9 * scale
         radius = bar_h // 2
@@ -3336,6 +3349,20 @@ class MinimapOverlay:
                 (filled, bar_h), _shade(color, 1.3), _shade(color, 0.85))
             mask = _rounded_mask((filled, bar_h), min(radius, filled // 2))
             image.paste(gradient, (x1, y1), mask)
+            # переливающаяся обводка вокруг полоски
+            canvas_size = (width * scale, height * scale)
+            ring_mask = Image.new("L", canvas_size, 0)
+            pad = 2 * scale
+            ImageDraw.Draw(ring_mask).rounded_rectangle(
+                [x1 - pad, y1 - pad, x1 + filled + pad, y1 + bar_h + pad],
+                radius=radius + pad, outline=255, width=2 * scale)
+            iridescent = _gradient_image(canvas_size, "#a855f7",
+                                         "#22d3ee")
+            ring = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
+            ring.paste(iridescent, (0, 0), ring_mask)
+            glow = ring.filter(ImageFilter.GaussianBlur(3 * scale))
+            image.paste(glow, (0, 0), glow)
+            image.paste(ring, (0, 0), ring)
         elif filled > 0:
             draw.ellipse([x1, y1, x1 + bar_h, y1 + bar_h], fill=color)
         image = image.resize((width, height), Image.LANCZOS)
