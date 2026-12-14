@@ -504,6 +504,17 @@ def _shade(color: str, factor: float) -> str:
         return color
 
 
+def _mix(first: str, second: str, amount: float) -> str:
+    try:
+        a = [int(first.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+        b = [int(second.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
+        amount = max(0.0, min(1.0, amount))
+        values = [int(a[i] + (b[i] - a[i]) * amount) for i in range(3)]
+        return "#{:02x}{:02x}{:02x}".format(*values)
+    except Exception:
+        return first
+
+
 class RoundedButton(tk.Canvas):
     """Кнопка со скруглёнными углами и hover-эффектом."""
 
@@ -531,15 +542,21 @@ class RoundedButton(tk.Canvas):
         w = int(float(self["width"]))
         h = int(float(self["height"]))
         r = min(self._radius, w // 2, h // 2)
-        self.create_rectangle(r, 0, w - r, h, fill=fill, outline="")
-        self.create_rectangle(0, r, w, h - r, fill=fill, outline="")
-        for x0, y0, start in ((0, 0, 90), (w - 2 * r, 0, 0),
-                              (0, h - 2 * r, 180), (w - 2 * r, h - 2 * r, 270)):
-            self.create_arc(x0, y0, x0 + 2 * r, y0 + 2 * r, start=start,
-                            extent=90, fill=fill, outline="")
+        top = _shade(fill, 1.22)
+        bottom = _shade(fill, 0.8)
+        for y in range(h):
+            if y < r:
+                dy = r - y
+                dx = r - int(max(0.0, r * r - dy * dy) ** 0.5)
+            elif y > h - r:
+                dy = y - (h - r)
+                dx = r - int(max(0.0, r * r - dy * dy) ** 0.5)
+            else:
+                dx = 0
+            self.create_line(dx, y, w - dx, y,
+                             fill=_mix(top, bottom, y / max(1, h - 1)))
         if self._outline:
-            self.create_rectangle(r, 0, w - r, h, outline=self._outline)
-            self.create_rectangle(0, r, w, h - r, outline=self._outline)
+            self.create_rectangle(1, 1, w - 1, h - 1, outline=self._outline)
         self.create_text(w / 2, h / 2, text=self._text, fill=self._fg,
                          font=self._font)
 
@@ -652,6 +669,58 @@ class RoundedRadio(tk.Canvas):
         self.variable.set(self.value)
         if self.command:
             self.command()
+
+
+class ToggleSwitch(tk.Canvas):
+    """Тумблер с анимацией."""
+
+    def __init__(self, master, variable, command=None, bg="#0f151d",
+                 on_color="#e2b44f", off_color="#1b2530",
+                 width=58, height=30):
+        super().__init__(master, width=width, height=height, bg=bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.var = variable
+        self.command = command
+        self._track_w = width
+        self._track_h = height
+        self._on = on_color
+        self._off = off_color
+        self._pos = 1.0 if bool(variable.get()) else 0.0
+        self.bind("<Button-1>", self._toggle)
+        variable.trace_add("write", lambda *_a: self._animate(bool(variable.get())))
+        self._paint()
+
+    def _paint(self) -> None:
+        self.delete("all")
+        w, h = self._track_w, self._track_h
+        r = h // 2
+        color = _mix(self._off, self._on, self._pos)
+        self.create_oval(0, 0, h, h, fill=color, outline="")
+        self.create_oval(w - h, 0, w, h, fill=color, outline="")
+        self.create_rectangle(r, 0, w - r, h, fill=color, outline="")
+        knob = h - 8
+        cx = 4 + (w - 8 - knob) * self._pos
+        self.create_oval(cx, 4, cx + knob, 4 + knob, fill="#ffffff",
+                         outline="")
+        self.create_oval(cx + 2, 6, cx + knob - 2, knob + 2,
+                         fill=_shade("#ffffff", 0.92), outline="")
+
+    def _toggle(self, _event=None) -> None:
+        self.var.set(not bool(self.var.get()))
+        if self.command:
+            self.command()
+
+    def _animate(self, target: bool) -> None:
+        start = self._pos
+        goal = 1.0 if target else 0.0
+
+        def step(i: int = 1) -> None:
+            self._pos = start + (goal - start) * (i / 8)
+            self._paint()
+            if i < 8:
+                self.after(16, lambda: step(i + 1))
+
+        step()
 
 
 class ScrollFrame(tk.Frame):
@@ -2041,10 +2110,14 @@ class MinimapOverlay:
                  font=("Segoe UI Semibold", 10)).pack(anchor="w", padx=18,
                                                       pady=(10, 0))
         self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
-        for text, value in (("Всегда", False), ("Только в активном окне игры", True)):
-            RoundedRadio(mp, text, self._game_only_var, value,
-                         command=self._apply_game_only, bg=CARD, fg=TEXT,
-                         font=("Segoe UI", 9)).pack(anchor="w", padx=20)
+        toggle_row = tk.Frame(mp, bg=CARD)
+        toggle_row.pack(fill="x", padx=18, pady=(4, 0))
+        tk.Label(toggle_row, text="Только в активном окне игры", bg=CARD,
+                 fg=TEXT, font=("Segoe UI", 9)).pack(side="left")
+        self._game_only_switch = ToggleSwitch(
+            toggle_row, self._game_only_var,
+            command=self._apply_game_only, bg=CARD)
+        self._game_only_switch.pack(side="right")
 
         delay_row = tk.Frame(mp, bg=CARD)
         delay_row.pack(fill="x", padx=18, pady=(8, 0))
@@ -2287,16 +2360,20 @@ class MinimapOverlay:
 
     # -- отдельный HUD со статами ------------------------------------------- #
 
+    HUD_HEIGHT = 56
+
     def _hud_cfg(self) -> dict:
         hud = self.cfg.data.get("hud")
         if not isinstance(hud, dict):
             hud = {}
             self.cfg.data["hud"] = hud
         hud.setdefault("enabled", True)
-        hud.setdefault("width", 240)
-        hud.setdefault("x", None)
-        hud.setdefault("y", None)
-        hud.setdefault("opacity", 0.94)
+        hud.setdefault("width", 210)
+        hud.setdefault("opacity", 0.98)
+        positions = hud.get("positions")
+        if not isinstance(positions, dict):
+            positions = {}
+            hud["positions"] = positions
         stats = hud.get("stats")
         if not isinstance(stats, dict):
             stats = {}
@@ -2309,135 +2386,178 @@ class MinimapOverlay:
         stats = self._hud_cfg().get("stats") or {}
         return [spec for spec in self.STATS if stats.get(spec[0])]
 
-    def _hud_height(self) -> int:
-        return 44 + len(self._hud_rows()) * 32 + 8
-
     def _init_hud(self) -> None:
-        hud = self._hud_cfg()
-        win = tk.Toplevel(self.root)
-        self._hud_win = win
-        win.overrideredirect(True)
-        win.attributes("-topmost", True)
-        win.configure(bg="#0b0f14")
-        try:
-            win.attributes("-alpha", float(hud.get("opacity", 0.94)))
-        except Exception:
-            pass
-        self._hud_canvas = tk.Canvas(win, bg="#0b0f14", highlightthickness=0,
-                                     bd=0)
-        self._hud_canvas.pack()
-        self._hud_canvas.bind("<ButtonPress-1>", self._hud_press)
-        self._hud_canvas.bind("<B1-Motion>", self._hud_drag_move)
-        self._hud_canvas.bind("<ButtonRelease-1>", self._hud_release)
-        self._hud_drag: Optional[Tuple[int, int, int, int]] = None
+        self._hud_wins = {}
+        self._hud_canvases = {}
+        self._hud_drag = {}
         self._hud_shown = False
-        win.withdraw()
+        for key, _label, _color in self.STATS:
+            win = tk.Toplevel(self.root)
+            win.overrideredirect(True)
+            win.attributes("-topmost", True)
+            win.configure(bg="#010203")
+            try:
+                win.attributes("-transparentcolor", "#010203")
+            except Exception:
+                pass
+            try:
+                win.attributes("-alpha", float(self._hud_cfg().get("opacity", 0.98)))
+            except Exception:
+                pass
+            canvas = tk.Canvas(win, bg="#010203", highlightthickness=0, bd=0)
+            canvas.pack()
+            canvas.bind("<ButtonPress-1>",
+                        lambda e, k=key: self._hud_press(k, e))
+            canvas.bind("<B1-Motion>",
+                        lambda e, k=key: self._hud_drag_move(k, e))
+            canvas.bind("<ButtonRelease-1>",
+                        lambda e, k=key: self._hud_release(k, e))
+            win.withdraw()
+            self._hud_wins[key] = win
+            self._hud_canvases[key] = canvas
 
-    def _hud_press(self, event: "tk.Event") -> None:
+    def _hud_press(self, key: str, event: "tk.Event") -> None:
         if not self._settings_open():
             return
-        self._hud_drag = (event.x_root, event.y_root,
-                          self._hud_win.winfo_x(), self._hud_win.winfo_y())
+        win = self._hud_wins[key]
+        self._hud_drag[key] = (event.x_root, event.y_root,
+                               win.winfo_x(), win.winfo_y())
 
-    def _hud_drag_move(self, event: "tk.Event") -> None:
-        if not self._hud_drag:
+    def _hud_drag_move(self, key: str, event: "tk.Event") -> None:
+        drag = self._hud_drag.get(key)
+        if not drag:
             return
-        sx, sy, ox, oy = self._hud_drag
-        x = ox + event.x_root - sx
-        y = oy + event.y_root - sy
-        self._hud_win.geometry(f"+{x}+{y}")
+        sx, sy, ox, oy = drag
+        self._hud_wins[key].geometry(
+            f"+{ox + event.x_root - sx}+{oy + event.y_root - sy}")
 
-    def _hud_release(self, _event: "tk.Event") -> None:
-        if not self._hud_drag:
+    def _hud_release(self, key: str, _event: "tk.Event") -> None:
+        if not self._hud_drag.pop(key, None):
             return
-        self._hud_drag = None
-        self._hud_cfg()["x"] = self._hud_win.winfo_x()
-        self._hud_cfg()["y"] = self._hud_win.winfo_y()
+        win = self._hud_wins[key]
+        self._hud_cfg().setdefault("positions", {})[key] = [win.winfo_x(),
+                                                            win.winfo_y()]
         self.cfg.save()
 
-    def _draw_hud(self) -> None:
-        hud = self._hud_cfg()
-        width = int(hud.get("width", 240))
-        height = self._hud_height()
-        canvas = self._hud_canvas
+    def _draw_hud_bar(self, canvas, x1, y1, x2, y2, value, color) -> None:
+        radius = (y2 - y1) // 2
+        canvas.create_oval(x1, y1, x1 + 2 * radius, y2, fill="#141c24",
+                           outline="")
+        canvas.create_oval(x2 - 2 * radius, y1, x2, y2, fill="#141c24",
+                           outline="")
+        canvas.create_rectangle(x1 + radius, y1, x2 - radius, y2,
+                                fill="#141c24", outline="")
+        fill = max(0.0, min(1.0, value or 0.0)) * (x2 - x1)
+        if fill < 2:
+            return
+        if fill < 2 * radius:
+            canvas.create_oval(x1, y1, x1 + 2 * radius, y2, fill=color,
+                               outline="")
+            return
+        canvas.create_oval(x1, y1, x1 + 2 * radius, y2,
+                           fill=_shade(color, 1.15), outline="")
+        canvas.create_oval(x1 + fill - 2 * radius, y1, x1 + fill, y2,
+                           fill=_shade(color, 0.9), outline="")
+        canvas.create_rectangle(x1 + radius, y1, x1 + fill - radius, y2,
+                                fill=color, outline="")
+        canvas.create_line(x1 + radius, y1 + 2, x1 + fill - radius, y1 + 2,
+                           fill=_shade(color, 1.4), width=1)
+
+    def _draw_stat_icon(self, canvas, key, color, cx, cy) -> None:
+        if key == "health":
+            canvas.create_oval(cx - 9, cy - 9, cx - 1, cy - 1, fill=color,
+                               outline="")
+            canvas.create_oval(cx + 1, cy - 9, cx + 9, cy - 1, fill=color,
+                               outline="")
+            canvas.create_polygon(cx - 9, cy - 3, cx + 9, cy - 3, cx, cy + 9,
+                                  fill=color, outline="")
+        elif key == "stamina":
+            canvas.create_polygon(cx + 3, cy - 10, cx - 7, cy + 2, cx - 1, cy + 2,
+                                  cx - 3, cy + 10, cx + 7, cy - 3, cx + 1, cy - 3,
+                                  fill=color, outline="")
+        elif key == "thirst":
+            canvas.create_oval(cx - 6, cy - 3, cx + 6, cy + 9, fill=color,
+                               outline="")
+            canvas.create_polygon(cx - 5, cy + 1, cx + 5, cy + 1, cx, cy - 10,
+                                  fill=color, outline="")
+        else:
+            canvas.create_oval(cx - 8, cy - 6, cx + 8, cy + 9, fill=color,
+                               outline="")
+            canvas.create_line(cx, cy - 7, cx + 4, cy - 12,
+                               fill="#7bd88f", width=2)
+
+    def _draw_hud_one(self, key: str, label: str, color: str) -> None:
+        canvas = self._hud_canvases[key]
+        width = int(self._hud_cfg().get("width", 210))
+        height = self.HUD_HEIGHT
         canvas.configure(width=width, height=height)
         canvas.delete("all")
-        radius = 16
-        canvas.create_rectangle(radius, 0, width - radius, height,
-                                fill="#0d141c", outline="")
-        canvas.create_rectangle(0, radius, width, height - radius,
-                                fill="#0d141c", outline="")
-        for x0, y0, start in ((0, 0, 90), (width - 2 * radius, 0, 0),
-                              (0, height - 2 * radius, 180),
-                              (width - 2 * radius, height - 2 * radius, 270)):
-            canvas.create_arc(x0, y0, x0 + 2 * radius, y0 + 2 * radius,
-                              start=start, extent=90, fill="#0d141c",
-                              outline="")
-        canvas.create_line(radius, 0, width - radius, 0, fill="#e2b44f",
-                           width=2)
-        canvas.create_text(14, 15, anchor="w", text="GENOMAP",
-                           fill="#e2b44f", font=("Segoe UI Semibold", 8))
-        canvas.create_text(width - 14, 15, anchor="e", text="STARFALL",
-                           fill="#3d4a57", font=("Segoe UI", 7))
-        y = 34
+        value = self._stat_value(key)
+        pct = "—" if value is None else f"{int(round(value * 100))}%"
+        self._draw_stat_icon(canvas, key, color, 19, height // 2 + 2)
+        canvas.create_text(38, 13, anchor="w", text=label, fill="#9fb3c6",
+                           font=("Segoe UI", 8, "bold"))
+        canvas.create_text(width - 4, 16, anchor="e", text=pct,
+                           fill="#f2f7ff", font=("Segoe UI", 15, "bold"))
+        self._draw_hud_bar(canvas, 38, 32, width - 4, 40, value, color)
+
+    def _draw_hud(self) -> None:
         for key, label, color in self._hud_rows():
-            value = self._stat_value(key)
-            pct = "—" if value is None else f"{int(round(value * 100))}%"
-            canvas.create_text(14, y, anchor="w", text=label,
-                               fill="#8fa3b5",
-                               font=("Segoe UI", 9, "bold"))
-            canvas.create_text(width - 14, y, anchor="e", text=pct,
-                               fill="#eef6ff",
-                               font=("Segoe UI", 13, "bold"))
-            bar_y = y + 11
-            canvas.create_rectangle(14, bar_y, width - 14, bar_y + 6,
-                                    fill="#1b2530", outline="")
-            if value:
-                canvas.create_rectangle(14, bar_y,
-                                        14 + (width - 28) * value,
-                                        bar_y + 6, fill=color, outline="")
-            y += 32
+            if key in self._hud_canvases:
+                self._draw_hud_one(key, label, color)
 
     def _apply_hud(self) -> None:
         hud = self._hud_cfg()
-        width = int(hud.get("width", 240))
-        height = self._hud_height()
-        x, y = hud.get("x"), hud.get("y")
-        if not isinstance(x, int) or not isinstance(y, int):
-            left, top, right, bottom = work_area()
-            x = left + 24
-            y = bottom - height - 120
-        self._draw_hud()
-        self._hud_win.geometry(f"{width}x{height}+{x}+{y}")
-        try:
-            self._hud_win.attributes("-alpha", float(hud.get("opacity", 0.94)))
-        except Exception:
-            pass
+        width = int(hud.get("width", 210))
+        left, top, right, bottom = work_area()
+        positions = hud.setdefault("positions", {})
+        for index, (key, label, color) in enumerate(self._hud_rows()):
+            win = self._hud_wins.get(key)
+            if win is None:
+                continue
+            position = positions.get(key)
+            if (not isinstance(position, (list, tuple))
+                    or len(position) != 2):
+                position = [left + 24, bottom - 150 - index * self.HUD_HEIGHT]
+                positions[key] = position
+            self._draw_hud_one(key, label, color)
+            win.geometry(f"{width}x{self.HUD_HEIGHT}+{int(position[0])}+{int(position[1])}")
+            try:
+                win.attributes("-alpha", float(hud.get("opacity", 0.98)))
+            except Exception:
+                pass
+        selected = {row[0] for row in self._hud_rows()}
+        for key, win in self._hud_wins.items():
+            if key not in selected:
+                win.withdraw()
         self._update_hud_visibility()
         self._set_hud_click_through(not self._settings_open())
 
     def _set_hud_click_through(self, on: bool) -> None:
-        try:
-            set_click_through(self._hud_win, on,
-                              float(self._hud_cfg().get("opacity", 0.94)))
-        except Exception:
-            pass
+        alpha = float(self._hud_cfg().get("opacity", 0.98))
+        for win in self._hud_wins.values():
+            try:
+                set_click_through(win, on, alpha)
+            except Exception:
+                pass
 
     def _update_hud_visibility(self) -> None:
         hud = self._hud_cfg()
-        visible = bool(hud.get("enabled"))
-        if visible and self.ui.get("game_only") and not self._game_active():
-            visible = False
-        try:
-            if visible:
-                if not self._hud_win.winfo_viewable():
-                    self._hud_win.deiconify()
-                self._hud_win.attributes("-topmost", True)
-            else:
-                self._hud_win.withdraw()
-        except Exception:
-            pass
-        self._hud_shown = visible
+        allowed = bool(hud.get("enabled"))
+        if allowed and self.ui.get("game_only") and not self._game_active():
+            allowed = False
+        selected = {row[0] for row in self._hud_rows()}
+        for key, win in self._hud_wins.items():
+            try:
+                if allowed and key in selected:
+                    if not win.winfo_viewable():
+                        win.deiconify()
+                    win.attributes("-topmost", True)
+                else:
+                    win.withdraw()
+            except Exception:
+                pass
+        self._hud_shown = allowed
 
     def _apply_hud_settings(self) -> None:
         hud = self._hud_cfg()
