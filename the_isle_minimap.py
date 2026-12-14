@@ -373,6 +373,7 @@ DEFAULTS: dict = {
     "top_inset": 56,         # отступ сверху, чтобы не закрывать Ping/FPS
     "margin": 16,
     "show_grid": False,
+    "launcher_gl": True,
     "show_axis": False,      # подписи координат по краям (по умолчанию выкл)
     "grid_letters": "ABCDEFGHIJ",
     "grid_rows": 10,
@@ -1439,6 +1440,9 @@ class MinimapOverlay:
         self.vitals: Optional[dict] = None
         self.ui = self._ui_cfg()
         self._settings_win: Optional[tk.Toplevel] = None
+        self._gl_proc = None
+        self._gl_state_at = 0.0
+        self._gl_preview_at = 0.0
         self._game_seen: Optional[bool] = None
         self._hide_at: Optional[float] = None
         self._game_check_at = 0.0
@@ -2686,7 +2690,180 @@ class MinimapOverlay:
         win.geometry(f"+{max(0, self.root.winfo_x() - 400)}+{max(0, self.root.winfo_y())}")
         self.root.after(120, self.render)
 
+    # -- GPU-лаунчер (pyglet / OpenGL) --------------------------------------- #
+
+    def _gl_paths(self) -> Tuple[str, str, str]:
+        return (os.path.join(self.base_dir, "launcher_state.json"),
+                os.path.join(self.base_dir, "launcher_cmd.json"),
+                os.path.join(self.base_dir, "launcher_preview.png"))
+
+    def _gl_running(self) -> bool:
+        proc = self._gl_proc
+        return bool(proc is not None and proc.poll() is None)
+
+    def _map_status_text(self) -> str:
+        if not self.map_started:
+            return "Карта выключена"
+        try:
+            if self.root.winfo_viewable():
+                return "Карта показана"
+        except Exception:
+            pass
+        if self.ui.get("game_only"):
+            return "Скрыта: только в игре"
+        return "Карта скрыта"
+
+    def _write_launcher_state(self) -> None:
+        state_path, _cmd, _preview = self._gl_paths()
+        hud = self._hud_cfg()
+        payload = {
+            "map_started": self.map_started,
+            "edit_mode": self._edit_mode,
+            "game_only": bool(self.ui.get("game_only")),
+            "hide_delay": float(self.ui.get("hide_delay", 1.5)),
+            "stats": dict(self.ui.get("stats") or {}),
+            "style": str(self.ui.get("style", "bars")),
+            "position": str(self.ui.get("position", "caption")),
+            "show_stats": bool(self.ui.get("show_stats", True)),
+            "hud": {
+                "enabled": bool(hud.get("enabled")),
+                "width": int(hud.get("width", 210)),
+                "stats": dict(hud.get("stats") or {}),
+            },
+            "server_online": self._server_online,
+            "game_active": bool(self._game_active()),
+            "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
+            "map_status": self._map_status_text(),
+            "version": "1.12",
+        }
+        tmp = state_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+            os.replace(tmp, state_path)
+        except Exception:
+            pass
+
+    def _write_launcher_preview(self) -> None:
+        _state, _cmd, preview = self._gl_paths()
+        try:
+            image = self._preview_image(320)
+            if image is not None:
+                image.save(preview)
+        except Exception:
+            pass
+
+    def _launch_gl(self) -> bool:
+        if self._gl_running():
+            return True
+        if not self.cfg.data.get("launcher_gl", True):
+            return False
+        state_path, cmd_path, preview_path = self._gl_paths()
+        self._write_launcher_state()
+        self._write_launcher_preview()
+        try:
+            if getattr(sys, "frozen", False):
+                args = [sys.executable, "--gl-launcher", state_path,
+                        cmd_path, preview_path]
+            else:
+                script = os.path.join(self.base_dir, "gl_launcher.py")
+                if not os.path.isfile(script):
+                    return False
+                args = [sys.executable, script, state_path, cmd_path,
+                        preview_path]
+            self._gl_proc = subprocess.Popen(
+                args, cwd=self.base_dir, close_fds=True)
+            return True
+        except Exception as exc:
+            self._dbg(f"gl launcher: {exc}")
+            self._gl_proc = None
+            return False
+
+    def _close_gl(self) -> None:
+        proc = self._gl_proc
+        self._gl_proc = None
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+
+    def _poll_gl_commands(self) -> None:
+        if not self._gl_running():
+            return
+        _state, cmd_path, _preview = self._gl_paths()
+        if not os.path.isfile(cmd_path):
+            return
+        try:
+            with open(cmd_path, "r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            os.remove(cmd_path)
+        except Exception:
+            return
+        self._handle_gl_command(payload)
+
+    def _handle_gl_command(self, payload: dict) -> None:
+        name = str(payload.get("cmd") or "")
+        args = payload.get("args") or {}
+        ui = self.ui
+        try:
+            if name == "toggle_map":
+                self._toggle_map_from_launcher()
+            elif name == "edit":
+                self._toggle_edit_mode()
+            elif name == "login":
+                self.login_browser()
+            elif name == "quit":
+                self.quit()
+                return
+            elif name == "set_game_only":
+                ui["game_only"] = bool(args.get("value"))
+                self._apply_ui()
+            elif name == "set_delay":
+                ui["hide_delay"] = max(0.0, min(5.0,
+                                                float(args.get("value") or 0)))
+                self.cfg.save()
+            elif name == "set_style":
+                ui["style"] = str(args.get("value") or "bars")
+                self._apply_ui()
+            elif name == "set_position":
+                ui["position"] = str(args.get("value") or "caption")
+                self._apply_ui()
+            elif name == "set_show_stats":
+                ui["show_stats"] = bool(args.get("value"))
+                self.cfg.save()
+                self._apply_ui()
+            elif name == "set_stat":
+                key = str(args.get("key") or "")
+                ui.setdefault("stats", {})[key] = bool(args.get("value"))
+                self._apply_ui()
+            elif name == "set_hud_enabled":
+                self._hud_cfg()["enabled"] = bool(args.get("value"))
+                self.cfg.save()
+                self._apply_hud()
+            elif name == "set_hud_width":
+                self._hud_cfg()["width"] = int(args.get("value") or 210)
+                self.cfg.save()
+                self._apply_hud()
+            elif name == "set_hud_stat":
+                key = str(args.get("key") or "")
+                self._hud_cfg().setdefault("stats", {})[key] = bool(
+                    args.get("value"))
+                self.cfg.save()
+                self._apply_hud()
+            elif name == "set_hotkey":
+                key = str(args.get("key") or "")
+                value = str(args.get("name") or "")
+                self.cfg.data.setdefault("hotkeys", {})[key] = value
+                self.cfg.save()
+        except Exception as exc:
+            self._dbg(f"gl cmd {name}: {exc}")
+        finally:
+            self._write_launcher_state()
+
     def open_settings(self) -> None:
+        if self._launch_gl():
+            return
         try:
             if self._settings_win and self._settings_win.winfo_exists():
                 self._settings_win.deiconify()
@@ -4074,6 +4251,17 @@ class MinimapOverlay:
             except Exception:
                 pass
             self.open_settings()
+        if self._gl_running():
+            now = time.time()
+            if now - self._gl_state_at > 0.4:
+                self._gl_state_at = now
+                self._write_launcher_state()
+            if now - self._gl_preview_at > 0.8:
+                self._gl_preview_at = now
+                self._write_launcher_preview()
+            self._poll_gl_commands()
+        elif self._gl_proc is not None:
+            self._gl_proc = None
         if (not self._hud_drag and not self._settings_open()
                 and time.time() - getattr(self, "_hud_style_at", 0.0) > 1.0):
             self._hud_style_at = time.time()
@@ -4220,6 +4408,7 @@ class MinimapOverlay:
             self.render()
 
     def quit(self) -> None:
+        self._close_gl()
         self._live_stop.set()
         self.cfg.data["size"] = self.size
         self.cfg.data["map"] = self.map_name
@@ -4374,7 +4563,8 @@ class MinimapOverlay:
                         or self._game_foreground()):
                     # повторное нажатие клавиши лаунчера не должно его
                     # закрывать: если окно уже открыто, просто ничего не делаем
-                    if not (action == "settings" and self._settings_open()):
+                    if not (action == "settings"
+                            and (self._settings_open() or self._gl_running())):
                         try:
                             actions[action]()
                         except Exception as exc:
@@ -4469,6 +4659,17 @@ _MUTEX_HANDLE = None
 
 def main() -> int:
     global _MUTEX_HANDLE
+    if len(sys.argv) >= 2 and sys.argv[1] == "--gl-launcher":
+        try:
+            from gl_launcher import run as gl_run
+            gl_run(sys.argv[2], sys.argv[3], sys.argv[4])
+            return 0
+        except Exception as exc:
+            try:
+                sys.stderr.write(f"gl launcher: {exc}\n")
+            except Exception:
+                pass
+            return 1
     if getattr(sys, "frozen", False):
         base = app_data_dir()
         prepare_data_dir(base)
