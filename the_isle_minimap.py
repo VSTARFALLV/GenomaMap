@@ -1,0 +1,2316 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+The Isle (Evrima) — Minimap Overlay.
+
+Миникарта-оверлей для неофициальных серверов. Программа НЕ читает память игры,
+НЕ внедряется в процесс, НЕ автоматизирует игру. Это просто всегда-сверху
+картинка карты в углу экрана, на которой вы сами отмечаете своё положение.
+
+Горячие клавиши (по умолчанию, меняются в config.json):
+    F8  — показать / скрыть оверлей
+    F9  — режим правки (клики проходят в оверлей, а не в игру)
+    F7  — следующая карта из папки maps/
+    F6  — увеличить размер
+    F5  — уменьшить размер
+    F4  — сетка вкл/выкл
+    F12 — выход
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import ttk
+import urllib.request
+from urllib.parse import quote
+from typing import Dict, List, Optional, Tuple
+
+try:
+    from PIL import Image, ImageTk
+except ImportError:  # pragma: no cover
+    sys.stderr.write(
+        "Не найден Pillow. Установите его командой:\n    python -m pip install pillow\n"
+    )
+    sys.exit(1)
+
+
+# --------------------------------------------------------------------------- #
+# Win32
+# --------------------------------------------------------------------------- #
+
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+LWA_ALPHA = 0x00000002
+
+SPI_GETWORKAREA = 0x0030
+
+VK: Dict[str, int] = {
+    "F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73,
+    "F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77,
+    "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
+}
+VK.update({chr(ord("A") + i): 0x41 + i for i in range(26)})
+
+
+def enable_dpi_awareness() -> None:
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PER_MONITOR_AWARE_V2
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def work_area() -> Tuple[int, int, int, int]:
+    """Рабочая область основного монитора (без панели задач)."""
+    rect = wt.RECT()
+    try:
+        if ctypes.windll.user32.SystemParametersInfoW(
+            SPI_GETWORKAREA, 0, ctypes.byref(rect), 0
+        ):
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return 0, 0, 1920, 1080
+
+
+def virtual_screen() -> Tuple[int, int, int, int]:
+    """Границы всех мониторов: (x, y, width, height)."""
+    try:
+        u = ctypes.windll.user32
+        return (
+            u.GetSystemMetrics(76), u.GetSystemMetrics(77),
+            u.GetSystemMetrics(78), u.GetSystemMetrics(79),
+        )
+    except Exception:
+        pass
+    return 0, 0, 1920, 1080
+
+
+def game_running() -> bool:
+    """Ищет процесс или окно The Isle (Evrima)."""
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)), ("th32ModuleID", wt.DWORD),
+            ("cntThreads", wt.DWORD), ("th32ParentProcessID", wt.DWORD),
+            ("pcPriClassBase", wt.LONG), ("dwFlags", wt.DWORD), ("szExeFile", wt.WCHAR * 260),
+        ]
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == -1:
+        return False
+    entry = PROCESSENTRY32()
+    entry.dwSize = ctypes.sizeof(entry)
+    found = False
+    try:
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            name = (entry.szExeFile or "").lower()
+            if "theisleclient" in name or ("theisle" in name and "shipping" in name):
+                found = True
+                break
+            ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snap)
+    return found
+
+
+def process_exe_name(pid: int) -> str:
+    """Имя exe по PID (нижний регистр), или пустая строка."""
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return os.path.basename(buf.value).lower()
+    finally:
+        kernel32.CloseHandle(handle)
+    return ""
+
+
+def is_game_exe(name: str) -> bool:
+    return "theisleclient" in name or ("theisle" in name and "shipping" in name)
+
+
+def app_data_dir() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "GenomaMap", "TheIsleMinimap")
+
+
+def prepare_data_dir(target: str) -> None:
+    """Готовит папку данных: maps из комплекта, если их там ещё нет."""
+    os.makedirs(target, exist_ok=True)
+    maps_dir = os.path.join(target, "maps")
+    os.makedirs(maps_dir, exist_ok=True)
+    src_root = getattr(sys, "_MEIPASS", None)
+    if not src_root:
+        return
+    src = os.path.join(src_root, "maps")
+    if not os.path.isdir(src):
+        return
+    for name in os.listdir(src):
+        dst = os.path.join(maps_dir, name)
+        if not os.path.exists(dst):
+            try:
+                shutil.copy2(os.path.join(src, name), dst)
+            except Exception:
+                pass
+
+
+def show_splash() -> None:
+    """Красивая заставка made by StarFall."""
+    try:
+        root = tk.Tk()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        width, height = 620, 230
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
+        canvas = tk.Canvas(root, width=width, height=height,
+                           bg="#0b0f14", highlightthickness=0)
+        canvas.pack()
+        canvas.create_line(1, 1, width - 2, 1, fill="#1f6f7a")
+        canvas.create_line(1, height - 2, width - 2, height - 2, fill="#1f6f7a")
+        canvas.create_text(width // 2, height // 2 - 16, text="made by StarFall",
+                           fill="#f0c96a", font=("Segoe UI", 34, "bold"))
+        canvas.create_text(width // 2, height // 2 + 30,
+                           text="The Isle · Evrima minimap",
+                           fill="#6f8496", font=("Segoe UI", 11))
+        root.attributes("-alpha", 0.0)
+        steps = 10
+
+        def fade_in(i: int = 0) -> None:
+            if i > steps:
+                root.after(1200, lambda: fade_out(steps))
+                return
+            try:
+                root.attributes("-alpha", i / steps)
+            except Exception:
+                pass
+            root.after(25, lambda: fade_in(i + 1))
+
+        def fade_out(i: int) -> None:
+            if i < 0:
+                root.destroy()
+                return
+            try:
+                root.attributes("-alpha", i / steps)
+            except Exception:
+                pass
+            root.after(25, lambda: fade_out(i - 1))
+
+        fade_in()
+        root.mainloop()
+    except Exception:
+        pass
+
+
+def key_down(vk: int) -> bool:
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+
+
+# --------------------------------------------------------------------------- #
+# Конфигурация
+# --------------------------------------------------------------------------- #
+
+DEFAULTS: dict = {
+    "map": "",
+    "size": 360,
+    "alpha": 0.92,
+    "x": None,
+    "y": None,
+    "corner": "tr",          # br | bl | tr | tl
+    "top_inset": 56,         # отступ сверху, чтобы не закрывать Ping/FPS
+    "margin": 16,
+    "show_grid": False,
+    "show_axis": False,      # подписи координат по краям (по умолчанию выкл)
+    "grid_letters": "ABCDEFGHIJ",
+    "grid_rows": 10,
+    "hotkeys": {
+        "toggle_visible": "F8",
+        "toggle_interactive": "F9",
+        "zoom_in": "F3",
+        "zoom_out": "F2",
+        "calibrate": "F11",
+        "follow": "F1",
+        "login": "F5",
+        "settings": "F10",
+        "big_map": "M",
+        "toggle_grid": "F4",
+        "quit": "F12",
+    },
+    # Калибровка карты: fx = ax + bx * wx,  fy = ay + by * wy
+    # gateway.jpg — проекция взята из публичного map-2026.js сервера Genoma
+    # (MAP_CALIB: left% = 46.92729 + 0.0000885742*X, top% = 51.71174 + 0.0000878441*Y)
+    "calibration": {
+        "gateway.jpg": {
+            "ax": 0.4692729,
+            "bx": 0.000000885742,
+            "ay": 0.5171174,
+            "by": 0.000000878441,
+        }
+    },
+    # live-режим: тянем свою позицию и друзей с карты сервера
+    "live": {
+        "enabled": True,
+        "cookie": "",
+        "base_url": "https://www.genoma-evrima.ru",
+        "interval": 3.0,
+    },
+    "zoom": 1.0,
+    "follow": True,
+    "auto_cookie": True,
+    "ui": {
+        "game_only": False,
+        "hide_delay": 1.5,
+        "stats": {"health": True, "stamina": False, "thirst": False, "hunger": False},
+        "style": "bars",
+        "position": "caption",
+    },
+    "onboarding_done": False,
+    "markers": {},           # "gateway.png": {"fx": 0.5, "fy": 0.5}
+}
+
+
+class Config:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.data = json.loads(json.dumps(DEFAULTS))
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                self.data.update(loaded)
+                self.data["hotkeys"] = {**DEFAULTS["hotkeys"], **(loaded.get("hotkeys") or {})}
+                if not isinstance(self.data.get("markers"), dict):
+                    self.data["markers"] = {}
+        except FileNotFoundError:
+            self.save()
+        except Exception as exc:
+            sys.stderr.write(f"config.json не прочитан ({exc}), беру значения по умолчанию\n")
+
+    def save(self) -> None:
+        try:
+            with open(self.path, "w", encoding="utf-8") as fh:
+                json.dump(self.data, fh, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            sys.stderr.write(f"Не удалось сохранить конфиг: {exc}\n")
+
+
+# --------------------------------------------------------------------------- #
+# Оверлей
+# --------------------------------------------------------------------------- #
+
+CAPTION_H = 26
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
+def _fmt_coord(value: float) -> str:
+    """Короткая подпись координаты для шкалы карты."""
+    v = int(round(value))
+    if abs(v) >= 10000:
+        return f"{v / 1000:.0f}k"
+    return str(v)
+
+
+DINO_RU = {
+    "Carnotaurus": "Карнотавр", "Ceratosaurus": "Цератозавр",
+    "Allosaurus": "Аллозавр", "Tyrannosaurus": "Тираннозавр",
+    "Dilophosaurus": "Дилофозавр", "Omniraptor": "Омнираптор",
+    "Pteranodon": "Птеранодон", "Stegosaurus": "Стегозавр",
+    "Triceratops": "Трицератопс", "Kentrosaurus": "Кентрозавр",
+    "Deinosuchus": "Дейнозух", "Gallimimus": "Галлимим",
+    "Dryosaurus": "Дриозавр", "Hypsilophodon": "Гипсилофодон",
+    "Tenontosaurus": "Тенонтозавр", "Maiasaura": "Майазавра",
+    "Troodon": "Троодон", "Oviraptor": "Овираптор",
+    "Beipiaosaurus": "Бейпяозавр", "Diabloceratops": "Диаблоцератопс",
+    "Austroraptor": "Аустрорраптор", "Herrerasaurus": "Эрреразавр",
+    "Psittacosaurus": "Пситтакозавр", "Compsognathus": "Компсогнат",
+    "Pachycephalosaurus": "Пахицефалозавр", "Ankylosaurus": "Анкилозавр",
+}
+
+
+def _dino_ru(dino_class: str) -> str:
+    name = str(dino_class or "")
+    if name.startswith("BP_") and name.endswith("_C"):
+        name = name[3:-2]
+    name = name.replace("_Coastal", "")
+    return DINO_RU.get(name, name or "—")
+
+
+COOKIE_PAGE = "https://www.genoma-evrima.ru/map.html"
+LOGIN_PAGE = "https://www.genoma-evrima.ru/auth/steam"
+LAST_BROWSER_UA = ""
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+)
+
+
+def fetch_browser_cookie(profile_dir: str, interactive: bool = False,
+                         wait_seconds: float = 4.0) -> Optional[str]:
+    """Берёт genoma.sid из отдельного профиля Edge/Chrome (Playwright)."""
+    global LAST_BROWSER_UA
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        return None
+    for channel in ("msedge", "chrome"):
+        try:
+            with sync_playwright() as p:
+                ctx = p.chromium.launch_persistent_context(
+                    profile_dir, channel=channel, headless=not interactive,
+                    no_viewport=interactive,
+                    args=["--no-first-run", "--no-default-browser-check",
+                          "--start-maximized"],
+                )
+                try:
+                    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                    try:
+                        LAST_BROWSER_UA = page.evaluate("() => navigator.userAgent")
+                    except Exception:
+                        pass
+                    page.goto(LOGIN_PAGE if interactive else COOKIE_PAGE,
+                              wait_until="domcontentloaded", timeout=60000)
+                    # если открылась страница согласия Steam с сохранённой
+                    # сессией — жмём «Войти» сами, пароль не нужен
+                    if "steamcommunity.com" in page.url:
+                        try:
+                            page.wait_for_selector("#imageLogin", timeout=5000)
+                            page.click("#imageLogin", timeout=5000)
+                        except Exception:
+                            pass
+                        try:
+                            page.wait_for_url(
+                                "https://www.genoma-evrima.ru/**", timeout=20000
+                            )
+                        except Exception:
+                            pass
+                    deadline = time.time() + wait_seconds
+                    while True:
+                        for c in ctx.cookies("https://www.genoma-evrima.ru"):
+                            if c.get("name") == "genoma.sid" and c.get("value"):
+                                value = str(c["value"])
+                                if "%" not in value and ":" in value:
+                                    value = quote(value, safe="")
+                                _persist_session_cookies(ctx)
+                                return "genoma.sid=" + value
+                        if not interactive or time.time() >= deadline:
+                            return None
+                        page.wait_for_timeout(1500)
+                finally:
+                    ctx.close()
+        except Exception:
+            continue
+    return None
+
+
+def _persist_session_cookies(ctx) -> None:
+    """Сессионные cookies (Steam) делаем постоянными, иначе вход каждый раз."""
+    try:
+        renewed = []
+        for c in ctx.cookies():
+            if c.get("expires", -1) and float(c.get("expires", -1)) > 0:
+                continue
+            item = {
+                "name": c["name"],
+                "value": c["value"],
+                "domain": c["domain"],
+                "path": c.get("path", "/"),
+                "expires": time.time() + 30 * 86400,
+            }
+            for key in ("httpOnly", "secure", "sameSite"):
+                if c.get(key):
+                    item[key] = c[key]
+            renewed.append(item)
+        if renewed:
+            ctx.add_cookies(renewed)
+            time.sleep(0.3)
+    except Exception:
+        pass
+
+
+class MinimapOverlay:
+    MAX_ZOOM = 20.0
+    ZOOM_STEP = 1.3
+    STATS = (
+        ("health", "HP", "#4ade80"),
+        ("stamina", "ST", "#38bdf8"),
+        ("thirst", "W", "#60a5fa"),
+        ("hunger", "F", "#fbbf24"),
+    )
+
+    def __init__(self, base_dir: str) -> None:
+        self.base_dir = base_dir
+        self.maps_dir = os.path.join(base_dir, "maps")
+        self.cfg = Config(os.path.join(base_dir, "config.json"))
+        self.size = int(self.cfg.data.get("size", 360))
+        self.alpha = float(self.cfg.data.get("alpha", 0.92))
+        self.interactive = False
+
+        self.maps: List[str] = self._scan_maps()
+        self.map_name = self._initial_map()
+
+        self._img: Optional[Image.Image] = None
+        self._photo: Optional[ImageTk.PhotoImage] = None
+        self._photo_key: Optional[Tuple[str, int]] = None
+        self._rect = (0, 0, 0, 0)  # ox, oy, dw, dh
+
+        self._prev: Dict[int, bool] = {}
+        self._press: Optional[Tuple[int, int]] = None
+        self._dragged = False
+        self.notice: Optional[str] = None
+        self.notice_until = 0.0
+        self.calib: Optional[dict] = None
+        self._dialog_open = False
+
+        # live-данные с карты сервера
+        self.zoom = max(1.0, min(self.MAX_ZOOM, float(self.cfg.data.get("zoom", 1.0) or 1.0)))
+        self.pan: Optional[Tuple[float, float]] = None
+        self.follow = bool(self.cfg.data.get("follow", True))
+        self.self_frac: Optional[Tuple[float, float]] = None
+        self.friends: List[dict] = []
+        self.hover: Optional[int] = None
+        self._resizing = False
+        self._moving = False
+        self._panning = False
+        self.live_status = "off"
+        self.vitals: Optional[dict] = None
+        self.ui = self._ui_cfg()
+        self._settings_win: Optional[tk.Toplevel] = None
+        self._game_seen: Optional[bool] = None
+        self._hide_at: Optional[float] = None
+        self._game_check_at = 0.0
+        self._live_lock = threading.Lock()
+        self._live_payload: Optional[dict] = None
+        self._vitals_payload: Optional[dict] = None
+        self._vitals_seen: Optional[dict] = None
+        self._live_error: Optional[str] = None
+        self._live_at = 0.0
+        self._live_seen: Optional[dict] = None
+        self._live_stop = threading.Event()
+        self._login_running = False
+        self._cookie_found: Optional[str] = None
+        self._edit_mode = False
+        self._big_saved: Optional[Tuple[int, int, int]] = None
+        self._auto_cookie_at = 0.0
+
+        self.root = tk.Tk()
+        self.root.title("GenomaMap — The Isle")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg="#0b0f14")
+
+        self.canvas = tk.Canvas(
+            self.root, bg="#0b0f14", highlightthickness=0, bd=0, cursor="crosshair"
+        )
+        self.canvas.pack(fill="both", expand=True)
+
+        self.font_cap = tkfont.Font(family="Segoe UI", size=10)
+        self.font_grid = tkfont.Font(family="Segoe UI", size=7)
+        self.font_hint = tkfont.Font(family="Segoe UI", size=8)
+
+        self._place_window()
+        self._bind()
+        self._load_image()
+        self.render()
+        self._apply_flags()
+        self.root.after(50, self._poll_hotkeys)
+        self.root.after(1200, self._first_run_tip)
+
+    # -- служебное ---------------------------------------------------------- #
+
+    def _scan_maps(self) -> List[str]:
+        if not os.path.isdir(self.maps_dir):
+            os.makedirs(self.maps_dir, exist_ok=True)
+        names = [
+            n for n in sorted(os.listdir(self.maps_dir))
+            if os.path.splitext(n)[1].lower() in IMAGE_EXT
+        ]
+        return names
+
+    def _initial_map(self) -> str:
+        for preferred in ("gateway.jpg", "gateway.png"):
+            if preferred in self.maps:
+                return preferred
+        want = str(self.cfg.data.get("map") or "")
+        if want and want in self.maps:
+            return want
+        return self.maps[0] if self.maps else ""
+
+    def _map_path(self) -> str:
+        return os.path.join(self.maps_dir, self.map_name) if self.map_name else ""
+
+    def _ui_cfg(self) -> dict:
+        ui = self.cfg.data.get("ui")
+        if not isinstance(ui, dict):
+            ui = {}
+            self.cfg.data["ui"] = ui
+        ui.setdefault("game_only", False)
+        ui.setdefault("hide_delay", 1.5)
+        ui.setdefault("style", "bars")
+        if ui.get("style") not in ("bars", "numbers"):
+            ui["style"] = "bars"
+        ui.setdefault("position", "caption")
+        stats = ui.get("stats")
+        if not isinstance(stats, dict):
+            stats = {}
+            ui["stats"] = stats
+        for key, _label, _color in self.STATS:
+            stats.setdefault(key, False)
+        return ui
+
+    def _selected_stats(self) -> List[Tuple[str, str, str]]:
+        stats = self.ui.get("stats") or {}
+        return [spec for spec in self.STATS if stats.get(spec[0])]
+
+    def _panel_height(self) -> int:
+        if self.ui.get("position") != "panel":
+            return 0
+        count = len(self._selected_stats())
+        return count * 16 + 8 if count else 0
+
+    def _win_height(self) -> int:
+        if self.ui.get("position") == "panel":
+            return self.size + self._panel_height()
+        return self.size + CAPTION_H
+
+    def _place_window(self) -> None:
+        margin = int(self.cfg.data.get("margin", 16))
+        left, top, right, bottom = work_area()
+        w, h = self.size, self._win_height()
+        x, y = self.cfg.data.get("x"), self.cfg.data.get("y")
+        if isinstance(x, int) and isinstance(y, int):
+            x = min(max(x, left), max(left, right - w))
+            y = min(max(y, top), max(top, bottom - h))
+        else:
+            corner = str(self.cfg.data.get("corner", "br")).lower()
+            x = right - w - margin if "r" in corner else left + margin
+            inset = int(self.cfg.data.get("top_inset", 56)) if "t" in corner else margin
+            y = bottom - h - margin if "b" in corner else top + inset
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _apply_flags(self) -> None:
+        """Прозрачность + topmost + click-through.
+
+        Tk при смене -alpha перезаписывает extended style окна, поэтому
+        click-through нужно выставлять после альфы, а не до неё.
+        """
+        try:
+            self.root.attributes("-alpha", self.alpha)
+        except Exception as exc:
+            sys.stderr.write(f"alpha: {exc}\n")
+        try:
+            self.root.attributes("-topmost", True)
+        except Exception:
+            pass
+        set_click_through(self.root, not self.interactive, self.alpha)
+
+    def _bind(self) -> None:
+        self.canvas.bind("<ButtonPress-1>", self._on_press)
+        self.canvas.bind("<B1-Motion>", self._on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_release)
+        self.canvas.bind("<ButtonPress-3>", self._on_right_click)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.root.bind("<Escape>", lambda _e: self.set_interactive(False))
+        self.root.bind("<Delete>", lambda _e: self.clear_marker())
+        self.root.bind("<KeyPress-c>", lambda _e: self.start_calibration())
+        self.root.bind("<plus>", lambda _e: self.resize(+40))
+        self.root.bind("<equal>", lambda _e: self.resize(+40))
+        self.root.bind("<minus>", lambda _e: self.resize(-40))
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+
+    # -- картинка ----------------------------------------------------------- #
+
+    def _load_image(self) -> None:
+        path = self._map_path()
+        if not path or not os.path.isfile(path):
+            self._img = None
+            return
+        try:
+            img = Image.open(path).convert("RGB")
+            iw, ih = img.size
+            if iw != ih:
+                # приводим к квадрату, чтобы зум и координаты считались одинаково
+                side = max(iw, ih)
+                square = Image.new("RGB", (side, side), (11, 15, 20))
+                square.paste(img, ((side - iw) // 2, (side - ih) // 2))
+                img = square
+            self._img = img
+        except Exception as exc:
+            sys.stderr.write(f"Не удалось открыть {path}: {exc}\n")
+            self._img = None
+
+    def _view(self) -> Tuple[float, float, float]:
+        """Видимая область карты в долях: (left, top, zoom)."""
+        z = max(1.0, min(self.MAX_ZOOM, float(self.zoom)))
+        if z <= 1.0:
+            return 0.0, 0.0, 1.0
+        span = 1.0 / z
+        if self.pan is not None:
+            left, top = self.pan
+        elif self.self_frac and self.follow:
+            left = self.self_frac[0] - span / 2
+            top = self.self_frac[1] - span / 2
+        else:
+            left = top = (1.0 - span) / 2
+        left = min(max(left, 0.0), 1.0 - span)
+        top = min(max(top, 0.0), 1.0 - span)
+        return left, top, z
+
+    def _pan_by(self, dx: float, dy: float) -> None:
+        left, top, z = self._view()
+        span = 1.0 / z
+        left = min(max(left - dx / (z * self.size), 0.0), 1.0 - span)
+        top = min(max(top - dy / (z * self.size), 0.0), 1.0 - span)
+        self.pan = (left, top)
+        self._photo_key = None
+        self._dbg(f"pan {left:.3f} {top:.3f} zoom={z:.2f}")
+        self.render()
+
+    def _frac_to_screen(self, fx: float, fy: float) -> Tuple[float, float]:
+        left, top, z = self._view()
+        return (fx - left) * z * self.size, (fy - top) * z * self.size
+
+    def _screen_to_frac(self, x: float, y: float) -> Tuple[float, float]:
+        left, top, z = self._view()
+        return left + x / (z * self.size), top + y / (z * self.size)
+
+    def _scaled_photo(self) -> Optional[ImageTk.PhotoImage]:
+        left, top, z = self._view()
+        key = (self.map_name, self.size, round(left, 4), round(top, 4), round(z, 2))
+        if key == self._photo_key and self._photo is not None:
+            return self._photo
+        self._photo_key = key
+        if self._img is None:
+            self._photo = None
+            return None
+        iw, ih = self._img.size
+        if not iw or not ih:
+            self._photo = None
+            return None
+        box = (
+            int(left * iw),
+            int(top * ih),
+            int((left + 1 / z) * iw),
+            int((top + 1 / z) * ih),
+        )
+        crop = self._img.crop(box)
+        resample = getattr(Image, "LANCZOS", 1)
+        resized = crop.resize((self.size, self.size), resample)
+        self._photo = ImageTk.PhotoImage(resized, master=self.root)
+        return self._photo
+
+    # -- отрисовка ---------------------------------------------------------- #
+
+    def render(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        w, h = self.size, self._win_height()
+        c.configure(width=w, height=h)
+
+        # фон карты
+        c.create_rectangle(0, 0, self.size, self.size, fill="#0b0f14", outline="")
+
+        photo = self._scaled_photo()
+        if photo is not None:
+            c.create_image(0, 0, image=photo, anchor="nw")
+        else:
+            c.create_text(
+                self.size // 2, self.size // 2 - 14,
+                text="НЕТ КАРТИНКИ КАРТЫ",
+                fill="#7f8c9b", font=self.font_cap, justify="center",
+            )
+            c.create_text(
+                self.size // 2, self.size // 2 + 12,
+                text=f"положите .png в папку maps\\",
+                fill="#55606b", font=self.font_hint, justify="center",
+            )
+        self._rect = (0, 0, self.size, self.size)
+
+        if self._grid_enabled() and photo is not None:
+            self._draw_grid()
+
+        self._draw_marker()
+        self._draw_tooltip()
+        self._draw_caption()
+        if self.interactive and self._edit_mode:
+            self._draw_grip()
+
+        # рамка окна
+        color = "#37d67a" if self.interactive else "#1b2530"
+        c.create_rectangle(0, 0, w - 1, h - 1, outline=color, width=2 if self.interactive else 1)
+
+    def _draw_grip(self) -> None:
+        c = self.canvas
+        s = self.size
+        c.create_rectangle(2, 2, 32, 32, fill="#0d2118", outline="#37d67a")
+        for tx, ty in ((16, 9), (16, 23), (9, 16), (23, 16)):
+            c.create_line(16, 16, tx, ty, fill="#37d67a", width=2)
+        c.create_oval(13, 13, 19, 19, fill="#37d67a", outline="")
+        for off in (10, 17, 24, 31):
+            c.create_line(s - off, s - 2, s - 2, s - off, fill="#37d67a", width=3)
+
+    def _draw_tooltip(self) -> None:
+        if self.hover is None or self.hover >= len(self.friends):
+            return
+        item = self.friends[self.hover]
+        x, y = self._frac_to_screen(*item["frac"])
+        c = self.canvas
+        ring = 9 * self._icon_scale()
+        c.create_oval(x - ring, y - ring, x + ring, y + ring, outline="#ffffff", width=2)
+        lines = [item["name"], f"{item['dino']} · {item['grow']}%"]
+        pad = 6
+        tw = max(self.font_hint.measure(line) for line in lines) + pad * 2
+        th = 14 * len(lines) + pad * 2
+        tx = x + 14
+        ty = y - th - 10
+        if tx + tw > self.size:
+            tx = x - tw - 14
+        if ty < 2:
+            ty = y + 14
+        if tx < 2:
+            tx = 2
+        c.create_rectangle(tx, ty, tx + tw, ty + th, fill="#0b0f14", outline="#37d67a")
+        c.create_text(tx + pad, ty + pad, anchor="nw", text="\n".join(lines),
+                      fill="#e8f4ff", font=self.font_hint, justify="left")
+
+    def _draw_grid(self) -> None:
+        c = self.canvas
+        cols = max(1, len(str(self.cfg.data.get("grid_letters", "ABCDEFGHIJ"))))
+        rows = max(1, int(self.cfg.data.get("grid_rows", 10)))
+        letters = str(self.cfg.data.get("grid_letters", "ABCDEFGHIJ"))[:cols]
+        cal = self._calibration()
+        left, top, z = self._view()
+        line = "#ffffff"
+        for i in range(1, cols):
+            x = (i / cols - left) * z * self.size
+            if -1 <= x <= self.size + 1:
+                c.create_line(x, 0, x, self.size, fill=line, stipple="gray12")
+        for j in range(1, rows):
+            y = (j / rows - top) * z * self.size
+            if -1 <= y <= self.size + 1:
+                c.create_line(0, y, self.size, y, fill=line, stipple="gray12")
+
+        if not bool(self.cfg.data.get("show_axis", False)):
+            return
+
+        # подложки под подписи
+        band = 13
+        # под координатные числа нужно больше места слева, и подложка плотная,
+        # иначе сквозь неё просвечивают подписи, зашитые в саму картинку
+        left_band = 36 if cal else 12
+        opts = {"fill": "#0b0f14"} if cal else {"fill": "#000000", "stipple": "gray50"}
+        c.create_rectangle(0, 0, self.size, band, outline="", **opts)
+        c.create_rectangle(0, 0, left_band, self.size, outline="", **opts)
+
+        # при зуме клетки на экране мелкие — подписываем не каждую
+        need = 34.0 if cal else 28.0
+        cell_x = self.size / (cols * z)
+        cell_y = self.size / (rows * z)
+        step_x = max(1, int(math.ceil(need / max(1.0, cell_x))))
+        step_y = max(1, int(math.ceil(need / max(1.0, cell_y))))
+
+        for i in range(cols):
+            if i % step_x:
+                continue
+            frac = (i + 0.5) / cols
+            x = (frac - left) * z * self.size
+            if not (0 <= x <= self.size):
+                continue
+            label = letters[i]
+            if cal:
+                world = self._frac_to_world(frac, 0.5)
+                label = _fmt_coord(world[0]) if world else label
+            c.create_text(x, band / 2, text=label, fill="#d7e2ee", font=self.font_grid)
+        for j in range(rows):
+            if j % step_y:
+                continue
+            frac = (j + 0.5) / rows
+            y = (frac - top) * z * self.size
+            if not (0 <= y <= self.size):
+                continue
+            label = str(rows - j)
+            if cal:
+                world = self._frac_to_world(0.5, frac)
+                label = _fmt_coord(world[1]) if world else label
+            c.create_text(3, y, text=label, anchor="w",
+                          fill="#d7e2ee", font=self.font_grid)
+
+    def _marker(self) -> Optional[Tuple[float, float]]:
+        m = self.cfg.data.get("markers", {}).get(self.map_name)
+        if isinstance(m, dict):
+            if "wx" in m and "wy" in m:
+                try:
+                    frac = self._world_to_frac(float(m["wx"]), float(m["wy"]))
+                except Exception:
+                    frac = None
+                if frac and 0.0 <= frac[0] <= 1.0 and 0.0 <= frac[1] <= 1.0:
+                    return frac
+            try:
+                return float(m["fx"]), float(m["fy"])
+            except Exception:
+                return None
+        return None
+
+    def _marker_world(self) -> Optional[Tuple[float, float]]:
+        m = self.cfg.data.get("markers", {}).get(self.map_name)
+        if isinstance(m, dict) and "wx" in m and "wy" in m:
+            try:
+                return float(m["wx"]), float(m["wy"])
+            except Exception:
+                return None
+        pos = self._marker()
+        return self._frac_to_world(*pos) if pos else None
+
+    # -- координаты и калибровка -------------------------------------------- #
+
+    def _calibration(self) -> Optional[dict]:
+        table = self.cfg.data.get("calibration") or {}
+        item = table.get(self.map_name)
+        if not isinstance(item, dict):
+            return None
+        try:
+            return {k: float(item[k]) for k in ("ax", "bx", "ay", "by")}
+        except Exception:
+            return None
+
+    def _world_to_frac(self, wx: float, wy: float) -> Optional[Tuple[float, float]]:
+        cal = self._calibration()
+        if not cal:
+            return None
+        return cal["ax"] + cal["bx"] * wx, cal["ay"] + cal["by"] * wy
+
+    def _frac_to_world(self, fx: float, fy: float) -> Optional[Tuple[float, float]]:
+        cal = self._calibration()
+        if not cal or not cal["bx"] or not cal["by"]:
+            return None
+        return (fx - cal["ax"]) / cal["bx"], (fy - cal["ay"]) / cal["by"]
+
+    def _notice(self, text: str, seconds: float = 6.0) -> None:
+        self.notice = text
+        self.notice_until = time.time() + seconds
+        self.render()
+        self.root.after(int(seconds * 1000) + 100, self._expire_notice)
+
+    def _expire_notice(self) -> None:
+        if self.notice and time.time() >= self.notice_until:
+            self.notice = None
+            self.render()
+
+    def _ask_coords(self, title: str,
+                    initial: Optional[Tuple[float, float]] = None) -> Optional[Tuple[float, float]]:
+        """Небольшой диалог ввода координат X / Y (значения из Tab в игре)."""
+        if self._dialog_open:
+            return None
+        self._dialog_open = True
+        was_interactive = self.interactive
+        self.set_interactive(True)
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(title)
+        dlg.configure(bg="#10161d")
+        dlg.attributes("-topmost", True)
+        dlg.resizable(False, False)
+
+        tk.Label(dlg, text=title, bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap).grid(row=0, column=0, columnspan=2, padx=14, pady=(12, 6))
+
+        var_x = tk.StringVar(value="" if not initial else str(int(round(initial[0]))))
+        var_y = tk.StringVar(value="" if not initial else str(int(round(initial[1]))))
+        entries = []
+        for row, (label, var) in enumerate((("X:", var_x), ("Y:", var_y)), start=1):
+            tk.Label(dlg, text=label, bg="#10161d", fg="#8fa3b5",
+                     font=self.font_cap).grid(row=row, column=0, sticky="e", padx=(14, 4), pady=3)
+            ent = tk.Entry(dlg, textvariable=var, width=12, bg="#0b0f14", fg="#ffffff",
+                           insertbackground="#ffffff", relief="flat", font=self.font_cap)
+            ent.grid(row=row, column=1, sticky="w", padx=(0, 14), pady=3, ipady=3)
+            entries.append(ent)
+
+        result: Dict[str, Optional[Tuple[float, float]]] = {"value": None}
+
+        def accept() -> None:
+            try:
+                result["value"] = (float(var_x.get().replace(",", ".")),
+                                   float(var_y.get().replace(",", ".")))
+            except ValueError:
+                dlg.bell()
+                return
+            dlg.destroy()
+
+        buttons = tk.Frame(dlg, bg="#10161d")
+        buttons.grid(row=3, column=0, columnspan=2, pady=(8, 12))
+        tk.Button(buttons, text="OK", width=8, command=accept, bg="#1d2a36", fg="#d7e2ee",
+                  relief="flat", activebackground="#26384a", activeforeground="#ffffff").pack(side="left", padx=4)
+        tk.Button(buttons, text="Отмена", width=8, command=dlg.destroy, bg="#1d2a36", fg="#8fa3b5",
+                  relief="flat", activebackground="#26384a").pack(side="left", padx=4)
+
+        dlg.bind("<Return>", lambda _e: accept())
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        for ent in entries:
+            ent.bind("<Return>", lambda _e: accept())
+
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx() + (self.size - dlg.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.size - dlg.winfo_height()) // 2
+        dlg.geometry(f"+{max(0, x)}+{max(0, y)}")
+        try:
+            dlg.grab_set()
+            dlg.focus_force()
+            entries[0].focus_set()
+        except Exception:
+            pass
+        self.root.wait_window(dlg)
+
+        self._dialog_open = False
+        self.set_interactive(was_interactive)
+        return result["value"]
+
+    def start_calibration(self) -> None:
+        """F11 — калибровка по двум точкам с известными координатами из Tab."""
+        if not self.map_name:
+            self._notice("Нет карты в maps\\")
+            return
+        self.set_interactive(True)
+        self.calib = {"stage": "A", "a": None, "b": None}
+        self._notice("Калибровка: клик по точке A на карте", 10)
+
+    def _calib_point(self, x: int, y: int) -> None:
+        ox, oy, dw, dh = self._rect
+        if dw <= 0 or dh <= 0:
+            return
+        fx = (x - ox) / dw
+        fy = (y - oy) / dh
+        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+            return
+        stage = self.calib["stage"]  # type: ignore[index]
+        coords = self._ask_coords(f"Координаты точки {stage} (из Tab)")
+        if coords is None:
+            return
+        self.calib[stage.lower()] = (fx, fy, coords[0], coords[1])  # type: ignore[index]
+        if stage == "A":
+            self.calib["stage"] = "B"  # type: ignore[index]
+            self._notice("Калибровка: клик по точке B", 10)
+        else:
+            self._finish_calibration()
+
+    def _finish_calibration(self) -> None:
+        a, b = self.calib["a"], self.calib["b"]  # type: ignore[index]
+        self.calib = None
+        fx1, fy1, wx1, wy1 = a
+        fx2, fy2, wx2, wy2 = b
+        if abs(wx2 - wx1) < 1e-6 or abs(wy2 - wy1) < 1e-6:
+            self._notice("Точки должны отличаться и по X, и по Y")
+            return
+        bx = (fx2 - fx1) / (wx2 - wx1)
+        by = (fy2 - fy1) / (wy2 - wy1)
+        cal = {
+            "ax": round(fx1 - bx * wx1, 9),
+            "bx": round(bx, 9),
+            "ay": round(fy1 - by * wy1, 9),
+            "by": round(by, 9),
+        }
+        self.cfg.data.setdefault("calibration", {})[self.map_name] = cal
+        self.cfg.save()
+
+        # пересчитываем существующую метку из долей в координаты
+        marker = self.cfg.data.get("markers", {}).get(self.map_name)
+        if isinstance(marker, dict) and "fx" in marker:
+            world = self._frac_to_world(float(marker["fx"]), float(marker["fy"]))
+            if world:
+                marker["wx"], marker["wy"] = round(world[0], 3), round(world[1], 3)
+                self.cfg.save()
+
+        self.set_interactive(False)
+        self._notice("Калибровка сохранена", 5)
+
+    def _draw_marker(self) -> None:
+        c = self.canvas
+        # союзники/друзья с карты сервера
+        k = self._icon_scale()
+        r_friend = max(2.0, self.size / 170) * k
+        for item in self.friends:
+            x, y = self._frac_to_screen(*item["frac"])
+            if not (-8 <= x <= self.size + 8 and -8 <= y <= self.size + 8):
+                continue
+            c.create_oval(x - r_friend - 1, y - r_friend - 1,
+                          x + r_friend + 1, y + r_friend + 1,
+                          fill="#07120a", outline="")
+            c.create_oval(x - r_friend, y - r_friend, x + r_friend, y + r_friend,
+                          fill="#8ef07a", outline="#07120a", width=1)
+
+        pos = self.self_frac or self._marker()
+        if pos is None:
+            return
+        x, y = self._frac_to_screen(*pos)
+        if not (0 <= x <= self.size and 0 <= y <= self.size):
+            return
+        c.create_line(0, y, self.size, y, fill="#00e5ff", stipple="gray25")
+        c.create_line(x, 0, x, self.size, fill="#00e5ff", stipple="gray25")
+        r = max(3.0, self.size / 110) * k
+        c.create_oval(x - r - 3, y - r - 3, x + r + 3, y + r + 3, fill="#000000", outline="")
+        c.create_oval(x - r - 2, y - r - 2, x + r + 2, y + r + 2, outline="#00e5ff", width=1)
+        c.create_oval(x - r, y - r, x + r, y + r, fill="#00e5ff", outline="#ffffff", width=1)
+
+    def _draw_caption(self) -> None:
+        c = self.canvas
+        if self.ui.get("position") == "panel":
+            y0 = self.size
+            c.create_rectangle(0, y0, self.size, self._win_height(),
+                               fill="#10161d", outline="")
+            for i, (key, label, color) in enumerate(self._selected_stats()):
+                self._draw_stat_row(y0 + 4 + i * 16, key, label, color)
+            c.create_text(self.size - 8, self.size - 6, anchor="se", text="F9",
+                          fill="#5f7285", font=self.font_hint)
+            return
+        top = self.size
+        c.create_rectangle(0, top, self.size, top + CAPTION_H, fill="#10161d", outline="")
+        if self.ui.get("position") == "caption":
+            self._draw_stats_compact(top, CAPTION_H)
+        c.create_text(self.size - 8, top + CAPTION_H / 2, anchor="e", text="F9",
+                      fill="#5f7285", font=self.font_hint)
+
+    def _stat_value(self, key: str) -> Optional[float]:
+        if not self.vitals:
+            return None
+        value = self.vitals.get(key)
+        if value is None:
+            return None
+        try:
+            value = float(value)
+        except Exception:
+            return None
+        if value > 1.5:
+            value /= 100.0
+        return min(max(value, 0.0), 1.0)
+
+    def _draw_stats_compact(self, top: float, height: float) -> None:
+        stats = self._selected_stats()
+        if not stats:
+            return
+        c = self.canvas
+        area = max(40.0, self.size - 34.0)
+        item_w = area / len(stats)
+        cy = top + height / 2
+        for i, (key, label, color) in enumerate(stats):
+            x = 4 + i * item_w
+            c.create_text(x, cy, anchor="w", text=label, fill="#9fb3c6",
+                          font=self.font_grid)
+            pct = "—"
+            value = self._stat_value(key)
+            if value is not None:
+                pct = f"{int(round(value * 100))}%"
+            pct_x = x + item_w - 4
+            c.create_text(pct_x, cy, anchor="e", text=pct, fill="#d7e2ee",
+                          font=self.font_grid)
+            bx = x + 16
+            bw = max(6.0, pct_x - 22 - bx)
+            c.create_rectangle(bx, cy - 3, bx + bw, cy + 3, fill="#1b2530", outline="")
+            if value:
+                c.create_rectangle(bx, cy - 3, bx + bw * value, cy + 3,
+                                   fill=color, outline="")
+
+    def _draw_stat_row(self, y: float, key: str, label: str, color: str) -> None:
+        c = self.canvas
+        style = str(self.ui.get("style") or "bars")
+        c.create_text(8, y + 6, anchor="w", text=label, fill="#9fb3c6",
+                      font=self.font_hint)
+        value = self._stat_value(key)
+        x0 = 40.0
+        width = max(30.0, self.size - x0 - 48.0)
+        pct = "—" if value is None else f"{int(round(value * 100))}%"
+        if style == "numbers":
+            c.create_text(x0, y + 6, anchor="w", text=pct, fill="#e8f4ff",
+                          font=self.font_cap)
+            return
+        c.create_rectangle(x0, y + 3, x0 + width, y + 9, fill="#1b2530", outline="")
+        if value:
+            c.create_rectangle(x0, y + 3, x0 + width * value, y + 9,
+                               fill=color, outline="")
+        c.create_text(self.size - 8, y + 6, anchor="e", text=pct, fill="#9fb3c6",
+                      font=self.font_grid)
+
+    # -- действия ----------------------------------------------------------- #
+
+    def set_visible(self, value: bool) -> None:
+        if value:
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+        else:
+            self.root.withdraw()
+
+    def toggle_visible(self) -> None:
+        self.set_visible(not self.root.winfo_viewable())
+
+    def set_interactive(self, value: bool) -> None:
+        self.interactive = bool(value)
+        self._apply_flags()
+        if self.interactive:
+            self._activate_window()
+        self.render()
+
+    def _activate_window(self) -> None:
+        """Вывести оверлей вперёд: иначе клики забирает полноэкранная игра."""
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            hwnd = real_hwnd(self.root)
+            fg = user32.GetForegroundWindow()
+            tid_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            tid_me = kernel32.GetCurrentThreadId()
+            attached = bool(tid_fg and tid_fg != tid_me)
+            if attached:
+                user32.AttachThreadInput(tid_me, tid_fg, True)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+            user32.SetFocus(hwnd)
+            if attached:
+                user32.AttachThreadInput(tid_me, tid_fg, False)
+            self.root.focus_force()
+        except Exception as exc:
+            self._dbg(f"activate fail: {exc}")
+
+    def toggle_interactive(self) -> None:
+        self.set_interactive(not self.interactive)
+
+    def resize(self, delta: int) -> None:
+        new = max(180, min(900, self.size + delta))
+        if new == self.size:
+            return
+        self.size = new
+        self.cfg.data["size"] = self.size
+        self._photo_key = None
+        self._place_window()
+        self._apply_flags()
+        self.render()
+        self.cfg.save()
+
+    def _icon_scale(self) -> float:
+        """Во сколько раз увеличить точки при текущем зуме."""
+        return min(2.0, 1.0 + 0.2 * (max(1.0, self.zoom) - 1.0))
+
+    @staticmethod
+    def _fmt_zoom(z: float) -> str:
+        if z < 10:
+            return "×" + f"{z:.1f}".rstrip("0").rstrip(".")
+        return f"×{z:.0f}"
+
+    def zoom_by(self, direction: float) -> None:
+        factor = self.ZOOM_STEP if direction > 0 else 1.0 / self.ZOOM_STEP
+        new = max(1.0, min(self.MAX_ZOOM, self.zoom * factor))
+        if abs(new - self.zoom) < 1e-6:
+            return
+        self.zoom = new
+        self.pan = None
+        self.cfg.data["zoom"] = new
+        self._photo_key = None
+        self.cfg.save()
+        self.render()
+
+    def zoom_at(self, direction: float, sx: float, sy: float) -> None:
+        """Зум в точку под курсором: она остаётся на месте."""
+        left, top, z = self._view()
+        factor = self.ZOOM_STEP if direction > 0 else 1.0 / self.ZOOM_STEP
+        new_z = max(1.0, min(self.MAX_ZOOM, z * factor))
+        if abs(new_z - z) < 1e-6:
+            return
+        sx = min(max(sx, 0.0), float(self.size))
+        sy = min(max(sy, 0.0), float(self.size))
+        fx = left + sx / (z * self.size)
+        fy = top + sy / (z * self.size)
+        self.zoom = new_z
+        self.cfg.data["zoom"] = new_z
+        if new_z <= 1.001:
+            self.pan = None
+        else:
+            span = 1.0 / new_z
+            left = min(max(fx - sx / self.size * span, 0.0), 1.0 - span)
+            top = min(max(fy - sy / self.size * span, 0.0), 1.0 - span)
+            self.pan = (left, top)
+        self._photo_key = None
+        self.cfg.save()
+        self._dbg(f"zoom_at {new_z:.2f} pan={self.pan}")
+        self.render()
+
+    def toggle_follow(self) -> None:
+        self.follow = not self.follow
+        self.pan = None
+        self.cfg.data["follow"] = self.follow
+        self.cfg.save()
+        self._photo_key = None
+        self._notice("Слежение за собой: " + ("вкл" if self.follow else "выкл"), 2)
+
+    def toggle_big_map(self) -> None:
+        """M — большая карта по центру экрана (не на весь экран)."""
+        try:
+            if self._big_saved is None:
+                self._big_saved = (self.size, self.root.winfo_x(), self.root.winfo_y())
+                left, top, right, bottom = work_area()
+                side = int(min(right - left, bottom - top) * 0.72)
+                self.size = max(240, side)
+                h = self._win_height()
+                if h > bottom - top - 40:
+                    self.size = max(240, self.size - (h - (bottom - top - 40)))
+                    h = self._win_height()
+                x = left + (right - left - self.size) // 2
+                y = top + (bottom - top - h) // 2
+            else:
+                self.size, x, y = self._big_saved
+                self._big_saved = None
+                h = self._win_height()
+            self._photo_key = None
+            self.root.geometry(f"{self.size}x{h}+{x}+{y}")
+            self.render()
+        except Exception as exc:
+            self._dbg(f"big map fail: {exc}")
+
+    # -- настройки ----------------------------------------------------------- #
+
+    def _apply_ui(self) -> None:
+        self.ui = self._ui_cfg()
+        try:
+            raw = int(self.cfg.data.get("size") or self.size)
+        except Exception:
+            raw = self.size
+        self.size = max(180, min(900, raw))
+        try:
+            x = self.cfg.data.get("x")
+            y = self.cfg.data.get("y")
+            x = int(x) if x is not None else self.root.winfo_x()
+            y = int(y) if y is not None else self.root.winfo_y()
+        except Exception:
+            x, y = self.root.winfo_x(), self.root.winfo_y()
+        self._photo_key = None
+        self.root.geometry(f"{self.size}x{self._win_height()}+{x}+{y}")
+        self.cfg.save()
+        self.render()
+        if self.ui.get("game_only"):
+            self._game_seen = None
+        else:
+            self.root.deiconify()
+
+    def open_settings(self) -> None:
+        try:
+            if self._settings_win and self._settings_win.winfo_exists():
+                self._settings_win.deiconify()
+                self._settings_win.lift()
+                self._settings_win.focus_force()
+                return
+        except Exception:
+            self._settings_win = None
+        win = tk.Toplevel(self.root)
+        self._settings_win = win
+        win.title("Настройки GenomaMap")
+        win.configure(bg="#10161d")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+
+        def _on_settings_destroy(event: "tk.Event") -> None:
+            if event.widget is not win:
+                return
+            if self._edit_mode:
+                self._edit_mode = False
+                self.set_interactive(False)
+            self.root.after(50, self.render)
+
+        win.bind("<Destroy>", _on_settings_destroy)
+
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("TNotebook", background="#10161d", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#1b2530",
+                        foreground="#d7e2ee", padding=(12, 4))
+        style.map("TNotebook.Tab", background=[("selected", "#2a3d4d")],
+                  foreground=[("selected", "#ffffff")])
+
+        notebook = ttk.Notebook(win)
+        notebook.pack(fill="both", expand=True, padx=8, pady=(8, 4))
+        map_tab = tk.Frame(notebook, bg="#10161d")
+        stats_tab = tk.Frame(notebook, bg="#10161d")
+        binds_tab = tk.Frame(notebook, bg="#10161d")
+        notebook.add(map_tab, text="Карта")
+        notebook.add(stats_tab, text="Статы")
+        notebook.add(binds_tab, text="Бинды")
+
+        def caption(parent: tk.Widget, text: str, pady=(8, 2)) -> None:
+            tk.Label(parent, text=text, bg="#10161d", fg="#d7e2ee",
+                     font=self.font_cap, anchor="w").pack(
+                fill="x", padx=10, pady=pady)
+
+        # --- вкладка «Карта» ---
+        caption(map_tab, "Изменение карты", (10, 4))
+        self._edit_btn = tk.Button(map_tab, text="Двигать карту", width=20,
+                                   command=self._toggle_edit_mode, bg="#1d2a36",
+                                   fg="#d7e2ee", relief="flat",
+                                   activebackground="#26384a")
+        self._edit_btn.pack(pady=(0, 4))
+        tk.Label(map_tab, text="Зелёный квадрат ↖ — тащить, угол ↘ — размер.\n"
+                               "F9 нажимать не нужно, режим работает сам.",
+                 bg="#10161d", fg="#6f8496", font=self.font_grid,
+                 justify="left").pack(anchor="w", padx=10)
+        caption(map_tab, "Показывать карту", (10, 2))
+        self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
+        for text, value in (("Всегда", False), ("Только в игре", True)):
+            tk.Radiobutton(map_tab, text=text, value=value,
+                           variable=self._game_only_var, command=self._apply_game_only,
+                           bg="#10161d", fg="#d7e2ee", selectcolor="#1b2530",
+                           activebackground="#10161d", font=self.font_hint,
+                           anchor="w").pack(anchor="w", padx=18)
+        tk.Label(map_tab, text="Задержка скрытия, сек", bg="#10161d",
+                 fg="#8fa3b5", font=self.font_hint, anchor="w").pack(
+            anchor="w", padx=10, pady=(8, 0))
+        self._delay_var = tk.DoubleVar(value=float(self.ui.get("hide_delay", 1.5)))
+        tk.Scale(map_tab, from_=0.0, to=5.0, resolution=0.5, orient="horizontal",
+                 variable=self._delay_var, command=lambda _v: self._apply_delay(),
+                 bg="#10161d", fg="#8fa3b5", troughcolor="#1b2530",
+                 highlightthickness=0, sliderrelief="flat", length=250).pack(
+            anchor="w", padx=10)
+        tk.Label(map_tab, text="M — большая карта по центру экрана",
+                 bg="#10161d", fg="#6f8496", font=self.font_grid,
+                 justify="left").pack(anchor="w", padx=10, pady=(10, 6))
+        game_state = tk.Label(map_tab, text="", bg="#10161d", fg="#8fa3b5",
+                              font=self.font_grid, anchor="w")
+        game_state.pack(anchor="w", padx=10, pady=(0, 6))
+
+        def _refresh_game_state() -> None:
+            try:
+                state = "активно" if self._game_foreground() else "не активно"
+                game_state.configure(text=f"Окно игры: {state}")
+                win.after(1000, _refresh_game_state)
+            except Exception:
+                return
+
+        _refresh_game_state()
+
+        # --- вкладка «Статы» ---
+        caption(stats_tab, "Что показывать", (10, 2))
+        stats_frame = tk.Frame(stats_tab, bg="#10161d")
+        stats_frame.pack(anchor="w", padx=10)
+        self._stat_vars = {}
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода", "hunger": "Еда"}
+        for key, _label, _color in self.STATS:
+            var = tk.BooleanVar(value=bool((self.ui.get("stats") or {}).get(key)))
+            self._stat_vars[key] = var
+            tk.Checkbutton(stats_frame, text=names[key], variable=var,
+                           command=self._apply_stats, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint).pack(side="left", padx=(0, 6))
+        caption(stats_tab, "Стиль", (10, 2))
+        self._style_var = tk.StringVar(value=str(self.ui.get("style", "bars")))
+        for text, val in (("Полоски", "bars"), ("Цифры", "numbers")):
+            tk.Radiobutton(stats_tab, text=text, value=val, variable=self._style_var,
+                           command=self._apply_style, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint, anchor="w").pack(anchor="w", padx=18)
+        caption(stats_tab, "Как показывать", (10, 2))
+        self._pos_var = tk.StringVar(value=str(self.ui.get("position", "caption")))
+        for text, val in (("Одна полоса", "caption"), ("Отдельной панелью", "panel")):
+            tk.Radiobutton(stats_tab, text=text, value=val, variable=self._pos_var,
+                           command=self._apply_position_mode, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint, anchor="w").pack(anchor="w", padx=18)
+
+        # --- вкладка «Бинды» ---
+        tk.Label(binds_tab, text="Клавиши (F1–F12 и M)", bg="#10161d",
+                 fg="#d7e2ee", font=self.font_cap).pack(anchor="w", padx=10, pady=(10, 4))
+        grid = tk.Frame(binds_tab, bg="#10161d")
+        grid.pack(anchor="w", padx=10)
+        actions = (
+            ("toggle_visible", "Показать/скрыть"),
+            ("toggle_interactive", "Режим правки"),
+            ("big_map", "Большая карта"),
+            ("zoom_in", "Зум +"),
+            ("zoom_out", "Зум −"),
+            ("follow", "Слежение"),
+            ("settings", "Настройки"),
+            ("login", "Вход Steam"),
+            ("calibrate", "Калибровка"),
+            ("toggle_grid", "Сетка"),
+            ("quit", "Выход"),
+        )
+        choices = [f"F{i}" for i in range(1, 13)] + ["M"]
+        hotkeys = self.cfg.data.setdefault("hotkeys", {})
+        for r, (action, title) in enumerate(actions):
+            tk.Label(grid, text=title, bg="#10161d", fg="#8fa3b5",
+                     font=self.font_hint, anchor="w", width=16).grid(
+                row=r, column=0, sticky="w", pady=1)
+            var = tk.StringVar(value=str(hotkeys.get(action, "")))
+            combo = ttk.Combobox(grid, textvariable=var, values=choices,
+                                 width=6, state="readonly")
+            combo.grid(row=r, column=1, sticky="w", padx=(6, 0), pady=1)
+
+            def handler(_event=None, action=action, var=var):
+                hotkeys[action] = str(var.get())
+                self.cfg.save()
+
+            combo.bind("<<ComboboxSelected>>", handler)
+        tk.Label(binds_tab, text="Если клавиша занята игрой — выберите другую.",
+                 bg="#10161d", fg="#6f8496", font=self.font_grid).pack(
+            anchor="w", padx=10, pady=(8, 4))
+
+        buttons = tk.Frame(win, bg="#10161d")
+        buttons.pack(pady=(0, 10))
+        tk.Button(buttons, text="Закрыть", command=win.destroy, bg="#1d2a36",
+                  fg="#d7e2ee", relief="flat", activebackground="#26384a",
+                  width=12).pack(side="left", padx=4)
+        tk.Button(buttons, text="Выход", command=self.quit, bg="#3a1d1d",
+                  fg="#e8a0a0", relief="flat", activebackground="#4a2626",
+                  width=12).pack(side="left", padx=4)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 400)}+{max(0, self.root.winfo_y())}")
+        self.root.after(120, self.render)
+
+    def _settings_open(self) -> bool:
+        try:
+            win = self._settings_win
+            return bool(win and win.winfo_exists() and win.winfo_viewable())
+        except Exception:
+            return False
+
+    def _toggle_edit_mode(self) -> None:
+        self._edit_mode = not self._edit_mode
+        self.set_interactive(self._edit_mode)
+        try:
+            self._edit_btn.configure(
+                text="Готово" if self._edit_mode else "Двигать карту"
+            )
+        except Exception:
+            pass
+        self.render()
+
+    def _maybe_onboarding(self) -> None:
+        live = self.cfg.data.get("live") or {}
+        has_cookie = bool(str(live.get("cookie") or "").strip())
+        if self.cfg.data.get("onboarding_done") and has_cookie:
+            return
+        win = tk.Toplevel(self.root)
+        win.title("GenomaMap")
+        win.configure(bg="#10161d")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.geometry("430x360")
+        try:
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            win.geometry(f"+{(sw - 430) // 2}+{(sh - 360) // 2}")
+        except Exception:
+            pass
+
+        tk.Label(win, text="GenomaMap", bg="#10161d", fg="#f0c96a",
+                 font=("Segoe UI", 18, "bold")).pack(pady=(16, 2))
+        tk.Label(win, text="The Isle: Evrima", bg="#10161d", fg="#6f8496",
+                 font=self.font_hint).pack()
+        tk.Label(
+            win,
+            text=("F9 — режим правки карты\n"
+                  "M — большая карта\n"
+                  "F10 — настройки\n"
+                  "F5 — вход через Steam\n\n"
+                  "Карта видна только когда активно окно игры."),
+            bg="#10161d", fg="#d7e2ee", font=self.font_hint,
+            justify="left",
+        ).pack(pady=(14, 12))
+
+        def finish() -> None:
+            self.cfg.data["onboarding_done"] = True
+            self.cfg.save()
+            win.destroy()
+
+        def steam() -> None:
+            finish()
+            self.login_browser()
+
+        buttons = tk.Frame(win, bg="#10161d")
+        buttons.pack(pady=(0, 14))
+        tk.Button(buttons, text="Войти через Steam", command=steam,
+                  bg="#1d3a2a", fg="#b8f0c8", relief="flat",
+                  activebackground="#26503a", width=18).pack(side="left", padx=4)
+        tk.Button(buttons, text="Понятно", command=finish,
+                  bg="#1d2a36", fg="#d7e2ee", relief="flat",
+                  activebackground="#26384a", width=10).pack(side="left", padx=4)
+        win.protocol("WM_DELETE_WINDOW", finish)
+
+    def _own_hwnds(self) -> set:
+        handles = set(window_handles(self.root))
+        try:
+            if self._settings_win and self._settings_win.winfo_exists():
+                sid = self._settings_win.winfo_id()
+                handles.add(sid)
+                parent = ctypes.windll.user32.GetParent(sid)
+                if parent:
+                    handles.add(parent)
+        except Exception:
+            pass
+        return handles
+
+    def _game_active(self) -> bool:
+        """Активно ли окно игры (или наше окно настроек)."""
+        try:
+            user32 = ctypes.windll.user32
+            fg = user32.GetForegroundWindow()
+            if not fg:
+                return False
+            if int(fg) in self._own_hwnds():
+                return True
+            return self._game_foreground()
+        except Exception:
+            return False
+
+    @staticmethod
+    def _game_foreground() -> bool:
+        try:
+            user32 = ctypes.windll.user32
+            fg = user32.GetForegroundWindow()
+            if not fg:
+                return False
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            return is_game_exe(process_exe_name(pid.value))
+        except Exception:
+            return False
+
+    def _open_settings_legacy(self) -> None:
+        try:
+            if self._settings_win and self._settings_win.winfo_exists():
+                self._settings_win.deiconify()
+                self._settings_win.lift()
+                self._settings_win.focus_force()
+                return
+        except Exception:
+            self._settings_win = None
+        win = tk.Toplevel(self.root)
+        self._settings_win = win
+        win.title("Настройки GenomaMap")
+        win.configure(bg="#10161d")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        win.protocol("WM_DELETE_WINDOW", win.destroy)
+        def _on_settings_destroy(event: "tk.Event") -> None:
+            if event.widget is not win:
+                return
+            if self._edit_mode:
+                self._edit_mode = False
+                self.set_interactive(False)
+            self.root.after(50, self.render)
+
+        win.bind("<Destroy>", _on_settings_destroy)
+        for i in range(6):
+            win.columnconfigure(i, weight=1 if i == 1 else 0)
+
+        def label(text: str) -> tk.Label:
+            return tk.Label(win, text=text, bg="#10161d", fg="#8fa3b5",
+                            font=self.font_hint, anchor="w")
+
+        row = 0
+        tk.Label(win, text="Изменение карты", bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap, anchor="w").grid(
+            row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(10, 4))
+        row += 1
+        self._edit_btn = tk.Button(win, text="Двигать карту", width=20,
+                                   command=self._toggle_edit_mode, bg="#1d2a36",
+                                   fg="#d7e2ee", relief="flat",
+                                   activebackground="#26384a")
+        self._edit_btn.grid(row=row, column=0, columnspan=3, pady=(0, 4))
+        row += 1
+        tk.Label(win, text="Тяните карту за зелёный квадрат ↖, размер — за угол ↘.\n"
+                           "Работает без F9, пока включён этот режим.",
+                 bg="#10161d", fg="#6f8496", font=self.font_grid,
+                 justify="left").grid(row=row, column=0, columnspan=3,
+                                      sticky="w", padx=12)
+        row += 1
+
+        tk.Label(win, text="Показывать карту", bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap, anchor="w").grid(
+            row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(6, 2))
+        row += 1
+        self._game_only_var = tk.BooleanVar(value=bool(self.ui.get("game_only")))
+        for text, value in (("Всегда", False), ("Только в игре", True)):
+            tk.Radiobutton(win, text=text, value=value, variable=self._game_only_var,
+                           command=self._apply_game_only, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint, anchor="w").grid(
+                row=row, column=0, columnspan=2, sticky="w", padx=16)
+            row += 1
+
+        tk.Label(win, text="Что показывать", bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap, anchor="w").grid(
+            row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(8, 2))
+        row += 1
+        stats_frame = tk.Frame(win, bg="#10161d")
+        stats_frame.grid(row=row, column=0, columnspan=3, sticky="w", padx=12)
+        row += 1
+        self._stat_vars = {}
+        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
+                 "hunger": "Еда"}
+        for key, _label, _color in self.STATS:
+            var = tk.BooleanVar(value=bool((self.ui.get("stats") or {}).get(key)))
+            self._stat_vars[key] = var
+            tk.Checkbutton(stats_frame, text=names[key], variable=var,
+                           command=self._apply_stats, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint).pack(side="left", padx=(0, 6))
+
+        tk.Label(win, text="Стиль", bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap, anchor="w").grid(
+            row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(8, 2))
+        row += 1
+        self._style_var = tk.StringVar(value=str(self.ui.get("style", "bars")))
+        for text, val in (("Полоски", "bars"), ("Цифры", "numbers")):
+            tk.Radiobutton(win, text=text, value=val, variable=self._style_var,
+                           command=self._apply_style, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint, anchor="w").grid(
+                row=row, column=0, columnspan=2, sticky="w", padx=16)
+            row += 1
+
+        tk.Label(win, text="Как показывать", bg="#10161d", fg="#d7e2ee",
+                 font=self.font_cap, anchor="w").grid(
+            row=row, column=0, columnspan=3, sticky="w", padx=12, pady=(8, 2))
+        row += 1
+        self._pos_var = tk.StringVar(value=str(self.ui.get("position", "caption")))
+        for text, val in (("Одна полоса", "caption"), ("Отдельной панелью", "panel")):
+            tk.Radiobutton(win, text=text, value=val, variable=self._pos_var,
+                           command=self._apply_position_mode, bg="#10161d", fg="#d7e2ee",
+                           selectcolor="#1b2530", activebackground="#10161d",
+                           font=self.font_hint, anchor="w").grid(
+                row=row, column=0, columnspan=3, sticky="w", padx=16)
+            row += 1
+
+        tk.Button(win, text="Закрыть", command=win.destroy, bg="#1d2a36",
+                  fg="#d7e2ee", relief="flat", activebackground="#26384a",
+                  width=12).grid(row=row, column=0, columnspan=3, pady=12)
+        win.geometry(f"+{max(0, self.root.winfo_x() - 380)}+{max(0, self.root.winfo_y())}")
+        self.root.after(120, self.render)
+
+    def _apply_position(self) -> None:
+        try:
+            self.cfg.data["x"] = int(self._set_x.get())
+            self.cfg.data["y"] = int(self._set_y.get())
+        except Exception:
+            return
+        self._apply_ui()
+
+    def _apply_size(self) -> None:
+        try:
+            self.cfg.data["size"] = int(self._size_var.get())
+        except Exception:
+            return
+        self._apply_ui()
+
+    def _apply_game_only(self) -> None:
+        self.ui["game_only"] = bool(self._game_only_var.get())
+        self._apply_ui()
+        self._game_seen = None
+        self._game_check_at = 0.0
+
+    def _apply_delay(self) -> None:
+        try:
+            value = float(self._delay_var.get())
+        except Exception:
+            return
+        self.ui["hide_delay"] = round(max(0.0, min(5.0, value)), 1)
+        self.cfg.save()
+
+    def _apply_stats(self) -> None:
+        stats = self.ui.setdefault("stats", {})
+        for key, var in self._stat_vars.items():
+            stats[key] = bool(var.get())
+        self._apply_ui()
+
+    def _apply_style(self) -> None:
+        self.ui["style"] = str(self._style_var.get())
+        self._apply_ui()
+
+    def _apply_position_mode(self) -> None:
+        self.ui["position"] = str(self._pos_var.get())
+        self._apply_ui()
+
+    # -- cookie из браузера -------------------------------------------------- #
+
+    def _cookie_profile(self) -> str:
+        return os.path.join(self.base_dir, "browser-profile")
+
+    def login_browser(self) -> None:
+        """F5 — открыть отдельное окно браузера для входа через Steam."""
+        if self._login_running:
+            self._notice("Браузер уже открыт", 2)
+            return
+        self._login_running = True
+        self._notice("Войдите через Steam в открытом окне", 10)
+
+        def work() -> None:
+            try:
+                cookie = fetch_browser_cookie(self._cookie_profile(), True, 300.0)
+            finally:
+                self._login_running = False
+            if cookie:
+                self._cookie_found = cookie
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _auto_cookie(self) -> None:
+        cookie = fetch_browser_cookie(self._cookie_profile(), False, 4.0)
+        if cookie:
+            self._cookie_found = cookie
+
+    def _apply_cookie(self, cookie: str) -> None:
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            live = {}
+            self.cfg.data["live"] = live
+        live["enabled"] = True
+        live["cookie"] = cookie
+        if LAST_BROWSER_UA:
+            live["ua"] = LAST_BROWSER_UA
+        self.cfg.data["auto_cookie"] = True
+        self.cfg.save()
+        self._notice("Cookie получен — перезапускаю", 3)
+        self._restart_app()
+
+    def _restart_app(self) -> None:
+        try:
+            self.cfg.data["size"] = self.size
+            self.cfg.data["x"] = self.root.winfo_x()
+            self.cfg.data["y"] = self.root.winfo_y()
+            self.cfg.data["map"] = self.map_name
+            self.cfg.save()
+        except Exception:
+            pass
+        try:
+            global _MUTEX_HANDLE
+            if _MUTEX_HANDLE:
+                try:
+                    ctypes.windll.kernel32.CloseHandle(_MUTEX_HANDLE)
+                except Exception:
+                    pass
+                _MUTEX_HANDLE = None
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable]
+            else:
+                pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                exe = pythonw if os.path.isfile(pythonw) else sys.executable
+                cmd = [exe, os.path.abspath(sys.argv[0])]
+            subprocess.Popen(
+                cmd, cwd=self.base_dir,
+                creationflags=0x00000008 | 0x00000200,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except Exception as exc:
+            self._dbg(f"restart fail: {exc}")
+        self._live_stop.set()
+        self.root.destroy()
+
+    # -- live-данные с карты сервера ---------------------------------------- #
+
+    def start_live(self) -> None:
+        live = self.cfg.data.get("live") or {}
+        if not isinstance(live, dict):
+            live = {}
+        cookie = str(live.get("cookie") or "").strip()
+        if not live.get("enabled") or not cookie:
+            self.live_status = "off"
+            return
+        self._live_stop.clear()
+        threading.Thread(target=self._live_loop, args=(dict(live),), daemon=True).start()
+        threading.Thread(target=self._vitals_loop, args=(dict(live),), daemon=True).start()
+
+    @staticmethod
+    def _live_headers(base: str, live: dict) -> dict:
+        ua = str(live.get("ua") or LAST_BROWSER_UA or DEFAULT_UA)
+        return {
+            "Accept": "application/json, text/plain, */*",
+            "User-Agent": ua,
+            "Referer": base + "/live.html",
+            "Origin": base,
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "Cookie": str(live.get("cookie") or ""),
+        }
+
+    def _vitals_loop(self, live: dict) -> None:
+        base = str(live.get("base_url") or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        while not self._live_stop.is_set():
+            try:
+                data = self._http_json(
+                    base + f"/api/dino/me?t={int(time.time() * 1000)}", headers
+                )
+            except Exception:
+                data = None
+            with self._live_lock:
+                self._vitals_payload = data
+            self._live_stop.wait(5.0)
+
+    def _live_loop(self, live: dict) -> None:
+        base = str(live.get("base_url") or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Referer": base + "/map.html",
+            "Cookie": str(live.get("cookie") or ""),
+        }
+        interval = max(1.0, float(live.get("interval", 3.0) or 3.0))
+        authed = False
+        while not self._live_stop.is_set():
+            try:
+                if not authed:
+                    me = self._http_json(base + "/api/me", headers)
+                    authed = bool(me.get("loggedIn"))
+                    if not authed:
+                        with self._live_lock:
+                            self._live_error = "auth"
+                            self._live_at = time.time()
+                        self._live_stop.wait(max(3.0, interval * 2))
+                        continue
+                data = self._http_json(base + "/api/map/players", headers)
+                with self._live_lock:
+                    self._live_payload = data
+                    self._live_error = None
+                    self._live_at = time.time()
+            except Exception as exc:
+                with self._live_lock:
+                    self._live_error = "net"
+                    self._live_at = time.time()
+            self._live_stop.wait(interval)
+
+    @staticmethod
+    def _http_json(url: str, headers: dict) -> dict:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _tick_live(self) -> None:
+        if time.time() - self._game_check_at > 0.5:
+            self._game_check_at = time.time()
+            if self.ui.get("game_only"):
+                active = self._game_active()
+                now = time.time()
+                if active:
+                    self._hide_at = None
+                    if not self.root.winfo_viewable():
+                        self.root.deiconify()
+                        self.root.attributes("-topmost", True)
+                else:
+                    if self._hide_at is None:
+                        try:
+                            delay = float(self.ui.get("hide_delay", 1.5))
+                        except Exception:
+                            delay = 1.5
+                        self._hide_at = now + max(0.0, delay)
+                    elif now >= self._hide_at and self.root.winfo_viewable():
+                        self.root.withdraw()
+            else:
+                self._hide_at = None
+        if self._cookie_found:
+            cookie = self._cookie_found
+            self._cookie_found = None
+            self._apply_cookie(cookie)
+            return
+        with self._live_lock:
+            payload = self._live_payload
+            err = self._live_error
+            vitals = self._vitals_payload
+        changed = False
+        if payload is not None and payload is not self._live_seen:
+            self._live_seen = payload
+            self._apply_live_payload(payload)
+            changed = True
+        elif payload is None and err and self.live_status != err:
+            self.live_status = err
+            changed = True
+        if (self.live_status == "auth"
+                and self.cfg.data.get("auto_cookie", True)
+                and not self._login_running
+                and time.time() - self._auto_cookie_at > 600):
+            self._auto_cookie_at = time.time()
+            threading.Thread(target=self._auto_cookie, daemon=True).start()
+        if vitals is not None and vitals is not self._vitals_seen:
+            self._vitals_seen = vitals
+            self.vitals = self._parse_vitals(vitals)
+            changed = True
+        if changed:
+            self.render()
+        self.root.after(600, self._tick_live)
+
+    def _parse_vitals(self, payload: dict) -> Optional[dict]:
+        if not isinstance(payload, dict) or "state" not in payload:
+            return None
+        if payload.get("state") != "alive":
+            return None
+        out = {}
+        for key in ("health", "stamina", "hunger", "thirst"):
+            value = payload.get(key)
+            out[key] = float(value) if isinstance(value, (int, float)) else None
+        return out
+
+    def _apply_live_payload(self, payload: dict) -> None:
+        players = payload.get("players") or []
+        self_pos: Optional[Tuple[float, float]] = None
+        friends: List[dict] = []
+        if players and not self._calibration():
+            self.self_frac = None
+            self.friends = []
+            self.live_status = "nocalib"
+            return
+        for item in players:
+            if not isinstance(item, dict):
+                continue
+            loc = item.get("location") or {}
+            try:
+                wx, wy = float(loc.get("x")), float(loc.get("y"))
+            except Exception:
+                continue
+            frac = self._world_to_frac(wx, wy)
+            if not frac or not (0.0 <= frac[0] <= 1.0 and 0.0 <= frac[1] <= 1.0):
+                continue
+            if item.get("isSelf"):
+                self_pos = frac
+            elif not item.get("isDead"):
+                friends.append({
+                    "frac": frac,
+                    "name": str(item.get("playerName") or "—"),
+                    "dino": _dino_ru(item.get("dinoClass") or ""),
+                    "grow": int(round(float(item.get("grow") or 0) * 100)),
+                })
+        self.self_frac = self_pos
+        self.friends = friends
+        if self.hover is not None and self.hover >= len(friends):
+            self.hover = None
+        self.live_status = "ok" if payload.get("ok") else "error"
+
+    def _grid_enabled(self) -> bool:
+        value = self.cfg.data.get("show_grid", "auto")
+        if isinstance(value, str) and value.lower() == "auto":
+            return self._calibration() is not None
+        return bool(value)
+
+    def toggle_grid(self) -> None:
+        self.cfg.data["show_grid"] = not self._grid_enabled()
+        self.cfg.save()
+        self.render()
+
+    def set_marker(self, fx: float, fy: float,
+                   wx: Optional[float] = None, wy: Optional[float] = None) -> None:
+        fx = round(min(max(fx, 0.0), 1.0), 4)
+        fy = round(min(max(fy, 0.0), 1.0), 4)
+        entry: dict = {"fx": fx, "fy": fy}
+        if wx is None or wy is None:
+            world = self._frac_to_world(fx, fy)
+            if world:
+                wx, wy = world
+        if wx is not None and wy is not None:
+            entry["wx"] = round(wx, 3)
+            entry["wy"] = round(wy, 3)
+        self.cfg.data.setdefault("markers", {})[self.map_name] = entry
+        self.cfg.save()
+        self.render()
+
+    def clear_marker(self) -> None:
+        markers = self.cfg.data.setdefault("markers", {})
+        if self.map_name in markers:
+            del markers[self.map_name]
+            self.cfg.save()
+            self.render()
+
+    def quit(self) -> None:
+        self._live_stop.set()
+        self.cfg.data["size"] = self.size
+        self.cfg.data["map"] = self.map_name
+        try:
+            self.cfg.data["x"] = self.root.winfo_x()
+            self.cfg.data["y"] = self.root.winfo_y()
+        except Exception:
+            pass
+        self.cfg.save()
+        self.root.destroy()
+
+    # -- мышь --------------------------------------------------------------- #
+
+    def _on_press(self, event: "tk.Event") -> None:
+        self._dbg(f"press x={event.x} y={event.y} interactive={self.interactive}")
+        if not self.interactive:
+            return
+        self._press = (event.x_root, event.y_root)
+        self._dragged = False
+        corner = 30
+        allow = self._edit_mode
+        self._resizing = allow and event.x >= self.size - corner and event.y >= self.size - corner
+        self._moving = allow and event.x <= corner and event.y <= corner and not self._resizing
+        self._panning = not (self._resizing or self._moving) and self.zoom > 1.01
+        if self._resizing or self._moving:
+            self._dragged = True
+
+    def _on_drag(self, event: "tk.Event") -> None:
+        self._dbg(f"drag x={event.x} y={event.y}")
+        if not self.interactive or self._press is None:
+            return
+        if self._resizing:
+            nx = self.root.winfo_rootx()
+            ny = self.root.winfo_rooty()
+            new = max(180, min(900, max(event.x_root - nx, event.y_root - ny)))
+            if new != self.size:
+                self.size = new
+                self.cfg.data["size"] = new
+                self._photo_key = None
+                vx, vy, vw, vh = virtual_screen()
+                x = min(max(self.root.winfo_x(), vx), vx + vw - new)
+                y = min(max(self.root.winfo_y(), vy), vy + vh - self._win_height())
+                self.root.geometry(f"{new}x{self._win_height()}+{x}+{y}")
+                self.render()
+            self._dragged = True
+            return
+        if self._moving:
+            dx = event.x_root - self._press[0]
+            dy = event.y_root - self._press[1]
+            x = self.root.winfo_x() + dx
+            y = self.root.winfo_y() + dy
+            vx, vy, vw, vh = virtual_screen()
+            x = min(max(x, vx), vx + vw - self.size)
+            y = min(max(y, vy), vy + vh - self._win_height())
+            self.root.geometry(f"+{x}+{y}")
+            self._press = (event.x_root, event.y_root)
+            self._dragged = True
+            return
+        if self._panning:
+            dx = event.x_root - self._press[0]
+            dy = event.y_root - self._press[1]
+            if not self._dragged and abs(dx) + abs(dy) < 3:
+                return
+            self._dragged = True
+            self._press = (event.x_root, event.y_root)
+            self._pan_by(dx, dy)
+            return
+
+    def _on_release(self, event: "tk.Event") -> None:
+        self._dbg(f"release x={event.x} y={event.y}")
+        if not self.interactive or self._press is None:
+            return
+        self._press = None
+        if self._dragged:
+            self._panning = False
+            if self._resizing or self._moving:
+                self.cfg.data["size"] = self.size
+                self.cfg.data["x"] = self.root.winfo_x()
+                self.cfg.data["y"] = self.root.winfo_y()
+                self.cfg.save()
+                self._resizing = False
+                self._moving = False
+            return
+        if 0 <= event.x <= self.size and 0 <= event.y <= self.size:
+            if self.calib:
+                self._calib_point(event.x, event.y)
+                return
+            fx, fy = self._screen_to_frac(event.x, event.y)
+            self.set_marker(fx, fy)
+
+    def _on_right_click(self, _event: "tk.Event") -> None:
+        if self.interactive:
+            self.clear_marker()
+
+    def _on_motion(self, event: "tk.Event") -> None:
+        if not self.interactive:
+            return
+        best = None
+        best_d = 15.0
+        for idx, item in enumerate(self.friends):
+            x, y = self._frac_to_screen(*item["frac"])
+            d = math.hypot(event.x - x, event.y - y)
+            if d < best_d:
+                best_d, best = d, idx
+        if best != self.hover:
+            self.hover = best
+            self.render()
+
+    def _on_wheel(self, event: "tk.Event") -> None:
+        self._dbg(f"wheel delta={event.delta}")
+        if not self.interactive:
+            return
+        self.zoom_at(1.0 if event.delta > 0 else -1.0, event.x, event.y)
+
+    @staticmethod
+    def _dbg(text: str) -> None:
+        path = os.environ.get("MINIMAP_LOG")
+        if not path:
+            return
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(f"{time.time():.3f} {text}\n")
+        except Exception:
+            pass
+
+    # -- горячие клавиши ---------------------------------------------------- #
+
+    def _poll_hotkeys(self) -> None:
+        # Tk при некоторых операциях (map/configure/alpha) сбрасывает
+        # extended-style окна — возвращаем click-through обратно.
+        self._ensure_style()
+        actions = {
+            "toggle_visible": self.toggle_visible,
+            "toggle_interactive": self.toggle_interactive,
+            "zoom_in": lambda: self.zoom_by(+1.0),
+            "zoom_out": lambda: self.zoom_by(-1.0),
+            "follow": self.toggle_follow,
+            "login": self.login_browser,
+            "settings": self.open_settings,
+            "big_map": self.toggle_big_map,
+            "calibrate": self.start_calibration,
+            "toggle_grid": self.toggle_grid,
+            "quit": self.quit,
+        }
+        for action, name in (self.cfg.data.get("hotkeys") or {}).items():
+            vk = VK.get(str(name).upper())
+            if vk is None:
+                continue
+            down = key_down(vk)
+            if down and not self._prev.get(vk) and action in actions:
+                if action == "settings" or self._game_foreground():
+                    try:
+                        actions[action]()
+                    except Exception as exc:
+                        sys.stderr.write(f"hotkey {name}: {exc}\n")
+            self._prev[vk] = down
+        self.root.after(50, self._poll_hotkeys)
+
+    def _ensure_style(self) -> None:
+        try:
+            user32 = ctypes.windll.user32
+            want = not self.interactive
+            for hwnd in window_handles(self.root):
+                ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                if bool(ex & WS_EX_TRANSPARENT) != want:
+                    set_click_through(self.root, want, self.alpha)
+                    return
+        except Exception:
+            pass
+
+    def _first_run_tip(self) -> None:
+        if self.cfg.data.get("x") is None:
+            print(
+                "\nСовет: F9 — режим правки. В нём карту можно тащить мышью,\n"
+                "тянуть за правый нижний угол (размер) и крутить колесо (зум).\n"
+            )
+
+    def run(self) -> None:
+        self.render()
+        self.root.after_idle(self._apply_flags)
+        live = self.cfg.data.get("live") or {}
+        if self.cfg.data.get("auto_cookie", True) and not str(live.get("cookie") or "").strip():
+            threading.Thread(target=self._auto_cookie, daemon=True).start()
+        self.start_live()
+        self.root.after(800, self._tick_live)
+        self.root.after(600, self._maybe_onboarding)
+        self.root.mainloop()
+
+
+# --------------------------------------------------------------------------- #
+# Click-through
+# --------------------------------------------------------------------------- #
+
+def real_hwnd(root: tk.Tk) -> int:
+    hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+    return hwnd or root.winfo_id()
+
+
+def window_handles(root: tk.Tk) -> List[int]:
+    """Сам toplevel и его дочернее окно: у Tk стили есть на обоих."""
+    top = real_hwnd(root)
+    child = root.winfo_id()
+    handles = [top]
+    if child and child != top:
+        handles.append(child)
+    return handles
+
+
+def set_click_through(root: tk.Tk, on: bool, alpha: float = 1.0) -> None:
+    """WS_EX_TRANSPARENT — клики проходят сквозь окно в игру.
+
+    Важно: WS_EX_LAYERED выставляем только вместе с SetLayeredWindowAttributes,
+    иначе окно становится полностью прозрачным (не рисуется вообще).
+    """
+    try:
+        user32 = ctypes.windll.user32
+        for hwnd in window_handles(root):
+            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            new = ex | WS_EX_TOOLWINDOW
+            if on:
+                new |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED
+            else:
+                new &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new)
+            if new & WS_EX_LAYERED:
+                # без этого вызова слоистое окно не рисуется вообще
+                user32.SetLayeredWindowAttributes(
+                    hwnd, 0, max(1, int(round(alpha * 255))), LWA_ALPHA
+                )
+    except Exception as exc:
+        sys.stderr.write(f"click-through: {exc}\n")
+
+
+_MUTEX_HANDLE = None
+
+
+def main() -> int:
+    global _MUTEX_HANDLE
+    # один экземпляр: два оверлея друг над другом ломают клики
+    try:
+        _MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(
+            None, False, "Local\\TheIsleMinimapOverlay"
+        )
+        if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            return 0
+    except Exception:
+        _MUTEX_HANDLE = None
+    # при запуске через pythonw консоли нет и sys.stdout == None
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+    enable_dpi_awareness()
+    if getattr(sys, "frozen", False):
+        base = app_data_dir()
+        prepare_data_dir(base)
+    else:
+        base = os.path.dirname(os.path.abspath(sys.argv[0]))
+    if getattr(sys, "frozen", False) or os.environ.get("MINIMAP_SPLASH") == "1":
+        show_splash()
+    app = MinimapOverlay(base)
+    try:
+        app.run()
+    except KeyboardInterrupt:
+        app.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,10 @@
+# Локальные данные и секреты — не коммитим
+config.json
+browser-profile/
+.browser-profile/
+__pycache__/
+*.pyc
+*.log
+
+build/
+*.spec
