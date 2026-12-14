@@ -1056,11 +1056,17 @@ class MenuButton(tk.Canvas):
 
 
 class AnimatedAccent(tk.Canvas):
-    """Переливающаяся неоновая линия сверху окна."""
+    """Переливающаяся неоновая линия по краю окна."""
 
-    def __init__(self, master, bg="#0a0810", height=3):
-        super().__init__(master, bg=bg, height=height, highlightthickness=0,
-                         bd=0)
+    def __init__(self, master, bg="#0a0810", height=3,
+                 orientation="horizontal"):
+        self._orientation = orientation
+        if orientation == "vertical":
+            super().__init__(master, bg=bg, width=height,
+                             highlightthickness=0, bd=0)
+        else:
+            super().__init__(master, bg=bg, height=height,
+                             highlightthickness=0, bd=0)
         self._bar_height = height
         self._phase = 0.0
         self.after(50, self._tick)
@@ -1076,14 +1082,15 @@ class AnimatedAccent(tk.Canvas):
             return
 
     def _draw(self) -> None:
-        width = self.winfo_width()
-        if width <= 1:
-            width = 1100
+        horizontal = self._orientation != "vertical"
+        length = self.winfo_width() if horizontal else self.winfo_height()
+        if length <= 1:
+            length = 1100 if horizontal else 660
         self.delete("all")
         colors = ("#a855f7", "#e879f9", "#22d3ee")
-        step = max(6, width // 110)
-        for x in range(0, width, step):
-            position = (x / width + self._phase) % 1.0
+        step = max(6, length // 110)
+        for x in range(0, length, step):
+            position = (x / length + self._phase) % 1.0
             t = position * 3
             if t < 1:
                 color = _mix(colors[0], colors[1], t)
@@ -1091,8 +1098,12 @@ class AnimatedAccent(tk.Canvas):
                 color = _mix(colors[1], colors[2], t - 1)
             else:
                 color = _mix(colors[2], colors[0], t - 2)
-            self.create_rectangle(x, 0, x + step, self._bar_height,
-                                  fill=color, outline="")
+            if horizontal:
+                self.create_rectangle(x, 0, x + step, self._bar_height,
+                                      fill=color, outline="")
+            else:
+                self.create_rectangle(0, x, self._bar_height, x + step,
+                                      fill=color, outline="")
 
 
 class RoundedSlider(tk.Canvas):
@@ -2577,6 +2588,10 @@ class MinimapOverlay:
 
         body = tk.Frame(win, bg=BG)
         body.pack(fill="both", expand=True, padx=14, pady=12)
+        AnimatedAccent(win, bg=BG, height=3, orientation="vertical").place(
+            x=0, y=3, width=3, relheight=1)
+        AnimatedAccent(win, bg=BG, height=3, orientation="vertical").place(
+            relx=1.0, x=-3, y=3, width=3, relheight=1)
 
         sidebar = tk.Frame(body, bg=SIDEBAR, width=210)
         sidebar.pack(side="left", fill="y")
@@ -2622,9 +2637,12 @@ class MinimapOverlay:
         pages = {name: tk.Frame(holder, bg=BG)
                  for name in ("Карта", "Статы", "HUD", "Бинды")}
 
+        card_frames = []
+
         def make_card(parent, title):
             outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER,
                              highlightthickness=1)
+            card_frames.append(outer)
             outer.pack(fill="x", pady=(0, 10))
             header = tk.Frame(outer, bg=CARD)
             header.pack(fill="x", padx=12, pady=(8, 2))
@@ -2649,7 +2667,12 @@ class MinimapOverlay:
                 button.set_active(tab_name == name)
             for frame in pages.values():
                 frame.pack_forget()
-            pages[name].pack(fill="both", expand=True)
+            page = pages[name]
+            page.pack(fill="both", expand=True)
+            for step in range(1, 5):
+                win.after(step * 18, lambda s=step: page.pack_configure(
+                    pady=(s * 2, 0)))
+            win.after(90, lambda: page.pack_configure(pady=(0, 0)))
 
         # --- «Карта» ---
         mp = pages["Карта"]
@@ -2717,6 +2740,7 @@ class MinimapOverlay:
         # --- превью ---
         preview_card = tk.Frame(mp_right, bg=CARD, highlightbackground=BORDER,
                                 highlightthickness=1)
+        card_frames.append(preview_card)
         preview_card.pack(fill="both", expand=True)
         NeonLabel(preview_card, "ПРЕДПРОСМОТР", bg=CARD, fg="#f3e8ff",
                   glow=ACCENT, px=11, pulse=True).pack(anchor="w", padx=8,
@@ -2976,6 +3000,26 @@ class MinimapOverlay:
         self._refresh_launcher = lambda: refresh_launcher(False)
         self._update_preview_now = draw_preview
 
+        def animate_cards(step: int = 0) -> None:
+            if not win.winfo_exists():
+                return
+            palette = (ACCENT, PINK, "#22d3ee")
+            for index, frame in enumerate(card_frames):
+                position = (step * 0.012 + index * 0.11) % 1.0
+                t = position * 3
+                if t < 1:
+                    color = _mix(palette[0], palette[1], t)
+                elif t < 2:
+                    color = _mix(palette[1], palette[2], t - 1)
+                else:
+                    color = _mix(palette[2], palette[0], t - 2)
+                try:
+                    frame.configure(highlightbackground=color)
+                except Exception:
+                    pass
+            win.after(90, lambda: animate_cards(step + 1))
+
+        animate_cards()
         refresh_game_state()
         select("Карта")
         preview_loop()
