@@ -3164,7 +3164,7 @@ class MinimapOverlay:
         self.root.after(120, self.render)
     # -- отдельный HUD со статами ------------------------------------------- #
 
-    HUD_HEIGHT = 56
+    HUD_HEIGHT = 64
 
     def _hud_cfg(self) -> dict:
         hud = self.cfg.data.get("hud")
@@ -3228,8 +3228,13 @@ class MinimapOverlay:
         if not drag:
             return
         sx, sy, ox, oy = drag
-        self._hud_wins[key].geometry(
-            f"+{ox + event.x_root - sx}+{oy + event.y_root - sy}")
+        win = self._hud_wins[key]
+        win.geometry(f"+{ox + event.x_root - sx}+{oy + event.y_root - sy}")
+        try:
+            win.update_idletasks()
+            set_click_through(win, False, 1.0, color_key=0x00030201)
+        except Exception:
+            pass
 
     def _hud_release(self, key: str, _event: "tk.Event") -> None:
         if not self._hud_drag.pop(key, None):
@@ -3238,6 +3243,10 @@ class MinimapOverlay:
         self._hud_cfg().setdefault("positions", {})[key] = [win.winfo_x(),
                                                             win.winfo_y()]
         self.cfg.save()
+        try:
+            set_click_through(win, False, 1.0, color_key=0x00030201)
+        except Exception:
+            pass
 
     def _draw_hud_bar(self, canvas, x1, y1, x2, y2, value, color) -> None:
         radius = (y2 - y1) // 2
@@ -3290,43 +3299,42 @@ class MinimapOverlay:
         canvas = self._hud_canvases[key]
         width = int(self._hud_cfg().get("width", 210))
         height = self.HUD_HEIGHT
-        scale = 4
+        scale = 6
         image = Image.new("RGB", (width * scale, height * scale), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         value = self._stat_value(key)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
-        self._icon_pil(draw, key, color, 19 * scale,
+        self._icon_pil(draw, key, color, 20 * scale,
                        (height // 2 + 2) * scale, scale)
         names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
                  "hunger": "Еда"}
-        small = self._pil_font(9 * scale)
-        big = self._pil_font(15 * scale)
-        draw.text((38 * scale, 11 * scale), names.get(key, label), font=small,
+        small = self._pil_font(11 * scale)
+        big = self._pil_font(18 * scale, bold=True)
+        draw.text((40 * scale, 12 * scale), names.get(key, label), font=small,
                   fill=(214, 206, 232))
-        draw.text(((width - 4) * scale, 11 * scale), pct, font=big,
+        draw.text(((width - 4) * scale, 12 * scale), pct, font=big,
                   fill=(245, 240, 255), anchor="ra")
-        x1, y1 = 38 * scale, 34 * scale
-        bar_h = 7 * scale
+        x1, y1 = 40 * scale, 42 * scale
+        bar_h = 8 * scale
         radius = bar_h // 2
-        filled = int((width - 42) * scale * max(0.0, min(1.0, value or 0.0)))
+        filled = int((width - 44) * scale * max(0.0, min(1.0, value or 0.0)))
         if filled > bar_h:
             gradient = _gradient_image(
                 (filled, bar_h), _shade(color, 1.3), _shade(color, 0.85))
             mask = _rounded_mask((filled, bar_h), min(radius, filled // 2))
-            rgb = tuple(int(color.lstrip("#")[i:i + 2], 16)
-                        for i in (0, 2, 4))
-            pad = 4 * scale
-            glow = Image.new("RGBA", (filled + pad * 2, bar_h + pad * 2),
-                             (0, 0, 0, 0))
-            ImageDraw.Draw(glow).rounded_rectangle(
-                [pad, pad, filled + pad, bar_h + pad],
-                radius=radius + pad // 2, fill=rgb + (120,))
-            glow = glow.filter(ImageFilter.GaussianBlur(2 * scale))
-            image.paste(glow, (x1 - pad, y1 - pad), glow)
             image.paste(gradient, (x1, y1), mask)
         elif filled > 0:
             draw.ellipse([x1, y1, x1 + bar_h, y1 + bar_h], fill=color)
         image = image.resize((width, height), Image.LANCZOS)
+        # убираем тёмный ореол у краёв: пиксели, близкие к ключевому цвету,
+        # делаем ровно ключевыми (иначе Windows колоркей не убирает их)
+        pixels = image.load()
+        for py in range(height):
+            for px in range(width):
+                r, g, b = pixels[px, py]
+                if (abs(r - 1) < 22 and abs(g - 2) < 22
+                        and abs(b - 3) < 22):
+                    pixels[px, py] = (1, 2, 3)
         canvas.configure(width=width, height=height)
         canvas.delete("all")
         photos = getattr(self, "_hud_photos", None)
@@ -3362,6 +3370,8 @@ class MinimapOverlay:
                       fill="#7bd88f", width=2 * k)
 
     def _draw_hud(self) -> None:
+        if self._hud_drag:
+            return
         for key, label, color in self._hud_rows():
             if key in self._hud_canvases:
                 self._draw_hud_one(key, label, color)
@@ -3926,7 +3936,7 @@ class MinimapOverlay:
                 data = None
             with self._live_lock:
                 self._vitals_payload = data
-            self._live_stop.wait(5.0)
+            self._live_stop.wait(2.0)
 
     def _live_loop(self, live: dict) -> None:
         base = str(live.get("base_url") or "https://www.genoma-evrima.ru").rstrip("/")
@@ -3936,7 +3946,7 @@ class MinimapOverlay:
             "Referer": base + "/map.html",
             "Cookie": str(live.get("cookie") or ""),
         }
-        interval = max(1.0, float(live.get("interval", 3.0) or 3.0))
+        interval = max(1.2, float(live.get("interval", 2.0) or 2.0))
         authed = False
         while not self._live_stop.is_set():
             try:
@@ -3974,6 +3984,13 @@ class MinimapOverlay:
             except Exception:
                 pass
             self.open_settings()
+        if (not self._hud_drag and not self._settings_open()
+                and time.time() - getattr(self, "_hud_style_at", 0.0) > 1.0):
+            self._hud_style_at = time.time()
+            try:
+                self._set_hud_click_through(True)
+            except Exception:
+                pass
         if time.time() - self._game_check_at > 0.5:
             self._game_check_at = time.time()
             if self.ui.get("game_only") and self.map_started:
