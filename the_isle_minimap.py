@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import base64
+import io
 import json
 import math
 import os
@@ -754,8 +756,19 @@ class MinimapOverlay:
         crop = self._img.crop(box)
         resample = getattr(Image, "LANCZOS", 1)
         resized = crop.resize((self.size, self.size), resample)
-        self._photo = ImageTk.PhotoImage(resized, master=self.root)
+        self._photo = self._make_photo(resized)
         return self._photo
+
+    def _make_photo(self, image: "Image.Image") -> tk.PhotoImage:
+        """ImageTk, а если нативный модуль недоступен (frozen) — PNG через Tk."""
+        try:
+            return ImageTk.PhotoImage(image, master=self.root)
+        except Exception as exc:
+            self._dbg(f"ImageTk fallback: {exc}")
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        data = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return tk.PhotoImage(data=data, master=self.root)
 
     # -- отрисовка ---------------------------------------------------------- #
 
