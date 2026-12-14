@@ -1830,6 +1830,21 @@ class MinimapOverlay:
         win.geometry(
             f"{width}x{height}+{(screen_w - width) // 2}+{(screen_h - height) // 2}"
         )
+        try:
+            win.attributes("-alpha", 0.0)
+
+            def _fade(i: int = 0) -> None:
+                if not win.winfo_exists():
+                    return
+                if i > 8:
+                    win.attributes("-alpha", 1.0)
+                    return
+                win.attributes("-alpha", i / 8)
+                win.after(16, lambda: _fade(i + 1))
+
+            _fade()
+        except Exception:
+            pass
 
         def _on_destroy(event: "tk.Event") -> None:
             if event.widget is not win:
@@ -2457,7 +2472,7 @@ class MinimapOverlay:
         win.overrideredirect(True)
         win.configure(bg=BG)
         win.attributes("-topmost", True)
-        width, height = 560, 430
+        width, height = 560, 400
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         win.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
 
