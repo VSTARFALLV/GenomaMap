@@ -2685,6 +2685,10 @@ class MinimapOverlay:
                 self._settings_win.deiconify()
                 self._settings_win.lift()
                 try:
+                    self._settings_win.focus_force()
+                except Exception:
+                    pass
+                try:
                     self._settings_win.attributes("-topmost", True)
                 except Exception:
                     pass
@@ -3169,6 +3173,13 @@ class MinimapOverlay:
         self._apply_hud()
         self._set_hud_click_through(False)
         self.root.after(120, self.render)
+        def _focus_launcher() -> None:
+            try:
+                win.focus_force()
+            except Exception:
+                pass
+
+        win.after(180, _focus_launcher)
     # -- отдельный HUD со статами ------------------------------------------- #
 
     HUD_HEIGHT = 60
@@ -3318,17 +3329,30 @@ class MinimapOverlay:
 
         bold_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
                                  "Fonts", "segoeuib.ttf")
+        name_size = 14
         try:
-            name_font = ImageFont.truetype(bold_path, 13 * scale)
-            big_font = ImageFont.truetype(bold_path, 30 * scale)
-            unit_font = ImageFont.truetype(bold_path, 13 * scale)
+            name_font = ImageFont.truetype(bold_path, name_size * scale)
+            big_font = ImageFont.truetype(bold_path, 27 * scale)
+            unit_font = ImageFont.truetype(bold_path, 14 * scale)
         except Exception:
-            name_font = self._pil_font(13 * scale, bold=True)
-            big_font = self._pil_font(30 * scale, bold=True)
-            unit_font = self._pil_font(13 * scale, bold=True)
+            name_font = self._pil_font(name_size * scale, bold=True)
+            big_font = self._pil_font(27 * scale, bold=True)
+            unit_font = self._pil_font(14 * scale, bold=True)
 
         percent = None if value is None else value * 100.0
         big_text = "—" if percent is None else f"{percent:.0f}"
+        # подгоняем подпись, чтобы строка не вылезала за плашку
+        while name_size > 9:
+            label_w = name_font.getlength(name) / scale
+            needed = (35 + label_w + 7 + big_font.getlength(big_text) / scale
+                      + 2 + unit_font.getlength("%") / scale + 6)
+            if needed <= width:
+                break
+            name_size -= 1
+            try:
+                name_font = ImageFont.truetype(bold_path, name_size * scale)
+            except Exception:
+                name_font = self._pil_font(name_size * scale, bold=True)
         big_x = 35 + name_font.getlength(name) / scale + 7
 
         shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
