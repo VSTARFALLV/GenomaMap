@@ -9,6 +9,8 @@
  *   send(cmd, args) -> Promise<{ok, transport|error}>
  *   close()       -> graceful launcher close
  *   quit()        -> ask the Python host to quit, then close
+ *   steamLogin()  -> Promise<{ok:true}|{ok:false,cancelled:true}|{ok:false,error}>
+ *                    opens the Steam OAuth window in its own session
  *   platform      -> process.platform
  */
 
@@ -56,6 +58,10 @@ contextBridge.exposeInMainWorld('genoma', {
 
   quit() {
     return ipcRenderer.invoke('genoma:quit');
+  },
+
+  steamLogin() {
+    return ipcRenderer.invoke('genoma:steam-login');
   },
 
   platform: process.platform

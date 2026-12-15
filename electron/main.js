@@ -11,6 +11,9 @@
  *   - watch launcher_preview.png (150 ms) and forward it as a data URL;
  *   - forward renderer commands to the Python host via TCP (state.ipc_port)
  *     with an atomic launcher_cmd.json fallback (same protocol as Tk);
+ *   - Steam login in its own persistent session (persist:genoma-steam):
+ *     opens the OAuth page, watches the genoma.sid cookie and forwards it to
+ *     the Python host via the set_cookie command;
  *   - quit when the host stops refreshing the state file (stale guard);
  *   - single instance lock.
  *
@@ -18,7 +21,7 @@
  *                      [--splash <html>] [--log <txt>]
  */
 
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
@@ -47,6 +50,16 @@ const SPLASH_FILE_POLL_MS = 150;
 const SPLASH_FILE_WAIT_MS = 5000; // if splash.html never appears, start anyway
 const SPLASH_FADE_OUT_MS = 140;
 const LAUNCHER_FADE_IN_MS = 220;
+
+// Steam login: independent persistent session so we do not touch the user's
+// installed browser profile.
+const STEAM_LOGIN_URL = 'https://www.genoma-evrima.ru/auth/steam';
+const STEAM_PARTITION = 'persist:genoma-steam';
+const STEAM_COOKIE_URL = 'https://www.genoma-evrima.ru';
+const STEAM_COOKIE_NAME = 'genoma.sid';
+const STEAM_LOGIN_WIDTH = 520;
+const STEAM_LOGIN_HEIGHT = 760;
+const STEAM_LOGIN_POLL_MS = 1000;
 
 // --------------------------------------------------------------- arg parsing
 function parseArgs(argv) {
@@ -146,6 +159,12 @@ let launcherReady = false;
 let launcherShown = false;
 let launcherPendingShow = false;
 let launcherFadeTimer = null;
+
+// steam login state
+let steamLoginWin = null;
+let steamLoginPromise = null;
+let steamLoginCancel = null;
+let steamLoginPoll = null;
 
 // ---------------------------------------------------------------- json utils
 function stableStringify(value) {
@@ -684,11 +703,199 @@ function showLauncher() {
   } catch (err) {
     /* ignore */
   }
+  win.setAlwaysOnTop(true, 'screen-saver');
   win.show();
+  win.moveTop();
   win.focus();
-  win.setAlwaysOnTop(true);
+  win.setAlwaysOnTop(true, 'screen-saver');
   log('launcher shown');
   fadeInLauncher();
+}
+
+// --------------------------------------------------------------- steam login
+// Login runs in its own persistent session (persist:genoma-steam) so it does
+// not depend on the user's installed browser. The OAuth page sets the
+// `genoma.sid` cookie; as soon as it appears we forward it to the Python host
+// with the `set_cookie` command and close the window.
+function steamLoginAlive() {
+  return Boolean(steamLoginWin && !steamLoginWin.isDestroyed());
+}
+
+function focusSteamLogin() {
+  if (!steamLoginAlive()) return;
+  try {
+    if (steamLoginWin.isMinimized()) steamLoginWin.restore();
+    steamLoginWin.show();
+    steamLoginWin.focus();
+    steamLoginWin.setAlwaysOnTop(true);
+  } catch (err) {
+    /* ignore */
+  }
+}
+
+function steamLogin() {
+  if (steamLoginPromise) {
+    focusSteamLogin();
+    return steamLoginPromise;
+  }
+
+  const promise = new Promise((resolve) => {
+    let settled = false;
+    let polling = false;
+    let readyFallback = null;
+    let pollTimer = null;
+
+    const complete = (result) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = null;
+      steamLoginPoll = null;
+      if (readyFallback) clearTimeout(readyFallback);
+      readyFallback = null;
+      const target = steamLoginWin;
+      steamLoginWin = null;
+      steamLoginCancel = null;
+      if (target && !target.isDestroyed()) {
+        try {
+          target.close();
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      if (win && !win.isDestroyed()) {
+        try {
+          win.setAlwaysOnTop(true);
+        } catch (err) {
+          /* ignore */
+        }
+      }
+      log('steam login finished', result);
+      resolve(result);
+    };
+    steamLoginCancel = () => complete({ ok: false, cancelled: true });
+
+    try {
+      const partition = session.fromPartition(STEAM_PARTITION);
+      const loginWin = new BrowserWindow({
+        width: STEAM_LOGIN_WIDTH,
+        height: STEAM_LOGIN_HEIGHT,
+        center: true,
+        frame: true,
+        transparent: false,
+        resizable: true,
+        minimizable: true,
+        maximizable: true,
+        fullscreenable: false,
+        alwaysOnTop: true,
+        autoHideMenuBar: true,
+        backgroundColor: '#171a21',
+        show: false,
+        title: 'Вход через Steam — GenomaMap',
+        webPreferences: {
+          partition: STEAM_PARTITION,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          spellcheck: false,
+          backgroundThrottling: false
+        }
+      });
+      steamLoginWin = loginWin;
+      loginWin.setMenuBarVisibility(false);
+      loginWin.setAlwaysOnTop(true);
+
+      loginWin.once('ready-to-show', () => {
+        if (readyFallback) clearTimeout(readyFallback);
+        readyFallback = null;
+        if (!steamLoginAlive() || steamLoginWin !== loginWin) return;
+        loginWin.show();
+        loginWin.focus();
+        loginWin.setAlwaysOnTop(true);
+        log('steam login shown');
+      });
+      readyFallback = setTimeout(() => {
+        if (!steamLoginAlive() || steamLoginWin !== loginWin || loginWin.isDestroyed()) return;
+        try {
+          loginWin.show();
+          loginWin.focus();
+        } catch (err) {
+          /* ignore */
+        }
+      }, 1200);
+
+      loginWin.on('closed', () => {
+        if (readyFallback) clearTimeout(readyFallback);
+        readyFallback = null;
+        // User closed the login window: report a cancellation.
+        complete({ ok: false, cancelled: true });
+      });
+
+      loginWin.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https:\/\//i.test(String(url || ''))) return { action: 'allow' };
+        return { action: 'deny' };
+      });
+      loginWin.webContents.on('will-attach-webview', (event) => event.preventDefault());
+      loginWin.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+        if (isMainFrame) log('steam login did-fail-load', errorCode, errorDescription, validatedUrl);
+      });
+
+      const pollCookie = async () => {
+        if (settled || polling) return;
+        polling = true;
+        try {
+          if (!steamLoginAlive() || steamLoginWin !== loginWin) return;
+          try {
+            loginWin.setAlwaysOnTop(true);
+          } catch (err) {
+            /* ignore */
+          }
+          const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL });
+          const hit = Array.isArray(cookies)
+            ? cookies.find((cookie) => cookie.name === STEAM_COOKIE_NAME && cookie.value)
+            : null;
+          if (!hit) return;
+          let value = String(hit.value);
+          // The host expects a URL-ish cookie value: encode raw `a:b` values
+          // once, but keep already-encoded (%xx) values untouched.
+          if (value.indexOf('%') === -1 && value.indexOf(':') !== -1) value = encodeURIComponent(value);
+          const cookie = STEAM_COOKIE_NAME + '=' + value;
+          let ua = '';
+          try {
+            ua = loginWin.webContents.getUserAgent();
+          } catch (err) {
+            /* ignore */
+          }
+          log('steam login cookie found', { length: cookie.length });
+          const delivered = await deliverCommand({ cmd: 'set_cookie', args: { cookie, ua } });
+          if (!delivered || !delivered.ok) log('steam login set_cookie delivery failed', delivered);
+          complete({ ok: true });
+        } catch (err) {
+          log('steam login cookie poll failed', err && err.message ? err.message : String(err));
+        } finally {
+          polling = false;
+        }
+      };
+      steamLoginPoll = pollCookie;
+      pollTimer = setInterval(pollCookie, STEAM_LOGIN_POLL_MS);
+      loginWin.webContents.once('did-finish-load', () => {
+        pollCookie();
+      });
+
+      loginWin.loadURL(STEAM_LOGIN_URL).catch((err) => {
+        log('steam login load failed', err && err.message ? err.message : String(err));
+      });
+    } catch (err) {
+      log('steam login window failed', err && err.message ? err.message : String(err));
+      complete({ ok: false, error: err && err.message ? err.message : String(err) });
+    }
+  });
+
+  steamLoginPromise = promise;
+  promise.then(() => {
+    if (steamLoginPromise === promise) steamLoginPromise = null;
+  });
+  return promise;
 }
 
 // ------------------------------------------------------------------- polling
@@ -701,7 +908,8 @@ function startWatchers() {
   previewTimer = setInterval(() => refreshPreview(false), PREVIEW_POLL_MS);
   topmostTimer = setInterval(() => {
     if (!win || win.isDestroyed()) return;
-    win.setAlwaysOnTop(true);
+    if (steamLoginAlive()) return; // the login window must stay above the launcher
+    win.setAlwaysOnTop(true, 'screen-saver');
   }, TOPMOST_MS);
 
   staleGuardArmedAt = Date.now() + STALE_START_DELAY_MS;
@@ -749,6 +957,7 @@ function quitApp() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  if (steamLoginCancel) steamLoginCancel();
   disposeSplash();
   try {
     app.quit();
@@ -761,6 +970,7 @@ function requestClose() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  if (steamLoginCancel) steamLoginCancel();
   disposeSplash();
   const target = win;
   if (target && !target.isDestroyed()) {
@@ -797,6 +1007,14 @@ ipcMain.handle('genoma:quit', async () => {
   await deliverCommand({ cmd: 'quit', args: {} });
   setTimeout(() => requestClose(), 60);
   return { ok: true };
+});
+
+ipcMain.handle('genoma:steam-login', async () => {
+  try {
+    return await steamLogin();
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
 });
 
 // -------------------------------------------------------------- app lifecycle
@@ -847,6 +1065,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     stopWatchers();
+    if (steamLoginCancel) steamLoginCancel();
     disposeSplash();
   });
 }

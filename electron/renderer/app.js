@@ -49,6 +49,7 @@
     },
     server_online: true,
     game_active: true,
+    logged_in: false,
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
       zoom_out: "F2", calibrate: "F11", follow: "F1", login: "F5",
@@ -71,6 +72,8 @@
   let state = normalize(api ? { server_online: null } : MOCK_STATE);
   let page = "map";
   let capturing = null;
+  let loginPending = false;
+  let loginPendingTimer = null;
   let previewUrl = null;
   const pending = new Map();
   const sendTimers = new Map();
@@ -107,6 +110,7 @@
     out.edit_mode = !!out.edit_mode;
     out.game_only = !!out.game_only;
     out.show_stats = !!out.show_stats;
+    out.logged_in = !!out.logged_in;
     out.hud.enabled = !!out.hud.enabled;
     for (const item of STATS) {
       out.stats[item.key] = !!out.stats[item.key];
@@ -169,6 +173,10 @@
       }
     }
     state = incoming;
+    if (loginPending && incoming.logged_in) {
+      loginPending = false;
+      if (loginPendingTimer) { clearTimeout(loginPendingTimer); loginPendingTimer = null; }
+    }
     for (const [path, item] of pending.entries()) setPathValue(path, item.value);
     render();
   }
@@ -321,7 +329,31 @@
     $("#login-key").textContent = keyLabel(state.hotkeys.login);
     $("#login-key-note").textContent = keyLabel(state.hotkeys.login);
     renderHotkeyPills($("#hotkey-list"), state.hotkeys);
+    renderLogin();
     renderPreview();
+  }
+
+  function renderLogin() {
+    const button = $("#steam-btn");
+    const label = $("#steam-btn-label");
+    const status = $("#login-status");
+    const text = $("#login-status-text");
+    if (!button || !status) return;
+    button.disabled = loginPending;
+    label.textContent = loginPending ? "Открываю Steam…" : "Войти через Steam";
+    if (loginPending) {
+      status.className = "login-status pending";
+      setDot($("#login-dot"), "amber");
+      text.textContent = "Ожидание…";
+    } else if (state.logged_in) {
+      status.className = "login-status on";
+      setDot($("#login-dot"), "green");
+      text.textContent = "Войдено";
+    } else {
+      status.className = "login-status off";
+      setDot($("#login-dot"), "dim");
+      text.textContent = "Не войдено";
+    }
   }
 
   function renderPreview() {
@@ -514,6 +546,53 @@
     send("set_hud_stat", { key, value });
   }
 
+  function finishSteamLogin() {
+    if (!loginPending) return;
+    loginPending = false;
+    if (loginPendingTimer) {
+      clearTimeout(loginPendingTimer);
+      loginPendingTimer = null;
+    }
+    renderLogin();
+  }
+
+  function startSteamLogin() {
+    if (loginPending) return;
+    loginPending = true;
+    if (loginPendingTimer) clearTimeout(loginPendingTimer);
+    loginPendingTimer = setTimeout(finishSteamLogin, 4500);
+    renderLogin();
+
+    const bridge = window.genoma;
+    let promise;
+    try {
+      if (bridge && typeof bridge.steamLogin === "function") {
+        promise = bridge.steamLogin();
+      } else {
+        send("login", {});
+        promise = Promise.resolve();
+      }
+    } catch (err) {
+      send("login", {});
+      promise = Promise.reject(err);
+    }
+
+    const settle = (delay) => {
+      if (!loginPending) return;
+      if (loginPendingTimer) clearTimeout(loginPendingTimer);
+      loginPendingTimer = setTimeout(finishSteamLogin, delay);
+    };
+    Promise.resolve(promise)
+      .then((result) => {
+        if (result && result.ok === false && !result.cancelled) send("login", {});
+        settle(520);
+      })
+      .catch(() => {
+        send("login", {});
+        settle(700);
+      });
+  }
+
   function handleAction(el) {
     const action = el.dataset.action;
     switch (action) {
@@ -528,7 +607,7 @@
         if (api && api.close) api.close();
         break;
       case "login":
-        send("login", {});
+        startSteamLogin();
         break;
       case "toggle_map": {
         const value = !state.map_started;

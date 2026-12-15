@@ -465,7 +465,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
-APP_VERSION = "1.17"
+APP_VERSION = "1.18"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -1408,6 +1408,7 @@ class MinimapOverlay:
 
     def __init__(self, base_dir: str) -> None:
         self.base_dir = base_dir
+        self._electron_login = self._electron_available()
         self.maps_dir = os.path.join(base_dir, "maps")
         self.cfg = Config(os.path.join(base_dir, "config.json"))
         self.size = int(self.cfg.data.get("size", 360))
@@ -2750,6 +2751,15 @@ class MinimapOverlay:
         except Exception:
             pass
 
+    def _electron_available(self) -> bool:
+        if getattr(sys, "frozen", False):
+            return os.path.isfile(os.path.join(
+                os.path.dirname(os.path.abspath(sys.executable)),
+                "launcher", "GenomaMapLauncher.exe"))
+        return os.path.isfile(os.path.join(
+            self.base_dir, "electron", "node_modules", "electron", "dist",
+            "electron.exe"))
+
     def _gl_paths(self) -> Tuple[str, str, str]:
         return (os.path.join(self.base_dir, "launcher_state.json"),
                 os.path.join(self.base_dir, "launcher_cmd.json"),
@@ -2789,6 +2799,9 @@ class MinimapOverlay:
                 "style": str(hud.get("style", "panel")),
                 "stats": dict(hud.get("stats") or {}),
             },
+            "logged_in": bool(str(
+                (self.cfg.data.get("live") or {}).get("cookie") or ""
+            ).strip()),
             "server_online": self._server_online,
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
@@ -2813,7 +2826,7 @@ class MinimapOverlay:
         except Exception:
             pass
 
-    def _launch_gl(self) -> bool:
+    def _launch_gl(self, splash: bool = False) -> bool:
         if self._gl_running():
             return True
         if not self.cfg.data.get("launcher_gl", True):
@@ -2830,7 +2843,7 @@ class MinimapOverlay:
         except Exception:
             pass
         try:
-            extra = ["--no-splash"] if self._launcher_started else []
+            extra = [] if splash else ["--no-splash"]
             if getattr(sys, "frozen", False):
                 root = os.path.dirname(os.path.abspath(sys.executable))
                 launcher = os.path.join(root, "launcher",
@@ -2942,6 +2955,17 @@ class MinimapOverlay:
                 self._hud_cfg()["style"] = style
                 self.cfg.save()
                 self._apply_hud()
+            elif name == "set_cookie":
+                cookie = str(args.get("cookie") or "").strip()
+                user_agent = str(args.get("ua") or "").strip()
+                if cookie:
+                    live = self.cfg.data.get("live")
+                    if not isinstance(live, dict):
+                        live = {}
+                        self.cfg.data["live"] = live
+                    if user_agent:
+                        live["ua"] = user_agent
+                    self._apply_cookie(cookie)
             elif name == "set_hud_stat":
                 key = str(args.get("key") or "")
                 self._hud_cfg().setdefault("stats", {})[key] = bool(
@@ -2958,8 +2982,8 @@ class MinimapOverlay:
         finally:
             self._write_launcher_state()
 
-    def open_settings(self) -> None:
-        if self._launch_gl():
+    def open_settings(self, splash: bool = False) -> None:
+        if self._launch_gl(splash):
             return
         try:
             if self._settings_win and self._settings_win.winfo_exists():
@@ -3381,7 +3405,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.17", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.18", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -4296,7 +4320,8 @@ class MinimapOverlay:
         elif payload is None and err and self.live_status != err:
             self.live_status = err
             changed = True
-        if (self.live_status == "auth"
+        if (not self._electron_login
+                and self.live_status == "auth"
                 and self.cfg.data.get("auto_cookie", True)
                 and not self._login_running
                 and time.time() - self._auto_cookie_at > 600):
@@ -4584,12 +4609,14 @@ class MinimapOverlay:
         self.root.withdraw()
         self._apply_hud()
         live = self.cfg.data.get("live") or {}
-        if self.cfg.data.get("auto_cookie", True) and not str(live.get("cookie") or "").strip():
+        if (not self._electron_login
+                and self.cfg.data.get("auto_cookie", True)
+                and not str(live.get("cookie") or "").strip()):
             threading.Thread(target=self._auto_cookie, daemon=True).start()
         self.start_live()
         threading.Thread(target=self._server_loop, daemon=True).start()
         self.root.after(800, self._tick_live)
-        self.root.after(100, self.open_settings)
+        self.root.after(100, lambda: self.open_settings(True))
         self.root.after(900, self._maybe_show_guide)
         self.root.mainloop()
 

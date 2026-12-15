@@ -211,11 +211,15 @@
               <div class="card-title accent-cyan">АККАУНТ</div>
               <div class="row-desc account-desc">Steam-аккаунт нужен для друзей и живых меток</div>
               <div class="account-row">
-                <button class="btn steam" data-action="login">
+                <button class="btn steam" id="steam-btn" data-action="login">
                   <svg class="btn-ic"><use href="#i-steam"/></svg>
-                  <span>Войти через Steam</span>
+                  <span id="steam-btn-label">Войти через Steam</span>
                 </button>
                 <span class="key-pill static" id="login-key">F5</span>
+                <span class="login-status off" id="login-status">
+                  <span class="dot dim" id="login-dot"></span>
+                  <span id="login-status-text">Не войдено</span>
+                </span>
               </div>
               <div class="account-note">Вход также по клавише <span id="login-key-note">F5</span></div>
             </div>
