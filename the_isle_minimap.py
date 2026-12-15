@@ -424,6 +424,7 @@ DEFAULTS: dict = {
     "hud": {
         "enabled": True,
         "width": 240,
+        "style": "panel",
         "x": None,
         "y": None,
         "opacity": 0.94,
@@ -463,7 +464,7 @@ class Config:
 # Оверлей
 # --------------------------------------------------------------------------- #
 
-CAPTION_H = 36
+CAPTION_H = 24
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -1552,7 +1553,7 @@ class MinimapOverlay:
         if self.ui.get("position") != "panel":
             return 0
         count = len(self._selected_stats())
-        return count * 26 + 12 if count else 0
+        return count * 22 + 10 if count else 0
 
     def _win_height(self) -> int:
         if not self.ui.get("show_stats", True):
@@ -2267,7 +2268,7 @@ class MinimapOverlay:
             c.create_line(0, y0, self.size, y0, fill="#3a2a55")
             for index, (key, label, color) in enumerate(
                     self._selected_stats()):
-                self._draw_stat_row(y0 + 8 + index * 26, key, label, color)
+                self._draw_stat_row(y0 + 6 + index * 22, key, label, color)
             c.create_text(self.size - 8, self.size - 6, anchor="se",
                           text="F9", fill="#5f7285", font=self.font_hint)
             return
@@ -2290,40 +2291,24 @@ class MinimapOverlay:
             x = 4 + index * item_w
             value = self._stat_value(key)
             pct = "—" if value is None else f"{int(round(value * 100))}%"
-            cy = top + 10
+            cy = top + height / 2
             c.create_oval(x, cy - 3, x + 7, cy + 4, fill=color, outline="")
             c.create_text(x + 11, cy, anchor="w", text=label,
                           fill="#c8c0da", font=self.font_grid)
             c.create_text(x + item_w - 4, cy, anchor="e", text=pct,
                           fill="#f0ecff", font=self.font_grid)
-            bx = x + 9
-            bw = max(8.0, item_w - 18.0)
-            by = top + 22
-            self._round_bar(bx, by, bx + bw, by + 6, "#2a2038")
-            if value:
-                self._round_bar(bx, by, bx + max(7.0, bw * value), by + 6,
-                                color)
 
     def _draw_stat_row(self, y: float, key: str, label: str,
                        color: str) -> None:
         c = self.canvas
-        style = str(self.ui.get("style") or "bars")
         value = self._stat_value(key)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
-        cy = y + 10
+        cy = y + 11
         c.create_oval(8, cy - 3, 15, cy + 4, fill=color, outline="")
         c.create_text(20, cy, anchor="w", text=label, fill="#c8c0da",
                       font=self.font_hint)
         c.create_text(self.size - 34, cy, anchor="e", text=pct,
                       fill="#f0ecff", font=self.font_grid)
-        if style == "numbers":
-            return
-        bx = 20.0
-        bw = max(24.0, self.size - bx - 42.0)
-        by = y + 17
-        self._round_bar(bx, by, bx + bw, by + 6, "#2a2038")
-        if value:
-            self._round_bar(bx, by, bx + max(7.0, bw * value), by + 6, color)
 
     # -- действия ----------------------------------------------------------- #
 
@@ -2460,8 +2445,6 @@ class MinimapOverlay:
                     h = self._win_height()
                 x = left + (right - left - self.size) // 2
                 y = top + (bottom - top - h) // 2
-                self._edit_mode = True
-                self.set_interactive(True)
             else:
                 self.size, x, y = self._big_saved
                 self._big_saved = None
@@ -2804,6 +2787,7 @@ class MinimapOverlay:
             "hud": {
                 "enabled": bool(hud.get("enabled")),
                 "width": int(hud.get("width", 210)),
+                "style": str(hud.get("style", "panel")),
                 "stats": dict(hud.get("stats") or {}),
             },
             "server_online": self._server_online,
@@ -2872,6 +2856,7 @@ class MinimapOverlay:
                         preview_path]
             self._gl_proc = subprocess.Popen(
                 args, cwd=self.base_dir, close_fds=True)
+            self._set_hud_click_through(False)
             return True
         except Exception as exc:
             self._dbg(f"gl launcher: {exc}")
@@ -2942,6 +2927,13 @@ class MinimapOverlay:
                 self._apply_hud()
             elif name == "set_hud_width":
                 self._hud_cfg()["width"] = int(args.get("value") or 210)
+                self.cfg.save()
+                self._apply_hud()
+            elif name == "set_hud_style":
+                style = str(args.get("value") or "panel")
+                if style not in ("panel", "clean"):
+                    style = "panel"
+                self._hud_cfg()["style"] = style
                 self.cfg.save()
                 self._apply_hud()
             elif name == "set_hud_stat":
@@ -3486,6 +3478,7 @@ class MinimapOverlay:
             self.cfg.data["hud"] = hud
         hud.setdefault("enabled", True)
         hud.setdefault("width", 240)
+        hud.setdefault("style", "panel")
         hud.setdefault("x", None)
         hud.setdefault("y", None)
         hud.setdefault("opacity", 1.0)
@@ -3502,7 +3495,10 @@ class MinimapOverlay:
         return [spec for spec in self.STATS if stats.get(spec[0])]
 
     def _hud_height(self) -> int:
-        return 34 + 46 * max(1, len(self._hud_rows())) + 8
+        rows = max(1, len(self._hud_rows()))
+        if str(self._hud_cfg().get("style", "panel")) == "clean":
+            return 10 + 46 * rows
+        return 34 + 46 * rows + 8
 
     def _init_hud(self) -> None:
         win = tk.Toplevel(self.root)
@@ -3570,16 +3566,20 @@ class MinimapOverlay:
         image = Image.new("RGB", (W, H), (1, 2, 3))
         draw = ImageDraw.Draw(image)
         radius = 14 * scale
-        draw.rounded_rectangle([0, 0, W - 1, H - 1], radius=radius,
-                               fill=(20, 16, 32),
-                               outline=(64, 48, 96), width=2 * scale)
+        style = str(hud.get("style", "panel"))
+        if style != "clean":
+            draw.rounded_rectangle([0, 0, W - 1, H - 1], radius=radius,
+                                   fill=(20, 16, 32),
+                                   outline=(64, 48, 96), width=2 * scale)
         small = self._pil_font(9 * scale, bold=True)
         name_font = self._pil_font(10 * scale, bold=True)
         pct_font = self._pil_font(10 * scale, bold=True)
-        draw.text((14 * scale, 8 * scale), "HUD", font=small,
-                  fill=(150, 138, 178))
+        if style != "clean":
+            draw.text((14 * scale, 8 * scale), "HUD", font=small,
+                      fill=(150, 138, 178))
+        row_base = 30 if style != "clean" else 8
         for index, (key, _label, color) in enumerate(rows):
-            row_top = 30 + index * 46
+            row_top = row_base + index * 46
             value = self._stat_value(key)
             rgb = tuple(int(color.lstrip("#")[i:i + 2], 16)
                         for i in (0, 2, 4))
@@ -4221,6 +4221,7 @@ class MinimapOverlay:
             self._poll_gl_commands()
         elif self._gl_proc is not None:
             self._gl_proc = None
+            self._set_hud_click_through(True)
         if (not self._hud_drag and not self._settings_open()
                 and not self._gl_running()
                 and time.time() - getattr(self, "_hud_style_at", 0.0) > 1.0):

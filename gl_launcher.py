@@ -1133,7 +1133,7 @@ class Launcher:
         # hero
         self._card(canvas, x, 108, lw, 160, glow=PINK, glow_a=70)
         self._card_title(canvas, x + 18, 126, "КАРТА", PINK)
-        self._draw_radar(canvas, x + 430, 112, 140)
+        self._draw_radar(canvas, x + 492, 124, 92)
         # кнопки
         canvas.alpha_composite(
             _rounded(232, 48, 14, top=(198, 120, 255),
@@ -1155,7 +1155,7 @@ class Launcher:
         _draw_text(canvas, "Задержка скрытия", x + 18, 396, 12, TEXT)
         _draw_text(canvas, "Плавное исчезновение после потери фокуса",
                    x + 18, 418, 9.5, DIM)
-        _draw_text(canvas, "0.5 с", x + 18, 456, 8.5, FAINT)
+        _draw_text(canvas, "0 с", x + 18, 456, 8.5, FAINT)
         _draw_text(canvas, "5 с", x + 408, 456, 8.5, FAINT, align="right")
 
         # аккаунт
@@ -1174,7 +1174,7 @@ class Launcher:
         self._draw_preview_card(canvas, draw)
 
     def _draw_radar(self, canvas, cx, top, size):
-        pad = 24
+        pad = 14
 
         def build():
             art = Image.new("RGBA", (size + pad * 2, size + pad * 2),
@@ -1343,15 +1343,14 @@ class Launcher:
         art = _cache_img(("mapmock", w, h), build)
         canvas.alpha_composite(art, (int(x), int(y)))
 
-    def _draw_tiles(self, canvas, x, y, total_w):
+    def _draw_tiles(self, canvas, x, y, total_w, tile_h=78, gap=14):
         """4 плитки 2x2 (статы / HUD)."""
-        tile_w = (total_w - 16) // 2
-        tile_h = 78
+        tile_w = (total_w - gap) // 2
         for index, (key, label, short, color) in enumerate(STATS):
             col = index % 2
             row = index // 2
-            tx = x + col * (tile_w + 16)
-            ty = y + row * (tile_h + 14)
+            tx = x + col * (tile_w + gap)
+            ty = y + row * (tile_h + gap)
 
             def build(label=label, short=short, color=color):
                 art = Image.new("RGBA", (tile_w + 32, tile_h + 32),
@@ -1377,27 +1376,30 @@ class Launcher:
     def _draw_hud(self, canvas, draw):
         x = CONTENT_X
         cw = CARD_W
-        self._card(canvas, x, 108, cw, 188, glow=ACCENT, glow_a=52)
+        self._card(canvas, x, 108, cw, 244, glow=ACCENT, glow_a=52)
         self._card_title(canvas, x + 18, 126, "HUD-ПАНЕЛЬ")
         _draw_text(canvas, "Показывать HUD со статами", x + 18, 150, 12, TEXT)
-        _draw_text(canvas, "Отдельная плашка в углу экрана", x + 18, 174,
+        _draw_text(canvas, "Отдельная плашка в углу экрана", x + 18, 170,
                    9.5, DIM)
-        draw.line([(x + 18, 204), (x + cw - 18, 204)],
+        draw.line([(x + 18, 196), (x + cw - 18, 196)],
                   fill=(64, 46, 98, 130), width=1)
-        _draw_text(canvas, "Ширина панели", x + 18, 216, 12, TEXT)
-        _draw_text(canvas, "180 px", x + 18, 258, 8.5, FAINT)
-        _draw_text(canvas, "360 px", x + 408, 258, 8.5, FAINT, align="right")
+        _draw_text(canvas, "Стиль панели", x + 18, 208, 12, TEXT)
+        canvas.alpha_composite(
+            _rounded(530, 42, 12, fill=(23, 17, 36),
+                     outline=(72, 52, 106, 120)), (x + 18, 230))
+        _draw_text(canvas, "Ширина панели", x + 18, 286, 12, TEXT)
+        _draw_text(canvas, "180 px", x + 18, 328, 8.5, FAINT)
+        _draw_text(canvas, "360 px", x + 408, 328, 8.5, FAINT, align="right")
 
-        self._card(canvas, x, 306, cw, 220, glow=PINK, glow_a=40)
-        self._card_title(canvas, x + 18, 324, "СТАТЫ В HUD", PINK)
-        self._draw_tiles(canvas, x + 18, 348, cw - 36)
+        self._card(canvas, x, 362, cw, 212, glow=PINK, glow_a=40)
+        self._card_title(canvas, x + 18, 380, "СТАТЫ В HUD", PINK)
+        self._draw_tiles(canvas, x + 18, 400, cw - 36, tile_h=76, gap=10)
 
-        self._card(canvas, x, 536, cw, 108, glow=CYAN, glow_a=34)
-        self._card_title(canvas, x + 18, 554, "ПОДСКАЗКА", CYAN)
-        _draw_text(canvas, "Плашку можно перетащить мышью при открытом "
-                   "лаунчере.", x + 18, 580, 10, TEXT_SOFT)
-        _draw_text(canvas, "Позиции строк запоминаются автоматически.",
-                   x + 18, 604, 10, TEXT_SOFT)
+        self._card(canvas, x, 584, cw, 60, glow=CYAN, glow_a=34)
+        _draw_text(canvas, "ПОДСКАЗКА", x + 18, 592, 9.5, (126, 112, 150),
+                   "semibold", 1.5)
+        _draw_text(canvas, "Плашку можно перетащить мышью; позиции строк "
+                   "запоминаются.", x + 18, 616, 9.5, TEXT_SOFT)
 
         self._draw_hud_side(canvas, draw)
 
@@ -1611,7 +1613,7 @@ class Launcher:
 
     def _hit(self, x, y, w, h, action, data=None, radius=12, color=ACCENT,
              hover=26, press=44, overlay=True, pulse=False,
-             overlay_rect=None):
+             overlay_rect=None, overlay_style="fill"):
         data = data or {}
         serial = {key: value for key, value in data.items()
                   if isinstance(value, (str, int, float, bool)) or value is None}
@@ -1623,12 +1625,17 @@ class Launcher:
             ox, oy, ow_, oh_, orad = overlay_rect or (x, y, w, h, radius)
             ow_i, oh_i = int(round(ow_)), int(round(oh_))
             orad_i = int(round(orad))
-            key = ("ov", ow_i, oh_i, orad_i, _rgba(color))
+            key = ("ov", ow_i, oh_i, orad_i, _rgba(color), overlay_style)
 
             def build_overlay():
-                base = _rounded(ow_i, oh_i, orad_i, fill=color)
                 ring = _rounded(ow_i, oh_i, orad_i,
-                                outline=(255, 255, 255, 120), ow=1.2)
+                                outline=(255, 255, 255,
+                                         235 if overlay_style == "ring"
+                                         else 120),
+                                ow=1.3 if overlay_style == "ring" else 1.2)
+                if overlay_style == "ring":
+                    return ring
+                base = _rounded(ow_i, oh_i, orad_i, fill=color)
                 return Image.alpha_composite(base, ring)
 
             sprite = _sprite(key, build_overlay)
@@ -1826,7 +1833,8 @@ class Launcher:
 
         # отображение
         self._hit(x + 18, 318, 556, 52, "set_game_only", radius=12,
-                  color=WHITE, hover=12, press=22)
+                  color=WHITE, hover=110, press=150, overlay_style="ring",
+                  overlay_rect=(x + 501, 327, 58, 34, 17))
         self._toggle("game_only", x + 504, 330, _bool(state.get("game_only")))
 
         delay = float(state.get("hide_delay", 1.5) or 0)
@@ -1904,7 +1912,7 @@ class Launcher:
             ty = 152 + row * (tile_h + 14)
             on = _bool(stats.get(key))
             self._hit(tx, ty, tile_w, tile_h, "set_stat", {"key": key},
-                      radius=14, color=color, hover=18, press=32)
+                      radius=14, color=color, hover=12, press=24)
             self._toggle(f"stat_{key}", tx + tile_w - 66, ty + 25, on)
             self._label("Показывается" if on else "Скрыто", tx + 40, ty + 36,
                         9.5, GREEN if on else (138, 126, 160))
@@ -1917,7 +1925,8 @@ class Launcher:
                       position, "set_position")
 
         self._hit(x + 18, 584, 530, 48, "set_show_stats", radius=12,
-                  color=WHITE, hover=12, press=22)
+                  color=WHITE, hover=110, press=150, overlay_style="ring",
+                  overlay_rect=(x + 501, 591, 58, 34, 17))
         self._toggle("show_stats", x + 504, 594, show)
         self._dyn_stats_side()
 
@@ -2009,42 +2018,51 @@ class Launcher:
         hud = state.get("hud") or {}
         stats = hud.get("stats") or {}
         enabled = _bool(hud.get("enabled"))
+        style = str(hud.get("style") or "panel")
+        if style not in ("panel", "clean"):
+            style = "panel"
         width = int(hud.get("width", 210) or 210)
         local = self._local.get("hudw")
         if local and local[1] > time.time():
             width = int(local[0])
         width = max(180, min(360, width))
 
-        self._hit(x + 18, 138, 530, 54, "set_hud_enabled", radius=12,
-                  color=WHITE, hover=12, press=22)
-        self._toggle("hud_enabled", x + 504, 150, enabled)
+        # тумблер + аккуратный ховер только вокруг самого контрола
+        self._hit(x + 18, 140, 530, 52, "set_hud_enabled", radius=12,
+                  color=WHITE, hover=110, press=150, overlay_style="ring",
+                  overlay_rect=(x + 501, 145, 58, 34, 17))
+        self._toggle("hud_enabled", x + 504, 148, enabled)
+
+        self._segment("hudstyle", x + 18, 230, 530, 42,
+                      (("panel", "Панель"), ("clean", "Без фона")), style,
+                      "set_hud_style")
 
         ratio = (width - 180) / 180.0
         data = {"min": 180, "max": 360, "step": 10, "cmd": "set_hud_width",
                 "x": x + 18, "w": 390, "value": width,
                 "format": (lambda v: f"{int(v)} px"), "cast": int,
                 "rid": "hudw"}
-        self._slider("hudw", x + 18, 248, 390, ratio, data)
+        self._slider("hudw", x + 18, 316, 390, ratio, data)
         self._ctrl(
             ("valuepill", 108, 26),
             lambda: _rounded(108, 26, 13, top=(48, 32, 70),
                              bottom=(33, 23, 49),
                              outline=(122, 82, 172, 130)),
-            x + 430, 236)
-        self._label_c(f"{width} px", x + 484, 249, 11, TEXT, "semibold",
+            x + 430, 304)
+        self._label_c(f"{width} px", x + 484, 317, 11, TEXT, "semibold",
                       ref="hudw_val")
 
-        tile_w = (CARD_W - 36 - 16) // 2
-        tile_h = 78
+        tile_w = (CARD_W - 36 - 10) // 2
+        tile_h = 76
         for index, (key, label, short, color) in enumerate(STATS):
             col = index % 2
             row = index // 2
-            tx = x + 18 + col * (tile_w + 16)
-            ty = 348 + row * (tile_h + 14)
+            tx = x + 18 + col * (tile_w + 10)
+            ty = 400 + row * (tile_h + 10)
             on = _bool(stats.get(key))
             self._hit(tx, ty, tile_w, tile_h, "set_hud_stat", {"key": key},
-                      radius=14, color=color, hover=18, press=32)
-            self._toggle(f"hudstat_{key}", tx + tile_w - 66, ty + 25, on)
+                      radius=14, color=color, hover=12, press=24)
+            self._toggle(f"hudstat_{key}", tx + tile_w - 66, ty + 24, on)
             self._label("Показывается" if on else "Скрыто", tx + 40, ty + 36,
                         9.5, GREEN if on else (138, 126, 160))
 
@@ -2055,40 +2073,45 @@ class Launcher:
         panel_h = 44 + max(1, len(rows)) * 56 + 14
         px = back_x + 14
         py = back_y + 14
-        self._ctrl(("hudpanel", panel_w, panel_h),
-                   lambda: _rounded(panel_w, panel_h, 14,
-                                    top=(21, 16, 32), bottom=(12, 10, 19),
-                                    outline=(88, 64, 126, 150)),
-                   px, py)
-        self._ctrl(("hudline", panel_w - 24, 2),
-                   lambda: _rounded(panel_w - 24, 2, 1,
-                                    fill=(126, 88, 186, 90)),
-                   px + 12, py + 2)
-        self._label("HUD", px + 12, py + 10, 8, (158, 134, 194),
-                    "semibold", tracking=1.2)
+        body = style == "panel"
+        if body:
+            self._ctrl(("hudpanel", panel_w, panel_h),
+                       lambda: _rounded(panel_w, panel_h, 14,
+                                        top=(21, 16, 32), bottom=(12, 10, 19),
+                                        outline=(88, 64, 126, 150)),
+                       px, py)
+            self._ctrl(("hudline", panel_w - 24, 2),
+                       lambda: _rounded(panel_w - 24, 2, 1,
+                                        fill=(126, 88, 186, 90)),
+                       px + 12, py + 2)
+            self._label("HUD", px + 12, py + 10, 8, (158, 134, 194),
+                        "semibold", tracking=1.2)
+        top = py + 34 if body else py + 4
+        pad = 12 if body else 2
         for index, (key, label, short, color) in enumerate(rows[:4]):
-            ry = py + 34 + index * 56
-            self._dot(px + 12, ry, color, 7)
-            self._label(label, px + 24, ry - 7, 9.5, TEXT_SOFT)
+            ry = top + index * 56
+            self._dot(px + pad, ry, color, 7)
+            self._label(label, px + pad + 12, ry - 7, 9.5, TEXT_SOFT)
             self._label(f"{(0.8, 0.62, 0.9, 0.45)[index] * 100:.0f}%",
-                        px + panel_w - 12, ry - 7, 8.5, TEXT, "semibold",
+                        px + panel_w - pad, ry - 7, 8.5, TEXT, "semibold",
                         align="right")
-            self._bar(px + 12, ry + 16, panel_w - 24,
+            self._bar(px + pad, ry + 16, panel_w - 2 * pad,
                       (0.8, 0.62, 0.9, 0.45)[index], color, h=6)
         if not rows:
-            self._label_c("Нет выбранных статов", px + panel_w / 2, py + 74,
+            self._label_c("Нет выбранных статов", px + panel_w / 2, py + 54,
                           9, (150, 136, 174), "semibold")
         if not enabled:
-            self._ctrl(("hudveil", panel_w, panel_h),
-                       lambda: _rounded(panel_w, panel_h, 14,
-                                        fill=(8, 6, 14, 205)), px, py)
+            veil_h = panel_h if body else max(80, 30 + len(rows) * 56)
+            self._ctrl(("hudveil", panel_w, veil_h),
+                       lambda: _rounded(panel_w, veil_h, 14,
+                                        fill=(8, 6, 14, 200)), px, py)
             self._ctrl(("hudveilpill", panel_w - 24, 28),
                        lambda: _rounded(panel_w - 24, 28, 14,
                                         fill=(15, 11, 24, 245),
                                         outline=(120, 84, 168, 120)),
-                       px + 12, py + panel_h / 2 - 14)
+                       px + 12, py + veil_h / 2 - 14)
             self._label_c("HUD выключен", px + panel_w / 2,
-                          py + panel_h / 2, 10.5, (214, 198, 234),
+                          py + veil_h / 2, 10.5, (214, 198, 234),
                           "semibold")
         self._label_c(f"Ширина: {width} px · строк: {len(rows)}",
                       RIGHT_X + RIGHT_W / 2, 566, 10, TEXT_SOFT, "semibold")
@@ -2467,6 +2490,13 @@ class Launcher:
             stats[key] = not _bool(stats.get(key))
             self._send("set_hud_stat", key=key, value=stats[key])
             hud["stats"] = stats
+            state["hud"] = hud
+        elif action == "set_hud_style":
+            hud = dict(state.get("hud") or {})
+            current = str(hud.get("style") or "panel")
+            value = "clean" if current != "clean" else "panel"
+            self._send("set_hud_style", value=value)
+            hud["style"] = value
             state["hud"] = hud
         else:
             return
