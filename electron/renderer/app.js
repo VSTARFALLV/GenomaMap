@@ -200,9 +200,8 @@
   }
 
   function serverInfo(online) {
-    if (online === true) return { short: "Онлайн", long: "Сервер: онлайн", dot: "green", color: "#4ade80" };
-    if (online === false) return { short: "Нет связи", long: "Сервер: нет связи", dot: "red", color: "#fa7080" };
-    return { short: "Проверка…", long: "Сервер: проверка…", dot: "amber", color: "#faba54" };
+    if (online === true) return { long: "Статус: онлайн", dot: "green", color: "#4ade80" };
+    return { long: "Статус: оффлайн", dot: "red", color: "#fa7080" };
   }
 
   /* ------------------------------------------------ static builds */
@@ -264,14 +263,8 @@
   }
 
   function renderSidebar() {
-    const info = serverInfo(state.server_online);
-    setDot($("#sidebar-server-dot"), info.dot);
-    $("#sidebar-server-text").textContent = info.short;
-    $("#sidebar-server-text").style.color = info.color;
-    $("#sidebar-version").textContent = state.version || "1.12";
     $("#tip-settings").textContent = keyLabel(state.hotkeys.settings);
     $("#tip-quit").textContent = keyLabel(state.hotkeys.quit);
-    $(".logo-ver").textContent = "v" + (state.version || "1.12");
   }
 
   function setSwitch(el, on) {

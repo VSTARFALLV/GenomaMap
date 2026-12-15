@@ -465,7 +465,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
-APP_VERSION = "1.15"
+APP_VERSION = "1.16"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -2836,8 +2836,8 @@ class MinimapOverlay:
                 if not os.path.isfile(launcher):
                     return False
                 common = ["--no-sandbox",
-                          "--user-data-dir",
-                          os.path.join(self.base_dir, "electron_profile")]
+                          "--user-data-dir=" + os.path.join(
+                              self.base_dir, "electron_profile")]
                 args = [launcher] + common + ["--state", state_path,
                         "--cmd", cmd_path, "--preview", preview_path]
             else:
@@ -2847,9 +2847,9 @@ class MinimapOverlay:
                 if not os.path.isfile(launcher):
                     return False
                 common = ["--no-sandbox",
-                          "--user-data-dir",
-                          os.path.join(self.base_dir, "electron_profile")]
-                args = [launcher] + common + [root, "--state", state_path,
+                          "--user-data-dir=" + os.path.join(
+                              self.base_dir, "electron_profile")]
+                args = [launcher, root] + common + ["--state", state_path,
                         "--cmd", cmd_path, "--preview", preview_path]
             env = os.environ.copy()
             env.pop("ELECTRON_RUN_AS_NODE", None)
@@ -3378,7 +3378,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.15", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.16", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -4643,17 +4643,6 @@ _MUTEX_HANDLE = None
 
 def main() -> int:
     global _MUTEX_HANDLE
-    if len(sys.argv) >= 2 and sys.argv[1] == "--gl-launcher":
-        try:
-            from gl_launcher import run as gl_run
-            gl_run(sys.argv[2], sys.argv[3], sys.argv[4])
-            return 0
-        except Exception as exc:
-            try:
-                sys.stderr.write(f"gl launcher: {exc}\n")
-            except Exception:
-                pass
-            return 1
     if getattr(sys, "frozen", False):
         base = app_data_dir()
         prepare_data_dir(base)
@@ -4740,7 +4729,18 @@ def main() -> int:
         except Exception:
             pass
     enable_dpi_awareness()
-    if getattr(sys, "frozen", False) or os.environ.get("MINIMAP_SPLASH") == "1":
+    electron_ready = False
+    if getattr(sys, "frozen", False):
+        electron_ready = os.path.isfile(os.path.join(
+            os.path.dirname(os.path.abspath(sys.executable)),
+            "launcher", "GenomaMapLauncher.exe"))
+    else:
+        electron_ready = os.path.isfile(os.path.join(
+            base, "electron", "node_modules", "electron", "dist",
+            "electron.exe"))
+    if not electron_ready and (
+            getattr(sys, "frozen", False)
+            or os.environ.get("MINIMAP_SPLASH") == "1"):
         show_splash()
     app = MinimapOverlay(base)
     try:

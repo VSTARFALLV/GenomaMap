@@ -4,6 +4,8 @@
  * GenomaMap launcher — Electron main process.
  *
  * Responsibilities:
+ *   - animated 480x280 splash window (renderer/splash.html) for ~1.5 s, then
+ *     the launcher fades in (hidden until the splash animation is over);
  *   - borderless 1200x670 topmost window that loads renderer/index.html;
  *   - watch launcher_state.json (100 ms) and forward changes to the renderer;
  *   - watch launcher_preview.png (150 ms) and forward it as a data URL;
@@ -12,7 +14,8 @@
  *   - quit when the host stops refreshing the state file (stale guard);
  *   - single instance lock.
  *
- * CLI: electron.exe . --state <json> --cmd <json> --preview <png> [--log <txt>]
+ * CLI: electron.exe . --state <json> --cmd <json> --preview <png>
+ *                      [--splash <html>] [--log <txt>]
  */
 
 const { app, BrowserWindow, ipcMain } = require('electron');
@@ -33,11 +36,28 @@ const STALE_START_DELAY_MS = 600;
 const TOPMOST_MS = 1000;
 const TCP_TIMEOUT_MS = 450;
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
+const RENDERER_SPLASH = path.join(__dirname, 'renderer', 'splash.html');
+
+// Splash: small transparent always-on-top window, shown for the animation,
+// then the launcher fades in. The splash page is owned by the renderer agent.
+const SPLASH_WIDTH = 480;
+const SPLASH_HEIGHT = 280;
+const SPLASH_ANIMATION_MS = 1500;
+const SPLASH_FILE_POLL_MS = 150;
+const SPLASH_FILE_WAIT_MS = 5000; // if splash.html never appears, start anyway
+const SPLASH_FADE_OUT_MS = 140;
+const LAUNCHER_FADE_IN_MS = 220;
 
 // --------------------------------------------------------------- arg parsing
 function parseArgs(argv) {
-  const parsed = { state: null, cmd: null, preview: null, log: null };
-  const known = { '--state': 'state', '--cmd': 'cmd', '--preview': 'preview', '--log': 'log' };
+  const parsed = { state: null, cmd: null, preview: null, log: null, splash: null };
+  const known = {
+    '--state': 'state',
+    '--cmd': 'cmd',
+    '--preview': 'preview',
+    '--log': 'log',
+    '--splash': 'splash'
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const token = String(argv[i] || '');
     const eq = token.indexOf('=');
@@ -66,6 +86,7 @@ const cli = parseArgs(process.argv);
 const statePath = cli.state || path.join(PROJECT_BASE, 'launcher_state.json');
 const cmdPath = cli.cmd || path.join(PROJECT_BASE, 'launcher_cmd.json');
 const previewPath = cli.preview || path.join(PROJECT_BASE, 'launcher_preview.png');
+const splashPath = cli.splash || RENDERER_SPLASH;
 const logPath = cli.log || null;
 
 // -------------------------------------------------------------------- logging
@@ -109,6 +130,21 @@ let topmostTimer = null;
 let staleGuardArmedAt = 0;
 let staleReported = false;
 let shuttingDown = false;
+
+// splash / launcher reveal state
+let splashWin = null;
+let splashReady = false;
+let splashFinished = false;
+let splashSkipped = false;
+let splashWaitStartedAt = 0;
+let splashShownAt = 0;
+let splashFileTimer = null;
+let splashAnimTimer = null;
+let splashSafetyTimer = null;
+let launcherReady = false;
+let launcherShown = false;
+let launcherPendingShow = false;
+let launcherFadeTimer = null;
 
 // ---------------------------------------------------------------- json utils
 function stableStringify(value) {
@@ -367,15 +403,20 @@ function createWindow() {
 
   win.once('ready-to-show', () => {
     if (!win || win.isDestroyed()) return;
-    win.show();
-    win.focus();
-    win.setAlwaysOnTop(true);
-    startWatchers();
+    launcherReady = true;
+    startWatchers(); // state/preview are pushed while the window is hidden
+    if (splashFinished || launcherPendingShow) showLauncher();
   });
 
   win.on('closed', () => {
     win = null;
+    launcherShown = false;
+    if (launcherFadeTimer) {
+      clearInterval(launcherFadeTimer);
+      launcherFadeTimer = null;
+    }
     stopWatchers();
+    disposeSplash();
   });
 
   const contents = win.webContents;
@@ -402,6 +443,251 @@ function createWindow() {
   });
 
   loadRenderer();
+}
+
+// -------------------------------------------------------------------- splash
+// Splash flow:
+//   app ready -> create hidden transparent 480x280 window -> wait for
+//   renderer/splash.html (ui-agent owns it; retry briefly) -> show as soon as
+//   it painted -> keep it for SPLASH_ANIMATION_MS -> fade it out -> show the
+//   hidden launcher with a short opacity fade-in. If the splash page never
+//   loads, the launcher is revealed after SPLASH_FILE_WAIT_MS anyway.
+function splashFileAvailable() {
+  try {
+    return fs.existsSync(splashPath);
+  } catch (err) {
+    return false;
+  }
+}
+
+function clearSplashTimers() {
+  if (splashFileTimer) clearTimeout(splashFileTimer);
+  if (splashAnimTimer) clearTimeout(splashAnimTimer);
+  if (splashSafetyTimer) clearTimeout(splashSafetyTimer);
+  splashFileTimer = null;
+  splashAnimTimer = null;
+  splashSafetyTimer = null;
+}
+
+function disposeSplash() {
+  clearSplashTimers();
+  const target = splashWin;
+  splashWin = null;
+  if (target) {
+    try {
+      if (!target.isDestroyed()) target.close();
+    } catch (err) {
+      /* ignore */
+    }
+  }
+}
+
+function attachSplashPage() {
+  splashFileTimer = null;
+  if (!splashWin || splashWin.isDestroyed() || splashFinished) return;
+  if (!splashFileAvailable()) {
+    // splash.html is written by the renderer agent; retry briefly instead of
+    // creating the file ourselves.
+    if (Date.now() - splashWaitStartedAt >= SPLASH_FILE_WAIT_MS) {
+      skipSplash('timeout');
+      return;
+    }
+    splashFileTimer = setTimeout(attachSplashPage, SPLASH_FILE_POLL_MS);
+    return;
+  }
+  splashWin.loadFile(splashPath).catch((err) => {
+    log('splash load failed', err && err.message ? err.message : String(err));
+    skipSplash('load-error');
+  });
+}
+
+function onSplashReady() {
+  if (!splashWin || splashWin.isDestroyed() || splashFinished) return;
+  splashReady = true;
+  if (splashFileTimer) {
+    clearTimeout(splashFileTimer);
+    splashFileTimer = null;
+  }
+  splashShownAt = Date.now();
+  try {
+    splashWin.showInactive(); // do not steal focus from the game
+  } catch (err) {
+    try {
+      splashWin.show();
+    } catch (showErr) {
+      /* ignore */
+    }
+  }
+  try {
+    splashWin.setAlwaysOnTop(true);
+  } catch (err) {
+    /* ignore */
+  }
+  log('splash shown', { afterMs: splashShownAt - splashWaitStartedAt });
+  splashAnimTimer = setTimeout(() => finishSplash('animation'), SPLASH_ANIMATION_MS);
+}
+
+function createSplashWindow() {
+  splashWaitStartedAt = Date.now();
+  splashWin = new BrowserWindow({
+    width: SPLASH_WIDTH,
+    height: SPLASH_HEIGHT,
+    center: true,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    show: false,
+    title: WINDOW_TITLE,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false
+    }
+  });
+
+  splashWin.setMenuBarVisibility(false);
+  splashWin.setAlwaysOnTop(true);
+  splashWin.once('ready-to-show', onSplashReady);
+  splashWin.on('closed', () => {
+    splashWin = null;
+  });
+  splashWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  splashWin.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('splash did-fail-load', errorCode, errorDescription, validatedUrl);
+    skipSplash('did-fail-load');
+  });
+  splashWin.webContents.on('render-process-gone', (_event, details) => {
+    log('splash render-process-gone', details && details.reason ? details.reason : 'unknown');
+    skipSplash('render-gone');
+  });
+
+  // Hard deadline: never leave the user staring at nothing.
+  splashSafetyTimer = setTimeout(() => {
+    if (!splashFinished) {
+      if (splashReady) finishSplash('safety-timeout');
+      else skipSplash('timeout');
+    }
+  }, SPLASH_FILE_WAIT_MS + SPLASH_ANIMATION_MS + 2000);
+
+  attachSplashPage();
+}
+
+function fadeOutSplash(done) {
+  const target = splashWin;
+  if (!target || target.isDestroyed()) {
+    done();
+    return;
+  }
+  const steps = 6;
+  const stepMs = Math.max(16, Math.round(SPLASH_FADE_OUT_MS / steps));
+  let step = 0;
+  const timer = setInterval(() => {
+    step += 1;
+    if (!splashWin || splashWin !== target || target.isDestroyed()) {
+      clearInterval(timer);
+      done();
+      return;
+    }
+    try {
+      target.setOpacity(Math.max(0, 1 - step / steps));
+    } catch (err) {
+      /* ignore */
+    }
+    if (step >= steps) {
+      clearInterval(timer);
+      done();
+    }
+  }, stepMs);
+}
+
+function finishSplash(reason) {
+  if (splashFinished) return;
+  splashFinished = true;
+  clearSplashTimers();
+  const visibleMs = splashShownAt ? Date.now() - splashShownAt : 0;
+  log('splash finished', { reason: reason || 'animation', visibleMs });
+  fadeOutSplash(() => {
+    disposeSplash();
+    showLauncher();
+  });
+}
+
+function skipSplash(reason) {
+  if (splashFinished) return;
+  splashFinished = true;
+  splashSkipped = true;
+  clearSplashTimers();
+  log('splash skipped', reason || '');
+  disposeSplash();
+  showLauncher();
+}
+
+function fadeInLauncher() {
+  const target = win;
+  if (!target || target.isDestroyed()) return;
+  const steps = 11;
+  const stepMs = Math.max(16, Math.round(LAUNCHER_FADE_IN_MS / steps));
+  let step = 0;
+  if (launcherFadeTimer) {
+    clearInterval(launcherFadeTimer);
+    launcherFadeTimer = null;
+  }
+  launcherFadeTimer = setInterval(() => {
+    step += 1;
+    if (!win || win !== target || target.isDestroyed()) {
+      clearInterval(launcherFadeTimer);
+      launcherFadeTimer = null;
+      return;
+    }
+    try {
+      target.setOpacity(Math.min(1, step / steps));
+    } catch (err) {
+      clearInterval(launcherFadeTimer);
+      launcherFadeTimer = null;
+      return;
+    }
+    if (step >= steps) {
+      clearInterval(launcherFadeTimer);
+      launcherFadeTimer = null;
+      try {
+        target.setOpacity(1);
+      } catch (err) {
+        /* ignore */
+      }
+    }
+  }, stepMs);
+}
+
+function showLauncher() {
+  if (launcherShown) return;
+  if (!win || win.isDestroyed() || !launcherReady) {
+    launcherPendingShow = true;
+    return;
+  }
+  launcherShown = true;
+  launcherPendingShow = false;
+  try {
+    win.setOpacity(0);
+  } catch (err) {
+    /* ignore */
+  }
+  win.show();
+  win.focus();
+  win.setAlwaysOnTop(true);
+  log('launcher shown');
+  fadeInLauncher();
 }
 
 // ------------------------------------------------------------------- polling
@@ -462,6 +748,7 @@ function quitApp() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  disposeSplash();
   try {
     app.quit();
   } catch (err) {
@@ -473,6 +760,7 @@ function requestClose() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  disposeSplash();
   const target = win;
   if (target && !target.isDestroyed()) {
     try {
@@ -522,6 +810,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    if (!launcherShown) return; // splash is still on screen
     if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.show();
@@ -530,7 +819,19 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
-    log('starting', { statePath, cmdPath, previewPath, packaged: app.isPackaged });
+    log('starting', {
+      statePath,
+      cmdPath,
+      previewPath,
+      splashPath,
+      packaged: app.isPackaged
+    });
+    try {
+      createSplashWindow();
+    } catch (err) {
+      log('splash window failed', err && err.message ? err.message : String(err));
+      skipSplash('create-failed');
+    }
     createWindow();
   });
 
@@ -540,5 +841,6 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     stopWatchers();
+    disposeSplash();
   });
 }

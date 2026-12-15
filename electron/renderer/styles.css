@@ -142,14 +142,6 @@ button {
   color: #9688b0;
   line-height: 1;
 }
-.logo-ver {
-  margin-top: 5px;
-  font-size: 7.5px;
-  letter-spacing: 0.6px;
-  color: #6e6284;
-  line-height: 1;
-}
-
 .sidebar-divider {
   position: absolute;
   left: 20px; top: 84px;
@@ -249,20 +241,6 @@ button {
 .tip-line span { font-weight: 600; color: #e6d8ff; }
 .tip-note { margin-top: 7px; font-size: 9.5px; color: #786a90; white-space: nowrap; }
 
-.server-card {
-  position: absolute;
-  left: 16px; top: 470px;
-  width: 200px;
-  height: 68px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: linear-gradient(160deg, #191226 0%, #110c1d 100%);
-  border: 1px solid rgba(66, 48, 98, 0.75);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-.server-label { font-size: 9px; font-weight: 600; letter-spacing: 1.6px; color: #a08cc4; line-height: 1; }
-.server-status { display: flex; align-items: center; gap: 10px; margin-top: 9px; font-size: 11.5px; font-weight: 600; line-height: 1; }
-
 .dot {
   display: inline-block;
   width: 8px; height: 8px;
@@ -279,7 +257,7 @@ button {
 
 .quit-btn {
   position: absolute;
-  left: 16px; top: 554px;
+  left: 16px; top: 480px;
   width: 200px; height: 42px;
   border-radius: 12px;
   background: linear-gradient(160deg, #331d27 0%, #1d101a 100%);
@@ -296,9 +274,23 @@ button {
 .quit-btn:hover { border-color: rgba(255, 120, 150, 0.9); box-shadow: 0 0 20px rgba(250, 112, 128, 0.2); color: #ffe4e8; }
 .quit-ic { width: 16px; height: 16px; color: #ffacb4; }
 
-.sidebar-footer { position: absolute; left: 22px; top: 604px; }
-.made-by { font-size: 9px; color: rgba(230, 150, 235, 0.9); line-height: 1; }
-.build { margin-top: 6px; font-size: 8px; color: #6e6284; line-height: 1; }
+.sidebar-footer {
+  position: absolute;
+  left: 22px; right: 22px; top: 596px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(120, 86, 168, 0.22);
+}
+.made-by {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  line-height: 1;
+  background: linear-gradient(90deg, #ffe2fb 0%, #e8b8ff 45%, #c2a4ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
 
 /* ======================= MAIN / HEADER ======================= */
 
