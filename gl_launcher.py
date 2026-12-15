@@ -11,10 +11,13 @@
 from __future__ import annotations
 
 import ctypes
+import gc
 import json
 import math
 import os
+import queue
 import sys
+import threading
 import time
 
 import pyglet
@@ -112,6 +115,7 @@ _FONT_CACHE: dict = {}
 _TXT_CACHE: dict = {}
 _TEX_CACHE: dict = {}
 _IMG_CACHE: dict = {}
+_TEXT_LOCK = threading.Lock()
 
 
 # ------------------------------------------------------------------ утилиты
@@ -199,18 +203,28 @@ def _rounded(w, h, r, fill=None, top=None, bottom=None,
 
 
 def _glow(w, h, r, color, blur=18, alpha=80, pad=20):
-    w, h = max(1, int(w)), max(1, int(h))
-    canvas = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
-    ImageDraw.Draw(canvas).rounded_rectangle(
-        [pad, pad, pad + w - 1, pad + h - 1], radius=r,
-        fill=_rgba(color, alpha))
-    return canvas.filter(ImageFilter.GaussianBlur(blur))
+    key = ("glow", int(w), int(h), int(r), _rgba(color), int(blur),
+           int(alpha), int(pad))
+    cached = _IMG_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    def build():
+        ww, hh = max(1, int(w)), max(1, int(h))
+        canvas = Image.new("RGBA", (ww + pad * 2, hh + pad * 2),
+                           (0, 0, 0, 0))
+        ImageDraw.Draw(canvas).rounded_rectangle(
+            [pad, pad, pad + ww - 1, pad + hh - 1], radius=r,
+            fill=_rgba(color, alpha))
+        return canvas.filter(ImageFilter.GaussianBlur(blur))
+
+    return _cache_img(key, build)
 
 
 def _cache_img(key, builder):
     img = _IMG_CACHE.get(key)
     if img is None:
-        if len(_IMG_CACHE) > 1600:
+        if len(_IMG_CACHE) > 4096:
             _IMG_CACHE.clear()
             _TEX_CACHE.clear()
         img = builder()
@@ -266,6 +280,15 @@ def _text_image(text, size, color, weight="regular", tracking=0.0):
     cached = _TXT_CACHE.get(key)
     if cached is not None:
         return cached
+    # FreeType нельзя дергать из двух потоков: сборка текста — под локом
+    with _TEXT_LOCK:
+        cached = _TXT_CACHE.get(key)
+        if cached is not None:
+            return cached
+        return _build_text_image(key, text, size, col, weight, tracking)
+
+
+def _build_text_image(key, text, size, col, weight, tracking):
     font = _font(size, weight)
     try:
         ascent, descent = font.getmetrics()
@@ -298,7 +321,7 @@ def _text_image(text, size, color, weight="regular", tracking=0.0):
         right = min(image.width, bbox[2] + 1)
         if right > left:
             image = image.crop((left, 0, right, chh))
-    if len(_TXT_CACHE) > 1400:
+    if len(_TXT_CACHE) > 2400:
         _TXT_CACHE.clear()
     _TXT_CACHE[key] = image
     return image
@@ -440,7 +463,7 @@ def _icon_image(name, color, size=18):
     else:
         circle(0.5, 0.5, 0.36)
     image = image.resize((s, s), Image.LANCZOS)
-    if len(_IMG_CACHE) > 1600:
+    if len(_IMG_CACHE) > 4096:
         _IMG_CACHE.clear()
         _TEX_CACHE.clear()
     _IMG_CACHE[key] = image
@@ -691,6 +714,11 @@ class Launcher:
 
         self._bg = _background()
         self._ambient = self._make_ambient()
+        self._base_tex_cache = {}
+        self._warm_results = queue.Queue()
+        self._warm_thread = None
+        # фоновые страницы собираются, пока строится текущая
+        self._start_warm_worker()
         self.base_sprite = None
         self.base_prev = None
         self.base_t = 1.0
@@ -701,6 +729,14 @@ class Launcher:
         self._refresh(keep_fade=True)
         self.fade = 0.35
         self._update_hover()
+        self._drain_warm()
+        try:
+            gc.collect()
+            gc.freeze()
+            gc.disable()
+        except Exception:
+            pass
+        self._gc_at = time.time() + 4.0
 
         pyglet.clock.schedule_interval(self._update, 1 / 60.0)
         self.window.push_handlers(self)
@@ -765,22 +801,16 @@ class Launcher:
         except Exception:
             self.ipc = None
 
-    def _base_key(self):
-        state = self.state
-        hud = state.get("hud") or {}
+    @staticmethod
+    def _key_for(state: dict, preview_present: bool):
+        state = state or {}
         return (
-            self.page,
-            _bool(state.get("map_started")),
-            _bool(state.get("edit_mode")),
-            tuple(sorted((state.get("hotkeys") or {}).items())),
             str(state.get("version") or ""),
-            self._preview_present,
-            str(state.get("style") or "bars"),
-            str(state.get("position") or "caption"),
-            _bool(state.get("show_stats")),
-            _bool(hud.get("enabled")),
-            tuple(sorted((hud.get("stats") or {}).items())),
+            _bool(preview_present),
         )
+
+    def _base_key(self):
+        return self._key_for(self.state, self._preview_present)
 
     def _sync_state(self) -> None:
         fresh = _read_json(self.state_path)
@@ -789,7 +819,7 @@ class Launcher:
         present = os.path.isfile(self.preview_path)
         if present != self._preview_present:
             self._preview_present = present
-            self._build_base()
+            self._ensure_base()
             self._refresh(keep_fade=True)
         if fresh == self.state:
             return
@@ -797,30 +827,134 @@ class Launcher:
         port = fresh.get("ipc_port")
         if port and port != self.ipc_port:
             self._connect_ipc(int(port))
-        key = self._base_key()
-        if key != self._base_key_value:
-            self._base_key_value = key
-            self._build_base()
+        self._ensure_base()
         self._refresh(keep_fade=True)
 
     # -------------------------------------------------------- построение
-    def _build_base(self, crossfade: bool = False) -> None:
+    def _compose_base(self, page: str):
+        """Pillow-слой страницы (дорого, вызывается только при промахе кеша)."""
+        previous = self.page
+        self.page = page
         self.preview_box = None
-        canvas = self._bg.copy()
-        draw = ImageDraw.Draw(canvas)
-        self._draw_sidebar(canvas, draw)
-        self._draw_header(canvas, draw)
-        if self.page == "map":
-            self._draw_map(canvas, draw)
-        elif self.page == "stats":
-            self._draw_stats(canvas, draw)
-        elif self.page == "hud":
-            self._draw_hud(canvas, draw)
-        else:
-            self._draw_binds(canvas, draw)
-        sprite = pyglet.sprite.Sprite(_texture(canvas))
+        try:
+            canvas = self._bg.copy()
+            draw = ImageDraw.Draw(canvas)
+            self._draw_sidebar(canvas, draw)
+            self._draw_header(canvas, draw)
+            if page == "map":
+                self._draw_map(canvas, draw)
+            elif page == "stats":
+                self._draw_stats(canvas, draw)
+            elif page == "hud":
+                self._draw_hud(canvas, draw)
+            else:
+                self._draw_binds(canvas, draw)
+            return canvas
+        finally:
+            self.page = previous
+
+    def _base_texture(self, page: str):
+        key = (page, self._base_key())
+        texture = self._base_tex_cache.get(key)
+        if texture is None:
+            if len(self._base_tex_cache) > 12:
+                self._base_tex_cache.clear()
+            canvas = self._compose_base(page)
+            texture = _texture(canvas).get_texture()
+            self._base_tex_cache[key] = texture
+        return texture
+
+    def _base_sprite_for(self, page: str):
+        sprite = pyglet.sprite.Sprite(self._base_texture(page))
         sprite.x = 0
         sprite.y = 0
+        return sprite
+
+    def _invalidate_bases(self) -> None:
+        self._base_tex_cache.clear()
+        self._start_warm_worker()
+
+    def _ensure_base(self) -> None:
+        key = self._base_key()
+        if key == self._base_key_value:
+            return
+        self._invalidate_bases()
+        self._build_base()
+        self._base_key_value = key
+
+    def _start_warm_worker(self) -> None:
+        """Запускает фоновую сборку PIL-слоёв остальных страниц."""
+        try:
+            if self._warm_thread is not None and self._warm_thread.is_alive():
+                return
+            snapshot = json.loads(json.dumps(self.state)) if self.state else {}
+            preview = self._preview_present
+            pages = [p for p in ("map", "stats", "hud", "binds")
+                     if p != self.page]
+            thread = threading.Thread(target=self._warm_worker,
+                                      args=(pages, snapshot, preview),
+                                      daemon=True)
+            self._warm_thread = thread
+            thread.start()
+        except Exception:
+            pass
+
+    def _warm_worker(self, pages, snapshot, preview) -> None:
+        for page in pages:
+            try:
+                clone = object.__new__(type(self))
+                clone.state = snapshot
+                clone.page = page
+                clone._bg = self._bg
+                clone._preview_present = preview
+                clone.preview_box = None
+                canvas = Launcher._compose_base(clone, page)
+                self._warm_results.put((page, snapshot, preview, canvas))
+            except Exception:
+                continue
+
+    def _drain_warm(self, prewarm: bool = True) -> None:
+        """Поднимает готовые фоновые слои в текстуры (main thread)."""
+        while True:
+            try:
+                page, snapshot, preview, canvas = (
+                    self._warm_results.get_nowait())
+            except queue.Empty:
+                break
+            except Exception:
+                continue
+            try:
+                key = self._key_for(snapshot, preview)
+                if key != self._base_key():
+                    continue
+                if (page, key) not in self._base_tex_cache:
+                    self._base_tex_cache[(page, key)] = (
+                        _texture(canvas).get_texture())
+                    if (prewarm and not self.pressed and not self.dragging
+                            and page != self.page):
+                        self._prewarm_dynamic(page)
+            except Exception:
+                continue
+
+    def _prewarm_dynamic(self, page: str) -> None:
+        """Готовит текстуры динамики страницы (тексты/контролы)."""
+        saved = {rid: info["alpha"] for rid, info in self.overlays.items()}
+        current = self.page
+        self.page = page
+        try:
+            self._refresh(keep_fade=True)
+        except Exception:
+            pass
+        finally:
+            self.page = current
+        self._refresh(keep_fade=True)
+        for rid, alpha in saved.items():
+            info = self.overlays.get(rid)
+            if info is not None:
+                info["alpha"] = alpha
+
+    def _build_base(self, crossfade: bool = False) -> None:
+        sprite = self._base_sprite_for(self.page)
         if crossfade and self.base_sprite is not None:
             self.base_prev = self.base_sprite
             self.base_t = 0.0
@@ -835,6 +969,7 @@ class Launcher:
     def _switch_page(self, page: str) -> None:
         if page == self.page:
             return
+        self._drain_warm(prewarm=False)
         self.page = page
         self._build_base(crossfade=True)
         self._refresh()
@@ -891,14 +1026,6 @@ class Launcher:
         _draw_text_center(canvas, text, x + w / 2, y + h / 2, size,
                           text_color, weight)
 
-    def _bake_bar(self, canvas, x, top, w, ratio, color, h=8):
-        canvas.alpha_composite(
-            _rounded(w, h, h // 2, fill=(45, 35, 62)), (int(x), int(top)))
-        fw = max(6, int(round(w * max(0.0, min(1.0, ratio)))))
-        canvas.alpha_composite(
-            _rounded(fw, h, h // 2, top=_light(color, 0.30),
-                     bottom=color), (int(x), int(top)))
-
     # ----------------------------------------------------------- сайдбар
     def _draw_sidebar(self, canvas, draw):
         canvas.alpha_composite(_vgrad(SIDEBAR_W, H, (24, 17, 39),
@@ -947,11 +1074,6 @@ class Launcher:
                                (30, 336))
         _draw_text(canvas, "СОВЕТ", 50, 332, 9, (150, 132, 176),
                    "semibold", 1.5)
-        hotkeys = self.state.get("hotkeys") or {}
-        _draw_text(canvas, f"{key_label(hotkeys.get('settings', 'F10'))} — "
-                   "открыть лаунчер", 30, 358, 10, TEXT_SOFT)
-        _draw_text(canvas, f"{key_label(hotkeys.get('quit', 'F12'))} — "
-                   "выйти из приложения", 30, 382, 10, TEXT_SOFT)
         _draw_text(canvas, "Клавиши меняются в «Биндах»", 30, 408, 9.5,
                    (120, 108, 144))
 
@@ -1047,32 +1169,38 @@ class Launcher:
         canvas.alpha_composite(
             _rounded(44, 30, 9, top=(34, 26, 50), bottom=(25, 18, 40),
                      outline=(76, 56, 114, 130)), (x + 266, 566))
-        _draw_text_center(canvas, key_label(
-            (self.state.get("hotkeys") or {}).get("login", "F5")),
-            x + 288, 581, 9.5, TEXT_SOFT, "semibold")
-        _draw_text(canvas, f"Вход также по клавише "
-                   f"{key_label((self.state.get('hotkeys') or {}).get('login', 'F5'))}",
-                   x + 18, 618, 9.5, (116, 104, 138))
 
         # превью
         self._draw_preview_card(canvas, draw)
 
     def _draw_radar(self, canvas, cx, top, size):
+        pad = 24
+
+        def build():
+            art = Image.new("RGBA", (size + pad * 2, size + pad * 2),
+                            (0, 0, 0, 0))
+            art.alpha_composite(
+                _glow(size, size, size // 2, PINK, blur=30, alpha=42,
+                      pad=pad), (0, 0))
+            overlay = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            c = size / 2
+            for radius, alpha in ((size * 0.46, 70), (size * 0.31, 55),
+                                  (size * 0.16, 40)):
+                draw.ellipse([c - radius, c - radius, c + radius, c + radius],
+                             outline=(216, 130, 255, alpha), width=1)
+            draw.line([(c, 6), (c, size - 6)],
+                      fill=(216, 130, 255, 30), width=1)
+            draw.line([(6, c), (size - 6, c)],
+                      fill=(216, 130, 255, 30), width=1)
+            draw.ellipse([c - 3, c - 3, c + 3, c + 3],
+                         fill=(255, 220, 255, 220))
+            art.alpha_composite(overlay, (pad, pad))
+            return art
+
+        art = _cache_img(("radar", int(size)), build)
         canvas.alpha_composite(
-            _glow(size, size, size // 2, PINK, blur=30, alpha=42, pad=24),
-            (int(cx - size / 2 - 24), int(top + size / 2 - size / 2 - 24)))
-        overlay = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        c = size / 2
-        for radius, alpha in ((size * 0.46, 70), (size * 0.31, 55),
-                              (size * 0.16, 40)):
-            draw.ellipse([c - radius, c - radius, c + radius, c + radius],
-                         outline=(216, 130, 255, alpha), width=1)
-        draw.line([(c, 6), (c, size - 6)], fill=(216, 130, 255, 30), width=1)
-        draw.line([(6, c), (size - 6, c)], fill=(216, 130, 255, 30), width=1)
-        draw.ellipse([c - 3, c - 3, c + 3, c + 3], fill=(255, 220, 255, 220))
-        canvas.alpha_composite(
-            overlay, (int(cx - size / 2), int(top + size / 2 - size / 2)))
+            art, (int(cx - size / 2 - pad), int(top - pad)))
 
     def _draw_preview_card(self, canvas, draw):
         px, pw = PREVIEW_X, PREVIEW_W
@@ -1098,7 +1226,6 @@ class Launcher:
         _draw_text(canvas, "ГОРЯЧИЕ КЛАВИШИ", px + 18, 478, 8.5,
                    (126, 112, 150),
                    "semibold", 1.5)
-        hotkeys = self.state.get("hotkeys") or {}
         rows = (("toggle_visible", "Показать / скрыть", "F8"),
                 ("toggle_interactive", "Режим правки", "F9"),
                 ("big_map", "Большая карта", "M"),
@@ -1108,9 +1235,6 @@ class Launcher:
             canvas.alpha_composite(
                 _rounded(44, 22, 7, top=(36, 28, 54), bottom=(26, 19, 40),
                          outline=(78, 58, 118, 120)), (px + 18, y))
-            _draw_text_center(canvas, key_label(
-                hotkeys.get(action, default)), px + 40, y + 11, 9.5,
-                (216, 200, 246), "semibold")
             _draw_text(canvas, title, px + 72, y + 2, 10, TEXT_SOFT)
 
         _draw_text(canvas, "Клавиши меняются во вкладке «Бинды»",
@@ -1160,162 +1284,94 @@ class Launcher:
         self._draw_stats_side(canvas, draw)
 
     def _draw_stats_side(self, canvas, draw):
-        ratios = (0.78, 0.56, 0.9, 0.42)
-        state = self.state
         rx = RIGHT_X
         rw = RIGHT_W
         self._card(canvas, rx, 108, rw, H - 108 - 26, glow=CYAN, glow_a=40)
         self._card_title(canvas, rx + 18, 126, "ЦВЕТА СТАТОВ", CYAN)
         _draw_text(canvas, "Так статы выглядят на карте", rx + 18, 150, 9.5,
                    (150, 138, 176))
-        style = str(state.get("style") or "bars")
         for index, (key, label, short, color) in enumerate(STATS):
             y = 176 + index * 46
             canvas.alpha_composite(_dot_image(color, 10), (rx + 20, y + 2))
             _draw_text(canvas, label, rx + 38, y - 4, 11, TEXT_SOFT)
-            if style == "numbers":
-                _draw_text(canvas, f"{ratios[index] * 100:.0f}%",
-                           rx + rw - 18, y - 4, 11, TEXT,
-                           "semibold", align="right")
-            else:
-                self._bake_bar(canvas, rx + 150, y + 1, 100,
-                               ratios[index], color)
         draw.line([(rx + 18, 356), (rx + rw - 18, 356)],
                   fill=(64, 46, 98, 120), width=1)
         _draw_text(canvas, "ПРИМЕР НА КАРТЕ", rx + 18, 364, 8.5,
                    (126, 112, 150),
                    "semibold", 1.5)
-
-        map_box = (rx + 24, 386, rw - 48, 168)
-        self._draw_map_mock(canvas, map_box, accent=(250, 130, 255))
-        position = str(state.get("position") or "caption")
-        show = _bool(state.get("show_stats"))
-        chosen = [item for item in STATS
-                  if _bool((state.get("stats") or {}).get(item[0]))]
-        if not show:
-            _draw_text_center(canvas, "Статы скрыты", map_box[0] + map_box[2] / 2,
-                              map_box[1] + map_box[3] / 2 + 52, 9.5,
-                              (150, 138, 176), "semibold")
-            _draw_text(canvas, "Включите статы в левой панели",
-                       rx + 18, 570, 9.5, (150, 138, 176))
-        elif not chosen:
-            _draw_text_center(canvas, "Нет выбранных статов",
-                              map_box[0] + map_box[2] / 2,
-                              map_box[1] + map_box[3] / 2 + 52, 9.5,
-                              (150, 138, 176), "semibold")
-            _draw_text(canvas, "Отметьте статы в левой панели",
-                       rx + 18, 570, 9.5, (150, 138, 176))
-        elif position == "caption":
-            strip = (map_box[0] + 8, map_box[1] + map_box[3] - 44,
-                     map_box[2] - 16, 36)
-            self._draw_stat_strip(canvas, strip, compact=True)
-            _draw_text(canvas, "Статы рисуются прямо под картой",
-                       rx + 18, 564, 9.5, (150, 138, 176))
-            _draw_text(canvas, "Формат: полоски или цифры",
-                       rx + 18, 586, 9.5, (150, 138, 176))
-            _draw_text(canvas, "Включается в левой панели",
-                       rx + 18, 608, 9.5, (150, 138, 176))
-        else:
-            strip = (map_box[0] + 8, 562, map_box[2] - 16, 52)
-            self._draw_stat_strip(canvas, strip, compact=False)
-            _draw_text(canvas, "Панель появляется отдельным блоком",
-                       rx + 18, 622, 9.5, (150, 138, 176))
-
-    def _draw_stat_strip(self, canvas, box, compact=True):
-        x, y, w, h = box
-        ratios = (0.78, 0.56, 0.9, 0.42)
-        canvas.alpha_composite(
-            _rounded(w, h, 10, fill=(13, 12, 22), outline=(58, 44, 86, 120)),
-            (int(x), int(y)))
-        style = str(self.state.get("style") or "bars")
-        stats = self.state.get("stats") or {}
-        rows = [item for item in STATS if _bool(stats.get(item[0]))]
-        if compact:
-            for index, (key, label, short, color) in enumerate(rows[:4]):
-                col = index % 2
-                row = index // 2
-                cx = x + 10 + col * (w / 2 - 2)
-                cy = y + 8 + row * 14
-                if style == "numbers":
-                    _draw_text(canvas, short, cx, cy - 1, 7.5, color,
-                               "semibold")
-                    _draw_text(canvas, f"{ratios[index] * 100:.0f}%",
-                               cx + w / 2 - 22, cy - 1, 7.5,
-                               (220, 212, 236), "semibold", align="right")
-                else:
-                    _draw_text(canvas, short, cx, cy - 1, 7.5, color,
-                               "semibold")
-                    self._bake_bar(canvas, cx + 20, cy + 1,
-                                   w / 2 - 56, ratios[index], color, h=5)
-        else:
-            for index, (key, label, short, color) in enumerate(rows[:4]):
-                cy = y + 8 + index * 12
-                _draw_text(canvas, short, x + 10, cy - 2, 7.5, color,
-                           "semibold")
-                if style == "numbers":
-                    _draw_text(canvas, f"{ratios[index] * 100:.0f}%",
-                               x + w - 12, cy - 2, 7.5,
-                               (220, 212, 236), "semibold", align="right")
-                else:
-                    self._bake_bar(canvas, x + 26, cy, w - 74,
-                                   ratios[index], color, h=5)
+        self._draw_map_mock(canvas, (rx + 24, 386, rw - 48, 168),
+                            accent=(250, 130, 255))
 
     def _draw_map_mock(self, canvas, box, accent=ACCENT):
         x, y, w, h = box
-        canvas.alpha_composite(
-            _rounded(w, h, 12, top=(15, 20, 25), bottom=(9, 13, 18),
-                     outline=(58, 46, 86, 130)), (int(x), int(y)))
-        overlay = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        # «суша» — несколько мягких пятен
-        land = ((0.04, 0.16, 0.52, 0.60), (0.44, 0.10, 0.96, 0.54),
-                (0.22, 0.50, 0.78, 0.96), (0.00, 0.62, 0.38, 1.02),
-                (0.62, 0.58, 1.02, 0.94))
-        for index, (x0, y0, x1, y1) in enumerate(land):
-            draw.ellipse([x0 * w, y0 * h, x1 * w, y1 * h],
-                         fill=(44, 70, 55, 110))
-        overlay = overlay.filter(ImageFilter.GaussianBlur(5))
-        draw = ImageDraw.Draw(overlay)
-        for gx in range(1, 4):
-            draw.line([(w * gx / 4, 0), (w * gx / 4, h)],
-                      fill=(120, 108, 150, 22), width=1)
-        for gy in range(1, 3):
-            draw.line([(0, h * gy / 3), (w, h * gy / 3)],
-                      fill=(120, 108, 150, 22), width=1)
-        draw.ellipse([w * 0.52, h * 0.40, w * 0.52 + 8, h * 0.40 + 8],
-                     fill=(64, 226, 255, 255))
-        draw.ellipse([w * 0.52 - 4, h * 0.40 - 4, w * 0.52 + 12, h * 0.40 + 12],
-                     outline=(64, 226, 255, 110), width=1)
-        # метки друзей
-        for mx, my in ((0.22, 0.34), (0.74, 0.62), (0.36, 0.78)):
-            draw.ellipse([mx * w - 2.5, my * h - 2.5, mx * w + 2.5,
-                          my * h + 2.5], fill=(142, 240, 130, 210))
-        canvas.alpha_composite(overlay, (int(x), int(y)))
+        w, h = int(w), int(h)
+
+        def build():
+            art = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            art.alpha_composite(
+                _rounded(w, h, 12, top=(15, 20, 25), bottom=(9, 13, 18),
+                         outline=(58, 46, 86, 130)), (0, 0))
+            overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            # «суша» — несколько мягких пятен
+            land = ((0.04, 0.16, 0.52, 0.60), (0.44, 0.10, 0.96, 0.54),
+                    (0.22, 0.50, 0.78, 0.96), (0.00, 0.62, 0.38, 1.02),
+                    (0.62, 0.58, 1.02, 0.94))
+            for x0, y0, x1, y1 in land:
+                draw.ellipse([x0 * w, y0 * h, x1 * w, y1 * h],
+                             fill=(44, 70, 55, 110))
+            overlay = overlay.filter(ImageFilter.GaussianBlur(5))
+            draw = ImageDraw.Draw(overlay)
+            for gx in range(1, 4):
+                draw.line([(w * gx / 4, 0), (w * gx / 4, h)],
+                          fill=(120, 108, 150, 22), width=1)
+            for gy in range(1, 3):
+                draw.line([(0, h * gy / 3), (w, h * gy / 3)],
+                          fill=(120, 108, 150, 22), width=1)
+            draw.ellipse([w * 0.52, h * 0.40, w * 0.52 + 8, h * 0.40 + 8],
+                         fill=(64, 226, 255, 255))
+            draw.ellipse([w * 0.52 - 4, h * 0.40 - 4,
+                          w * 0.52 + 12, h * 0.40 + 12],
+                         outline=(64, 226, 255, 110), width=1)
+            # метки друзей
+            for mx, my in ((0.22, 0.34), (0.74, 0.62), (0.36, 0.78)):
+                draw.ellipse([mx * w - 2.5, my * h - 2.5, mx * w + 2.5,
+                              my * h + 2.5], fill=(142, 240, 130, 210))
+            art.alpha_composite(overlay, (0, 0))
+            return art
+
+        art = _cache_img(("mapmock", w, h), build)
+        canvas.alpha_composite(art, (int(x), int(y)))
 
     def _draw_tiles(self, canvas, x, y, total_w):
         """4 плитки 2x2 (статы / HUD)."""
         tile_w = (total_w - 16) // 2
         tile_h = 78
-        st = self.state
-        stats = st.get("stats") if self.page == "stats" else (
-            (st.get("hud") or {}).get("stats"))
-        stats = stats or {}
         for index, (key, label, short, color) in enumerate(STATS):
             col = index % 2
             row = index // 2
             tx = x + col * (tile_w + 16)
             ty = y + row * (tile_h + 14)
-            canvas.alpha_composite(
-                _glow(tile_w, tile_h, 14, color, blur=12, alpha=30, pad=16),
-                (tx - 16, ty - 16))
-            canvas.alpha_composite(
-                _rounded(tile_w, tile_h, 14, top=TILE_TOP, bottom=TILE_BOTTOM,
-                         outline=TILE_STROKE), (tx, ty))
-            canvas.alpha_composite(_icon_image("spark", color, 16),
-                                   (tx + 14, ty + 16))
-            _draw_text(canvas, label, tx + 40, ty + 12, 12, TEXT)
-            _draw_text(canvas, short, tx + tile_w - 86, ty + 15, 9,
-                       _mix(color, (255, 255, 255), 0.35), "semibold")
+
+            def build(label=label, short=short, color=color):
+                art = Image.new("RGBA", (tile_w + 32, tile_h + 32),
+                                (0, 0, 0, 0))
+                art.alpha_composite(
+                    _glow(tile_w, tile_h, 14, color, blur=12, alpha=30,
+                          pad=16), (0, 0))
+                art.alpha_composite(
+                    _rounded(tile_w, tile_h, 14, top=TILE_TOP,
+                             bottom=TILE_BOTTOM, outline=TILE_STROKE),
+                    (16, 16))
+                art.alpha_composite(_icon_image("spark", color, 16),
+                                    (30, 32))
+                _draw_text(art, label, 56, 28, 12, TEXT)
+                _draw_text(art, short, tile_w - 70, 31, 9,
+                           _mix(color, (255, 255, 255), 0.35), "semibold")
+                return art
+
+            art = _cache_img(("tileart", index, tile_w, tile_h), build)
+            canvas.alpha_composite(art, (tx - 16, ty - 16))
 
     # ---------------------------------------------------------------- HUD
     def _draw_hud(self, canvas, draw):
@@ -1346,9 +1402,6 @@ class Launcher:
         self._draw_hud_side(canvas, draw)
 
     def _draw_hud_side(self, canvas, draw):
-        hud = self.state.get("hud") or {}
-        stats = hud.get("stats") or {}
-        enabled = _bool(hud.get("enabled"))
         rx = RIGHT_X
         rw = RIGHT_W
         self._card(canvas, rx, 108, rw, H - 108 - 26, glow=ACCENT, glow_a=40)
@@ -1363,44 +1416,49 @@ class Launcher:
 
     def _draw_game_backdrop(self, canvas, box):
         x, y, w, h = box
-        canvas.alpha_composite(
-            _rounded(w, h, 14, top=(14, 15, 20), bottom=(8, 9, 13),
-                     outline=(74, 58, 106, 120)), (int(x), int(y)))
-        overlay = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        # земля / горизонт
-        draw.rectangle([0, h * 0.60, w, h], fill=(16, 22, 20, 170))
-        draw.line([(0, h * 0.60), (w, h * 0.60)],
-                  fill=(126, 160, 140, 30), width=1)
-        for shape in ((0.02, 0.64, 0.40, 1.02), (0.24, 0.52, 0.68, 0.90),
-                      (0.60, 0.70, 1.02, 1.04), (0.52, 0.40, 0.90, 0.62),
-                      (0.16, 0.30, 0.44, 0.46)):
-            draw.ellipse([shape[0] * w, shape[1] * h, shape[2] * w,
-                          shape[3] * h], fill=(30, 44, 36, 105))
-        overlay = overlay.filter(ImageFilter.GaussianBlur(7))
-        draw = ImageDraw.Draw(overlay)
-        # линии сетки
-        for gx in range(1, 4):
-            draw.line([(w * gx / 4, 0), (w * gx / 4, h)],
-                      fill=(150, 130, 190, 16), width=1)
-        for gy in range(1, 4):
-            draw.line([(0, h * gy / 4), (w, h * gy / 4)],
-                      fill=(150, 130, 190, 16), width=1)
-        # лёгкий туман и прицел по центру
-        draw.line([(w / 2 - 13, h / 2), (w / 2 + 13, h / 2)],
-                  fill=(255, 255, 255, 46), width=1)
-        draw.line([(w / 2, h / 2 - 13), (w / 2, h / 2 + 13)],
-                  fill=(255, 255, 255, 46), width=1)
-        draw.ellipse([w / 2 - 7, h / 2 - 7, w / 2 + 7, h / 2 + 7],
-                     outline=(255, 255, 255, 34), width=1)
-        canvas.alpha_composite(overlay, (int(x), int(y)))
-        # мягкая виньетка по краям
-        vignette = Image.new("RGBA", (int(w), int(h)), (0, 0, 0, 0))
-        ImageDraw.Draw(vignette).rounded_rectangle(
-            [-6, -6, w + 5, h + 5], radius=16,
-            outline=(0, 0, 0, 120), width=10)
-        canvas.alpha_composite(
-            vignette.filter(ImageFilter.GaussianBlur(4)), (int(x), int(y)))
+        w, h = int(w), int(h)
+
+        def build():
+            art = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            art.alpha_composite(
+                _rounded(w, h, 14, top=(14, 15, 20), bottom=(8, 9, 13),
+                         outline=(74, 58, 106, 120)), (0, 0))
+            overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            # земля / горизонт
+            draw.rectangle([0, h * 0.60, w, h], fill=(16, 22, 20, 170))
+            draw.line([(0, h * 0.60), (w, h * 0.60)],
+                      fill=(126, 160, 140, 30), width=1)
+            for shape in ((0.02, 0.64, 0.40, 1.02), (0.24, 0.52, 0.68, 0.90),
+                          (0.60, 0.70, 1.02, 1.04), (0.52, 0.40, 0.90, 0.62),
+                          (0.16, 0.30, 0.44, 0.46)):
+                draw.ellipse([shape[0] * w, shape[1] * h, shape[2] * w,
+                              shape[3] * h], fill=(30, 44, 36, 105))
+            overlay = overlay.filter(ImageFilter.GaussianBlur(7))
+            draw = ImageDraw.Draw(overlay)
+            for gx in range(1, 4):
+                draw.line([(w * gx / 4, 0), (w * gx / 4, h)],
+                          fill=(150, 130, 190, 16), width=1)
+            for gy in range(1, 4):
+                draw.line([(0, h * gy / 4), (w, h * gy / 4)],
+                          fill=(150, 130, 190, 16), width=1)
+            draw.line([(w / 2 - 13, h / 2), (w / 2 + 13, h / 2)],
+                      fill=(255, 255, 255, 46), width=1)
+            draw.line([(w / 2, h / 2 - 13), (w / 2, h / 2 + 13)],
+                      fill=(255, 255, 255, 46), width=1)
+            draw.ellipse([w / 2 - 7, h / 2 - 7, w / 2 + 7, h / 2 + 7],
+                         outline=(255, 255, 255, 34), width=1)
+            art.alpha_composite(overlay, (0, 0))
+            vignette = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            ImageDraw.Draw(vignette).rounded_rectangle(
+                [-6, -6, w + 5, h + 5], radius=16,
+                outline=(0, 0, 0, 120), width=10)
+            art.alpha_composite(
+                vignette.filter(ImageFilter.GaussianBlur(4)), (0, 0))
+            return art
+
+        art = _cache_img(("gbackdrop", w, h), build)
+        canvas.alpha_composite(art, (int(x), int(y)))
 
     # -------------------------------------------------------------- бинды
     BINDS_LEFT = (
@@ -1420,7 +1478,6 @@ class Launcher:
     )
 
     def _draw_binds(self, canvas, draw):
-        hotkeys = self.state.get("hotkeys") or {}
         x = CONTENT_X
         cw = CARD_W
         self._card(canvas, x, 108, cw, 404, glow=ACCENT, glow_a=52)
@@ -1429,10 +1486,7 @@ class Launcher:
                    x + 18, 150, 9.5, (150, 138, 176))
         for index, (action, title, default) in enumerate(self.BINDS_LEFT):
             y = 176 + index * 56
-            canvas.alpha_composite(
-                _rounded(cw - 36, 44, 12, top=(30, 22, 49),
-                         bottom=(23, 17, 38), outline=(66, 48, 98, 100)),
-                (x + 18, y))
+            canvas.alpha_composite(self._bind_row_bg(cw - 36), (x + 18, y))
             _draw_text(canvas, title, x + 34, y + 12, 11.5, TEXT)
 
         rx = RIGHT_X
@@ -1443,10 +1497,7 @@ class Launcher:
                    9.5, (150, 138, 176))
         for index, (action, title, default) in enumerate(self.BINDS_RIGHT):
             y = 176 + index * 56
-            canvas.alpha_composite(
-                _rounded(rw - 36, 44, 12, top=(30, 22, 49),
-                         bottom=(23, 17, 38), outline=(66, 48, 98, 100)),
-                (rx + 18, y))
+            canvas.alpha_composite(self._bind_row_bg(rw - 36), (rx + 18, y))
             _draw_text(canvas, title, rx + 34, y + 12, 11.5, TEXT)
         _draw_text(canvas, "Esc — очистить назначение.", rx + 18, 470, 9.5,
                    (126, 112, 150))
@@ -1457,6 +1508,13 @@ class Launcher:
                    "подсветится.", x + 18, 572, 10, TEXT_SOFT)
         _draw_text(canvas, "2. Нажмите нужную клавишу на клавиатуре. "
                    "Изменения применяются сразу.", x + 18, 596, 10, TEXT_SOFT)
+
+    def _bind_row_bg(self, w):
+        def build():
+            return _rounded(w, 44, 12, top=(30, 22, 49),
+                            bottom=(23, 17, 38), outline=(66, 48, 98, 100))
+
+        return _cache_img(("bindrow", int(w)), build)
 
     # ------------------------------------------------------------ динамика
     def _label(self, text, x, top, size, color, weight="regular",
@@ -1552,7 +1610,8 @@ class Launcher:
         return sprite
 
     def _hit(self, x, y, w, h, action, data=None, radius=12, color=ACCENT,
-             hover=26, press=44, overlay=True, pulse=False):
+             hover=26, press=44, overlay=True, pulse=False,
+             overlay_rect=None):
         data = data or {}
         serial = {key: value for key, value in data.items()
                   if isinstance(value, (str, int, float, bool)) or value is None}
@@ -1561,10 +1620,20 @@ class Launcher:
                  "action": action, "data": data}
         self.widgets.append(entry)
         if overlay:
-            key = ("ov", int(w), int(h), int(radius), _rgba(color))
-            sprite = _sprite(key, lambda: _rounded(w, h, radius, fill=color))
-            sprite.x = int(round(x))
-            sprite.y = int(round(H - y - h))
+            ox, oy, ow_, oh_, orad = overlay_rect or (x, y, w, h, radius)
+            ow_i, oh_i = int(round(ow_)), int(round(oh_))
+            orad_i = int(round(orad))
+            key = ("ov", ow_i, oh_i, orad_i, _rgba(color))
+
+            def build_overlay():
+                base = _rounded(ow_i, oh_i, orad_i, fill=color)
+                ring = _rounded(ow_i, oh_i, orad_i,
+                                outline=(255, 255, 255, 120), ow=1.2)
+                return Image.alpha_composite(base, ring)
+
+            sprite = _sprite(key, build_overlay)
+            sprite.x = int(round(ox))
+            sprite.y = int(round(H - oy - oh_i))
             info = {"spr": sprite, "alpha": 0.0, "hover": hover,
                     "press": press, "pulse": pulse}
             previous = self._prev_overlays.get(rid)
@@ -1700,8 +1769,15 @@ class Launcher:
                     status["server_color"], "semibold")
 
         # карточка совета -> бинды
-        self._hit(16, 326, 200, 112, "page", {"page": "binds"}, radius=14,
+        self._hit(16, 326, 200, 118, "page", {"page": "binds"}, radius=14,
                   color=WHITE, hover=10, press=20)
+        hotkeys = self.state.get("hotkeys") or {}
+        self._label(
+            f"{key_label(hotkeys.get('settings', 'F10'))} — открыть лаунчер",
+            30, 358, 10, TEXT_SOFT)
+        self._label(
+            f"{key_label(hotkeys.get('quit', 'F12'))} — выйти из приложения",
+            30, 382, 10, TEXT_SOFT)
 
         # чипы в шапке
         self._dot(656, 39, status["game_color"], 8)
@@ -1779,6 +1855,21 @@ class Launcher:
         self._icon("steam", (170, 242, 252), 18, x + 36, 572)
         self._label_c("Войти через Steam", x + 146, 581, 11.5,
                       (232, 250, 255), "semibold")
+        hotkeys = self.state.get("hotkeys") or {}
+        login_key = key_label(hotkeys.get("login", "F5"))
+        self._label_c(login_key, x + 288, 581, 9.5, TEXT_SOFT, "semibold")
+        self._label(f"Вход также по клавише {login_key}", x + 18, 618, 9.5,
+                    (116, 104, 138))
+        # подписи клавиш в футере превью
+        preview_rows = (("toggle_visible", "F8"),
+                        ("toggle_interactive", "F9"),
+                        ("big_map", "M"),
+                        ("settings", "F10"))
+        for index, (action, default) in enumerate(preview_rows):
+            y = 500 + index * 26
+            self._label_c(key_label(hotkeys.get(action, default)),
+                          PREVIEW_X + 40, y + 11, 9.5,
+                          (216, 200, 246), "semibold")
 
         if self._preview_present:
             live = self._dot(PREVIEW_X + PREVIEW_W - 62, 126,
@@ -1828,6 +1919,89 @@ class Launcher:
         self._hit(x + 18, 584, 530, 48, "set_show_stats", radius=12,
                   color=WHITE, hover=12, press=22)
         self._toggle("show_stats", x + 504, 594, show)
+        self._dyn_stats_side()
+
+    def _dyn_stats_side(self):
+        state = self.state
+        rx = RIGHT_X
+        rw = RIGHT_W
+        ratios = (0.78, 0.56, 0.9, 0.42)
+        style = str(state.get("style") or "bars")
+        for index, (key, label, short, color) in enumerate(STATS):
+            y = 176 + index * 46
+            if style == "numbers":
+                self._label(f"{ratios[index] * 100:.0f}%",
+                            rx + rw - 18, y - 4, 11, TEXT,
+                            "semibold", align="right")
+            else:
+                self._bar(rx + 150, y + 1, 100, ratios[index], color, h=8)
+
+        map_x, map_y, map_w, map_h = rx + 24, 386, rw - 48, 168
+        position = str(state.get("position") or "caption")
+        show = _bool(state.get("show_stats"))
+        chosen = [item for item in STATS
+                  if _bool((state.get("stats") or {}).get(item[0]))]
+        if not show:
+            self._label_c("Статы скрыты", map_x + map_w / 2,
+                          map_y + map_h / 2 + 52, 9.5,
+                          (150, 138, 176), "semibold")
+            self._label("Включите статы в левой панели", rx + 18, 570, 9.5,
+                        (150, 138, 176))
+        elif not chosen:
+            self._label_c("Нет выбранных статов", map_x + map_w / 2,
+                          map_y + map_h / 2 + 52, 9.5,
+                          (150, 138, 176), "semibold")
+            self._label("Отметьте статы в левой панели", rx + 18, 570, 9.5,
+                        (150, 138, 176))
+        elif position == "caption":
+            self._dyn_stat_strip(map_x + 8, map_y + map_h - 44,
+                                 map_w - 16, 36, compact=True)
+            self._label("Статы рисуются прямо под картой", rx + 18, 564,
+                        9.5, (150, 138, 176))
+            self._label("Формат: полоски или цифры", rx + 18, 586, 9.5,
+                        (150, 138, 176))
+            self._label("Включается в левой панели", rx + 18, 608, 9.5,
+                        (150, 138, 176))
+        else:
+            self._dyn_stat_strip(map_x + 8, 562, map_w - 16, 52,
+                                 compact=False)
+            self._label("Панель появляется отдельным блоком", rx + 18, 622,
+                        9.5, (150, 138, 176))
+
+    def _dyn_stat_strip(self, x, y, w, h, compact=True):
+        ratios = (0.78, 0.56, 0.9, 0.42)
+        style = str(self.state.get("style") or "bars")
+        stats = self.state.get("stats") or {}
+        rows = [item for item in STATS if _bool(stats.get(item[0]))]
+        w_i, h_i = int(round(w)), int(round(h))
+        self._ctrl(("dynstrip", w_i, h_i),
+                   lambda: _rounded(w_i, h_i, 10, fill=(13, 12, 22),
+                                    outline=(58, 44, 86, 120)),
+                   x, y)
+        if compact:
+            for index, (key, label, short, color) in enumerate(rows[:4]):
+                col = index % 2
+                row = index // 2
+                cx = x + 10 + col * (w / 2 - 2)
+                cy = y + 8 + row * 14
+                self._label(short, cx, cy - 1, 7.5, color, "semibold")
+                if style == "numbers":
+                    self._label(f"{ratios[index] * 100:.0f}%",
+                                cx + w / 2 - 22, cy - 1, 7.5,
+                                (220, 212, 236), "semibold", align="right")
+                else:
+                    self._bar(cx + 20, cy + 1, w / 2 - 56,
+                              ratios[index], color, h=5)
+        else:
+            for index, (key, label, short, color) in enumerate(rows[:4]):
+                cy = y + 8 + index * 12
+                self._label(short, x + 10, cy - 2, 7.5, color, "semibold")
+                if style == "numbers":
+                    self._label(f"{ratios[index] * 100:.0f}%",
+                                x + w - 12, cy - 2, 7.5,
+                                (220, 212, 236), "semibold", align="right")
+                else:
+                    self._bar(x + 26, cy, w - 74, ratios[index], color, h=5)
 
     def _dynamic_hud(self):
         state = self.state
@@ -1983,7 +2157,7 @@ class Launcher:
                    px, py)
         self._label_c(text, px + pill_w / 2, py + pill_h / 2, 11,
                       WHITE if capturing else (226, 210, 250), "semibold")
-        self._hit(px, py - 2, pill_w, pill_h + 4, "bind", {"key": action},
+        self._hit(px, py, pill_w, pill_h, "bind", {"key": action},
                   radius=10, color=PINK if capturing else ACCENT,
                   hover=46 if capturing else 28, press=64,
                   pulse=capturing)
@@ -2055,12 +2229,12 @@ class Launcher:
         if now - self.topmost_at > 1.0:
             self.topmost_at = now
             self._topmost()
-        if now - self.started > 8:
+        if now - self.started > 4:
             try:
                 fresh = os.path.getmtime(self.state_path)
             except Exception:
                 fresh = 0.0
-            if now - fresh > 8:
+            if now - fresh > 4:
                 self.close()
                 return
         if now - self.command_at > 0.1:
@@ -2071,6 +2245,18 @@ class Launcher:
             if self._preview_present:
                 self._load_preview()
 
+        # поднимаем готовые фоновые слои страниц (дешёвая операция)
+        self._drain_warm()
+
+        # ручной GC на простое, чтобы не ловить паузы на клике/переключении
+        if (now - self._gc_at > 4.0 and self.fade >= 1.0
+                and not self.pressed and not self.dragging):
+            self._gc_at = now
+            try:
+                gc.collect()
+            except Exception:
+                pass
+
         if self.fade < 1.0:
             self.fade = min(1.0, self.fade + dt * 5.0)
             for sprite in self.ctrl + self.texts:
@@ -2080,7 +2266,7 @@ class Launcher:
                 self.preview_sprite.opacity = int(255 * self.fade)
 
         if self.base_prev is not None:
-            self.base_t = min(1.0, self.base_t + dt * 5.0)
+            self.base_t = min(1.0, self.base_t + dt * 7.5)
             ease = self.base_t * self.base_t * (3 - 2 * self.base_t)
             self.base_sprite.opacity = int(255 * ease)
             if self.base_t >= 1.0:
@@ -2287,10 +2473,8 @@ class Launcher:
 
         self._after_state_change(previous_key)
 
-    def _after_state_change(self, previous_key) -> None:
-        key = self._base_key()
-        if key != previous_key:
-            self._build_base()
+    def _after_state_change(self, previous_key=None) -> None:
+        self._ensure_base()
         self._refresh(keep_fade=True)
 
     def _slider_drag(self, mouse_x: int) -> None:

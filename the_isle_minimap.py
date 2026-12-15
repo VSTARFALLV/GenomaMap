@@ -463,7 +463,7 @@ class Config:
 # Оверлей
 # --------------------------------------------------------------------------- #
 
-CAPTION_H = 26
+CAPTION_H = 36
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -1398,9 +1398,9 @@ class MinimapOverlay:
     MAX_ZOOM = 20.0
     ZOOM_STEP = 1.3
     STATS = (
-        ("health", "HP", "#4ade80"),
-        ("stamina", "ST", "#38bdf8"),
-        ("thirst", "W", "#60a5fa"),
+        ("health", "HP", "#ff6b81"),
+        ("stamina", "ST", "#4ade80"),
+        ("thirst", "W", "#22d3ee"),
         ("hunger", "F", "#fbbf24"),
     )
 
@@ -1552,7 +1552,7 @@ class MinimapOverlay:
         if self.ui.get("position") != "panel":
             return 0
         count = len(self._selected_stats())
-        return count * 16 + 8 if count else 0
+        return count * 26 + 12 if count else 0
 
     def _win_height(self) -> int:
         if not self.ui.get("show_stats", True):
@@ -2233,26 +2233,6 @@ class MinimapOverlay:
         c.create_oval(x - r - 2, y - r - 2, x + r + 2, y + r + 2, outline="#00e5ff", width=1)
         c.create_oval(x - r, y - r, x + r, y + r, fill="#00e5ff", outline="#ffffff", width=1)
 
-    def _draw_caption(self) -> None:
-        c = self.canvas
-        if not self.ui.get("show_stats", True):
-            return
-        if self.ui.get("position") == "panel":
-            y0 = self.size
-            c.create_rectangle(0, y0, self.size, self._win_height(),
-                               fill="#10161d", outline="")
-            for i, (key, label, color) in enumerate(self._selected_stats()):
-                self._draw_stat_row(y0 + 4 + i * 16, key, label, color)
-            c.create_text(self.size - 8, self.size - 6, anchor="se", text="F9",
-                          fill="#5f7285", font=self.font_hint)
-            return
-        top = self.size
-        c.create_rectangle(0, top, self.size, top + CAPTION_H, fill="#10161d", outline="")
-        if self.ui.get("position") == "caption":
-            self._draw_stats_compact(top, CAPTION_H)
-        c.create_text(self.size - 8, top + CAPTION_H / 2, anchor="e", text="F9",
-                      fill="#5f7285", font=self.font_hint)
-
     def _stat_value(self, key: str) -> Optional[float]:
         if not self.vitals:
             return None
@@ -2267,51 +2247,83 @@ class MinimapOverlay:
             value /= 100.0
         return min(max(value, 0.0), 1.0)
 
+    def _round_bar(self, x0: float, y0: float, x1: float, y1: float,
+                   fill: str) -> None:
+        r = max(1.0, (y1 - y0) / 2)
+        c = self.canvas
+        c.create_oval(x0, y0, x0 + 2 * r, y1, fill=fill, outline="")
+        c.create_oval(x1 - 2 * r, y0, x1, y1, fill=fill, outline="")
+        c.create_rectangle(x0 + r, y0, x1 - r, y1, fill=fill, outline="")
+
+    def _draw_caption(self) -> None:
+        if not self.ui.get("show_stats", True):
+            return
+        c = self.canvas
+        if self.ui.get("position") == "panel":
+            y0 = self.size
+            height = self._panel_height()
+            c.create_rectangle(0, y0, self.size, y0 + height,
+                               fill="#0d0a18", outline="")
+            c.create_line(0, y0, self.size, y0, fill="#3a2a55")
+            for index, (key, label, color) in enumerate(
+                    self._selected_stats()):
+                self._draw_stat_row(y0 + 8 + index * 26, key, label, color)
+            c.create_text(self.size - 8, self.size - 6, anchor="se",
+                          text="F9", fill="#5f7285", font=self.font_hint)
+            return
+        top = self.size
+        c.create_rectangle(0, top, self.size, top + CAPTION_H,
+                           fill="#0d0a18", outline="")
+        c.create_line(0, top, self.size, top, fill="#3a2a55")
+        self._draw_stats_compact(top, CAPTION_H)
+        c.create_text(self.size - 8, top + CAPTION_H / 2, anchor="e",
+                      text="F9", fill="#5f7285", font=self.font_hint)
+
     def _draw_stats_compact(self, top: float, height: float) -> None:
         stats = self._selected_stats()
         if not stats:
             return
         c = self.canvas
-        area = max(40.0, self.size - 34.0)
+        area = max(40.0, self.size - 10.0)
         item_w = area / len(stats)
-        cy = top + height / 2
-        for i, (key, label, color) in enumerate(stats):
-            x = 4 + i * item_w
-            c.create_text(x, cy, anchor="w", text=label, fill="#9fb3c6",
-                          font=self.font_grid)
-            pct = "—"
+        for index, (key, label, color) in enumerate(stats):
+            x = 4 + index * item_w
             value = self._stat_value(key)
-            if value is not None:
-                pct = f"{int(round(value * 100))}%"
-            pct_x = x + item_w - 4
-            c.create_text(pct_x, cy, anchor="e", text=pct, fill="#d7e2ee",
-                          font=self.font_grid)
-            bx = x + 16
-            bw = max(6.0, pct_x - 22 - bx)
-            c.create_rectangle(bx, cy - 3, bx + bw, cy + 3, fill="#1b2530", outline="")
+            pct = "—" if value is None else f"{int(round(value * 100))}%"
+            cy = top + 10
+            c.create_oval(x, cy - 3, x + 7, cy + 4, fill=color, outline="")
+            c.create_text(x + 11, cy, anchor="w", text=label,
+                          fill="#c8c0da", font=self.font_grid)
+            c.create_text(x + item_w - 4, cy, anchor="e", text=pct,
+                          fill="#f0ecff", font=self.font_grid)
+            bx = x + 9
+            bw = max(8.0, item_w - 18.0)
+            by = top + 22
+            self._round_bar(bx, by, bx + bw, by + 6, "#2a2038")
             if value:
-                c.create_rectangle(bx, cy - 3, bx + bw * value, cy + 3,
-                                   fill=color, outline="")
+                self._round_bar(bx, by, bx + max(7.0, bw * value), by + 6,
+                                color)
 
-    def _draw_stat_row(self, y: float, key: str, label: str, color: str) -> None:
+    def _draw_stat_row(self, y: float, key: str, label: str,
+                       color: str) -> None:
         c = self.canvas
         style = str(self.ui.get("style") or "bars")
-        c.create_text(8, y + 6, anchor="w", text=label, fill="#9fb3c6",
-                      font=self.font_hint)
         value = self._stat_value(key)
-        x0 = 40.0
-        width = max(30.0, self.size - x0 - 48.0)
         pct = "—" if value is None else f"{int(round(value * 100))}%"
+        cy = y + 10
+        c.create_oval(8, cy - 3, 15, cy + 4, fill=color, outline="")
+        c.create_text(20, cy, anchor="w", text=label, fill="#c8c0da",
+                      font=self.font_hint)
+        c.create_text(self.size - 34, cy, anchor="e", text=pct,
+                      fill="#f0ecff", font=self.font_grid)
         if style == "numbers":
-            c.create_text(x0, y + 6, anchor="w", text=pct, fill="#e8f4ff",
-                          font=self.font_cap)
             return
-        c.create_rectangle(x0, y + 3, x0 + width, y + 9, fill="#1b2530", outline="")
+        bx = 20.0
+        bw = max(24.0, self.size - bx - 42.0)
+        by = y + 17
+        self._round_bar(bx, by, bx + bw, by + 6, "#2a2038")
         if value:
-            c.create_rectangle(x0, y + 3, x0 + width * value, y + 9,
-                               fill=color, outline="")
-        c.create_text(self.size - 8, y + 6, anchor="e", text=pct, fill="#9fb3c6",
-                      font=self.font_grid)
+            self._round_bar(bx, by, bx + max(7.0, bw * value), by + 6, color)
 
     # -- действия ----------------------------------------------------------- #
 
@@ -2798,7 +2810,7 @@ class MinimapOverlay:
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
             "map_status": self._map_status_text(),
-            "version": "1.12",
+            "version": "1.13",
             "ipc_port": self._ipc_port,
         }
         tmp = state_path + ".tmp"
@@ -2826,6 +2838,22 @@ class MinimapOverlay:
         state_path, cmd_path, preview_path = self._gl_paths()
         self._write_launcher_state()
         self._write_launcher_preview()
+        # убираем осиротевшие окна лаунчера от прошлых запусков
+        try:
+            hwnd = ctypes.windll.user32.FindWindowW(None, "GenomaMap")
+            if hwnd:
+                ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                time.sleep(0.1)
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            try:
+                subprocess.run(
+                    ["taskkill", "/IM", "GenomaMapLauncher.exe", "/F"],
+                    capture_output=True, creationflags=0x08000000)
+                time.sleep(0.15)
+            except Exception:
+                pass
         try:
             if getattr(sys, "frozen", False):
                 launcher_exe = os.path.join(
@@ -3355,7 +3383,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.10", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.13", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -3437,7 +3465,19 @@ class MinimapOverlay:
         win.after(180, _focus_launcher)
     # -- отдельный HUD со статами ------------------------------------------- #
 
-    HUD_HEIGHT = 60
+    HUD_HEIGHT = 64
+    HUD_COLORS = {
+        "health": "#ff6b81",
+        "stamina": "#4ade80",
+        "thirst": "#22d3ee",
+        "hunger": "#fbbf24",
+    }
+    HUD_NAMES = {
+        "health": "Здоровье",
+        "stamina": "Стамина",
+        "thirst": "Вода",
+        "hunger": "Еда",
+    }
 
     def _hud_cfg(self) -> dict:
         hud = self.cfg.data.get("hud")
@@ -3445,12 +3485,10 @@ class MinimapOverlay:
             hud = {}
             self.cfg.data["hud"] = hud
         hud.setdefault("enabled", True)
-        hud.setdefault("width", 210)
-        hud.setdefault("opacity", 0.98)
-        positions = hud.get("positions")
-        if not isinstance(positions, dict):
-            positions = {}
-            hud["positions"] = positions
+        hud.setdefault("width", 240)
+        hud.setdefault("x", None)
+        hud.setdefault("y", None)
+        hud.setdefault("opacity", 1.0)
         stats = hud.get("stats")
         if not isinstance(stats, dict):
             stats = {}
@@ -3463,45 +3501,41 @@ class MinimapOverlay:
         stats = self._hud_cfg().get("stats") or {}
         return [spec for spec in self.STATS if stats.get(spec[0])]
 
+    def _hud_height(self) -> int:
+        return 34 + 46 * max(1, len(self._hud_rows())) + 8
+
     def _init_hud(self) -> None:
-        self._hud_wins = {}
-        self._hud_canvases = {}
-        self._hud_drag = {}
+        win = tk.Toplevel(self.root)
+        self._hud_win = win
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg="#010203")
+        try:
+            win.attributes("-transparentcolor", "#010203")
+        except Exception:
+            pass
+        canvas = tk.Canvas(win, bg="#010203", highlightthickness=0, bd=0)
+        canvas.pack()
+        canvas.bind("<ButtonPress-1>", self._hud_press)
+        canvas.bind("<B1-Motion>", self._hud_drag_move)
+        canvas.bind("<ButtonRelease-1>", self._hud_release)
+        self._hud_canvas = canvas
+        self._hud_drag: Optional[Tuple[int, int, int, int]] = None
         self._hud_shown = False
-        for key, _label, _color in self.STATS:
-            win = tk.Toplevel(self.root)
-            win.overrideredirect(True)
-            win.attributes("-topmost", True)
-            win.configure(bg="#010203")
-            try:
-                win.attributes("-transparentcolor", "#010203")
-            except Exception:
-                pass
-            canvas = tk.Canvas(win, bg="#010203", highlightthickness=0, bd=0)
-            canvas.pack()
-            canvas.bind("<ButtonPress-1>",
-                        lambda e, k=key: self._hud_press(k, e))
-            canvas.bind("<B1-Motion>",
-                        lambda e, k=key: self._hud_drag_move(k, e))
-            canvas.bind("<ButtonRelease-1>",
-                        lambda e, k=key: self._hud_release(k, e))
-            win.withdraw()
-            self._hud_wins[key] = win
-            self._hud_canvases[key] = canvas
+        win.withdraw()
 
-    def _hud_press(self, key: str, event: "tk.Event") -> None:
-        if not self._settings_open():
+    def _hud_press(self, event: "tk.Event") -> None:
+        if not (self._settings_open() or self._gl_running()):
             return
-        win = self._hud_wins[key]
-        self._hud_drag[key] = (event.x_root, event.y_root,
-                               win.winfo_x(), win.winfo_y())
+        self._hud_drag = (event.x_root, event.y_root,
+                          self._hud_win.winfo_x(),
+                          self._hud_win.winfo_y())
 
-    def _hud_drag_move(self, key: str, event: "tk.Event") -> None:
-        drag = self._hud_drag.get(key)
-        if not drag:
+    def _hud_drag_move(self, event: "tk.Event") -> None:
+        if not self._hud_drag:
             return
-        sx, sy, ox, oy = drag
-        win = self._hud_wins[key]
+        sx, sy, ox, oy = self._hud_drag
+        win = self._hud_win
         win.geometry(f"+{ox + event.x_root - sx}+{oy + event.y_root - sy}")
         try:
             win.update_idletasks()
@@ -3509,162 +3543,67 @@ class MinimapOverlay:
         except Exception:
             pass
 
-    def _hud_release(self, key: str, _event: "tk.Event") -> None:
-        if not self._hud_drag.pop(key, None):
+    def _hud_release(self, _event: "tk.Event") -> None:
+        if not self._hud_drag:
             return
-        win = self._hud_wins[key]
-        self._hud_cfg().setdefault("positions", {})[key] = [win.winfo_x(),
-                                                            win.winfo_y()]
+        self._hud_drag = None
+        hud = self._hud_cfg()
+        hud["x"] = self._hud_win.winfo_x()
+        hud["y"] = self._hud_win.winfo_y()
         self.cfg.save()
         try:
-            set_click_through(win, False, 1.0, color_key=0x00030201)
+            set_click_through(self._hud_win, not bool(
+                self._settings_open() or self._gl_running()),
+                1.0, color_key=0x00030201)
         except Exception:
             pass
 
-    def _draw_hud_bar(self, canvas, x1, y1, x2, y2, value, color) -> None:
-        radius = (y2 - y1) // 2
-        canvas.create_oval(x1, y1, x1 + 2 * radius, y2, fill="#141c24",
-                           outline="")
-        canvas.create_oval(x2 - 2 * radius, y1, x2, y2, fill="#141c24",
-                           outline="")
-        canvas.create_rectangle(x1 + radius, y1, x2 - radius, y2,
-                                fill="#141c24", outline="")
-        fill = max(0.0, min(1.0, value or 0.0)) * (x2 - x1)
-        if fill < 2:
+    def _draw_hud(self) -> None:
+        if self._hud_drag:
             return
-        if fill < 2 * radius:
-            canvas.create_oval(x1, y1, x1 + 2 * radius, y2, fill=color,
-                               outline="")
-            return
-        canvas.create_oval(x1, y1, x1 + 2 * radius, y2,
-                           fill=_shade(color, 1.15), outline="")
-        canvas.create_oval(x1 + fill - 2 * radius, y1, x1 + fill, y2,
-                           fill=_shade(color, 0.9), outline="")
-        canvas.create_rectangle(x1 + radius, y1, x1 + fill - radius, y2,
-                                fill=color, outline="")
-        canvas.create_line(x1 + radius, y1 + 2, x1 + fill - radius, y1 + 2,
-                           fill=_shade(color, 1.4), width=1)
-
-    def _draw_stat_icon(self, canvas, key, color, cx, cy) -> None:
-        if key == "health":
-            canvas.create_oval(cx - 9, cy - 9, cx - 1, cy - 1, fill=color,
-                               outline="")
-            canvas.create_oval(cx + 1, cy - 9, cx + 9, cy - 1, fill=color,
-                               outline="")
-            canvas.create_polygon(cx - 9, cy - 3, cx + 9, cy - 3, cx, cy + 9,
-                                  fill=color, outline="")
-        elif key == "stamina":
-            canvas.create_polygon(cx + 3, cy - 10, cx - 7, cy + 2, cx - 1, cy + 2,
-                                  cx - 3, cy + 10, cx + 7, cy - 3, cx + 1, cy - 3,
-                                  fill=color, outline="")
-        elif key == "thirst":
-            canvas.create_oval(cx - 6, cy - 3, cx + 6, cy + 9, fill=color,
-                               outline="")
-            canvas.create_polygon(cx - 5, cy + 1, cx + 5, cy + 1, cx, cy - 10,
-                                  fill=color, outline="")
-        else:
-            canvas.create_oval(cx - 8, cy - 6, cx + 8, cy + 9, fill=color,
-                               outline="")
-            canvas.create_line(cx, cy - 7, cx + 4, cy - 12,
-                               fill="#7bd88f", width=2)
-
-    def _draw_hud_one(self, key: str, label: str, color: str) -> None:
-        canvas = self._hud_canvases[key]
-        width = int(self._hud_cfg().get("width", 210))
-        height = self.HUD_HEIGHT
-        scale = 8
+        rows = self._hud_rows()
+        hud = self._hud_cfg()
+        width = max(180, int(hud.get("width", 240)))
+        height = self._hud_height()
+        scale = 4
         W, H = width * scale, height * scale
         image = Image.new("RGB", (W, H), (1, 2, 3))
         draw = ImageDraw.Draw(image)
-        value = self._stat_value(key)
-        pct = "—" if value is None else f"{int(round(value * 100))}%"
-        names = {"health": "HP", "stamina": "Стамина", "thirst": "Вода",
-                 "hunger": "Еда"}
-        name = names.get(key, label)
-        self._icon_pil(draw, key, color, 16 * scale, 21 * scale, scale)
-
-        bold_path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                                 "Fonts", "segoeuib.ttf")
-        name_size = 14
-        try:
-            name_font = ImageFont.truetype(bold_path, name_size * scale)
-            big_font = ImageFont.truetype(bold_path, 27 * scale)
-            unit_font = ImageFont.truetype(bold_path, 14 * scale)
-        except Exception:
-            name_font = self._pil_font(name_size * scale, bold=True)
-            big_font = self._pil_font(27 * scale, bold=True)
-            unit_font = self._pil_font(14 * scale, bold=True)
-
-        percent = None if value is None else value * 100.0
-        big_text = "—" if percent is None else f"{percent:.0f}"
-        # подгоняем подпись, чтобы строка не вылезала за плашку
-        while name_size > 9:
-            label_w = name_font.getlength(name) / scale
-            needed = (35 + label_w + 7
-                      + big_font.getlength(big_text) / scale + 8
-                      + (unit_font.getlength("%") / scale
-                         if percent is not None else 0))
-            if needed <= width:
-                break
-            name_size -= 1
-            try:
-                name_font = ImageFont.truetype(bold_path, name_size * scale)
-            except Exception:
-                name_font = self._pil_font(name_size * scale, bold=True)
-        big_x = 35 + name_font.getlength(name) / scale + 7
-
-        shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.text((35 * scale + scale, 10 * scale + scale), name,
-                         font=name_font, fill=(0, 0, 0, 190))
-        shadow_draw.text((big_x * scale + scale, 5 * scale + scale), big_text,
-                         font=big_font, fill=(0, 0, 0, 190))
-        if percent is not None:
-            shadow_draw.text(((width - 6) * scale + scale, 12 * scale + scale),
-                             "%", font=unit_font, fill=(0, 0, 0, 150),
-                             anchor="ra")
-        shadow = shadow.filter(ImageFilter.GaussianBlur(scale))
-        image.paste(shadow, (0, 0), shadow)
-        draw = ImageDraw.Draw(image)
-        draw.text((35 * scale, 10 * scale), name, font=name_font,
-                  fill=(226, 201, 245))
-        draw.text((big_x * scale, 5 * scale), big_text, font=big_font,
-                  fill=(255, 255, 255))
-        if percent is not None:
-            draw.text(((width - 6) * scale, 12 * scale), "%",
-                      font=unit_font, fill=(196, 168, 220), anchor="ra")
-
-        x1, y1 = 8 * scale, 38 * scale
-        x2, y2 = (width - 6) * scale, 49 * scale
-        radius = (y2 - y1) // 2
-        draw.rounded_rectangle([x1, y1, x2, y2], radius=radius,
-                               fill=(34, 24, 48))
-        ring_mask = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(ring_mask).rounded_rectangle(
-            [x1, y1, x2, y2], radius=radius, outline=255, width=scale)
-        ring_color = Image.new("RGBA", (W, H), (124, 58, 237, 150))
-        ring = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        ring.paste(ring_color, (0, 0), ring_mask)
-        glow = ring.filter(ImageFilter.GaussianBlur(3 * scale))
-        image.paste(glow, (0, 0), glow)
-        image.paste(ring, (0, 0), ring)
-
-        fraction = max(0.0, min(1.0, value or 0.0))
-        fill_w = int((x2 - x1) * fraction)
-        if fill_w > 3:
-            fill_mask = Image.new("L", (W, H), 0)
-            ImageDraw.Draw(fill_mask).rounded_rectangle(
-                [x1, y1 + scale, x1 + fill_w, y2 - scale],
-                radius=min(radius - scale, fill_w // 2), fill=255)
-            fill_gradient = _gradient_image(
-                (max(2, fill_w), y2 - y1), "#5b21b6", "#c084fc")
-            fill_crop = fill_mask.crop((x1, y1, x1 + fill_w, y2))
-            image.paste(fill_gradient, (x1, y1), fill_crop)
-            highlight = _gradient_image((max(2, fill_w), 2 * scale),
-                                        "#e9d5ff", "#a855f7")
-            image.paste(highlight, (x1, y1 + 2 * scale),
-                        _rounded_mask((max(2, fill_w), 2 * scale), scale))
-
+        radius = 14 * scale
+        draw.rounded_rectangle([0, 0, W - 1, H - 1], radius=radius,
+                               fill=(20, 16, 32),
+                               outline=(64, 48, 96), width=2 * scale)
+        small = self._pil_font(9 * scale, bold=True)
+        name_font = self._pil_font(10 * scale, bold=True)
+        pct_font = self._pil_font(10 * scale, bold=True)
+        draw.text((14 * scale, 8 * scale), "HUD", font=small,
+                  fill=(150, 138, 178))
+        for index, (key, _label, color) in enumerate(rows):
+            row_top = 30 + index * 46
+            value = self._stat_value(key)
+            rgb = tuple(int(color.lstrip("#")[i:i + 2], 16)
+                        for i in (0, 2, 4))
+            dot_y = row_top + 12
+            draw.ellipse([14 * scale, dot_y * scale,
+                          (14 + 9) * scale, (dot_y + 9) * scale],
+                         fill=rgb)
+            draw.text(((28) * scale, (row_top + 5) * scale),
+                      self.HUD_NAMES.get(key, key), font=name_font,
+                      fill=(226, 232, 240))
+            pct = "—" if value is None else f"{int(round(value * 100))}%"
+            draw.text(((width - 14) * scale, (row_top + 5) * scale), pct,
+                      font=pct_font, fill=(245, 240, 255), anchor="ra")
+            bar_x, bar_y = 14 * scale, (row_top + 26) * scale
+            bar_w, bar_h = (width - 28) * scale, 7 * scale
+            draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w,
+                                    bar_y + bar_h],
+                                   radius=bar_h // 2, fill=(40, 30, 58))
+            if value:
+                filled = int(bar_w * max(0.0, min(1.0, value)))
+                if filled > bar_h:
+                    draw.rounded_rectangle(
+                        [bar_x, bar_y, bar_x + filled, bar_y + bar_h],
+                        radius=bar_h // 2, fill=rgb)
         image = image.resize((width, height), Image.LANCZOS)
         pixels = image.load()
         for py in range(height):
@@ -3673,96 +3612,49 @@ class MinimapOverlay:
                 if (abs(r - 1) < 22 and abs(g - 2) < 22
                         and abs(b - 3) < 22):
                     pixels[px, py] = (1, 2, 3)
+        canvas = self._hud_canvas
         canvas.configure(width=width, height=height)
         canvas.delete("all")
-        photos = getattr(self, "_hud_photos", None)
-        if photos is None:
-            photos = {}
-            self._hud_photos = photos
-        photos[key] = _pil_photo(canvas, image)
-        canvas.create_image(0, 0, anchor="nw", image=photos[key])
-
-    def _icon_pil(self, draw, key: str, color: str, cx: int, cy: int,
-                  k: int) -> None:
-        if key == "health":
-            draw.ellipse([cx - 9 * k, cy - 9 * k, cx - 1 * k, cy - 1 * k],
-                         fill=color)
-            draw.ellipse([cx + 1 * k, cy - 9 * k, cx + 9 * k, cy - 1 * k],
-                         fill=color)
-            draw.polygon([(cx - 9 * k, cy - 3 * k), (cx + 9 * k, cy - 3 * k),
-                          (cx, cy + 9 * k)], fill=color)
-        elif key == "stamina":
-            draw.polygon([(cx + 3 * k, cy - 10 * k), (cx - 7 * k, cy + 2 * k),
-                          (cx - 1 * k, cy + 2 * k), (cx - 3 * k, cy + 10 * k),
-                          (cx + 7 * k, cy - 3 * k), (cx + 1 * k, cy - 3 * k)],
-                         fill=color)
-        elif key == "thirst":
-            draw.ellipse([cx - 6 * k, cy - 3 * k, cx + 6 * k, cy + 9 * k],
-                         fill=color)
-            draw.polygon([(cx - 5 * k, cy + 1 * k), (cx + 5 * k, cy + 1 * k),
-                          (cx, cy - 10 * k)], fill=color)
-        else:
-            draw.ellipse([cx - 8 * k, cy - 6 * k, cx + 8 * k, cy + 9 * k],
-                         fill=color)
-            draw.line([(cx, cy - 7 * k), (cx + 4 * k, cy - 12 * k)],
-                      fill="#7bd88f", width=2 * k)
-
-    def _draw_hud(self) -> None:
-        if self._hud_drag:
-            return
-        for key, label, color in self._hud_rows():
-            if key in self._hud_canvases:
-                self._draw_hud_one(key, label, color)
+        self._hud_photo = _pil_photo(canvas, image)
+        canvas.create_image(0, 0, anchor="nw", image=self._hud_photo)
 
     def _apply_hud(self) -> None:
         hud = self._hud_cfg()
-        width = int(hud.get("width", 210))
-        left, top, right, bottom = work_area()
-        positions = hud.setdefault("positions", {})
-        for index, (key, label, color) in enumerate(self._hud_rows()):
-            win = self._hud_wins.get(key)
-            if win is None:
-                continue
-            position = positions.get(key)
-            if (not isinstance(position, (list, tuple))
-                    or len(position) != 2):
-                position = [left + 24, bottom - 150 - index * self.HUD_HEIGHT]
-                positions[key] = position
-            self._draw_hud_one(key, label, color)
-            win.geometry(f"{width}x{self.HUD_HEIGHT}+{int(position[0])}+{int(position[1])}")
-        selected = {row[0] for row in self._hud_rows()}
-        for key, win in self._hud_wins.items():
-            if key not in selected:
-                win.withdraw()
+        width = max(180, int(hud.get("width", 240)))
+        height = self._hud_height()
+        x, y = hud.get("x"), hud.get("y")
+        if not isinstance(x, int) or not isinstance(y, int):
+            left, top, right, bottom = work_area()
+            x = left + 24
+            y = bottom - height - 150
+        self._draw_hud()
+        self._hud_win.geometry(f"{width}x{height}+{x}+{y}")
         self._update_hud_visibility()
-        self._set_hud_click_through(not self._settings_open())
+        self._set_hud_click_through(not self._settings_open()
+                                    and not self._gl_running())
 
     def _set_hud_click_through(self, on: bool) -> None:
-        alpha = 1.0
-        for win in self._hud_wins.values():
-            try:
-                if not win.winfo_exists():
-                    continue
-                set_click_through(win, on, alpha, color_key=0x00030201)
-            except Exception:
-                pass
+        try:
+            if self._hud_win.winfo_exists():
+                set_click_through(self._hud_win, on, 1.0,
+                                  color_key=0x00030201)
+        except Exception:
+            pass
 
     def _update_hud_visibility(self) -> None:
         hud = self._hud_cfg()
         allowed = bool(hud.get("enabled")) and self.map_started
         if allowed and self.ui.get("game_only") and not self._game_active():
             allowed = False
-        selected = {row[0] for row in self._hud_rows()}
-        for key, win in self._hud_wins.items():
-            try:
-                if allowed and key in selected:
-                    if not win.winfo_viewable():
-                        win.deiconify()
-                    win.attributes("-topmost", True)
-                else:
-                    win.withdraw()
-            except Exception:
-                pass
+        try:
+            if allowed:
+                if not self._hud_win.winfo_viewable():
+                    self._hud_win.deiconify()
+                self._hud_win.attributes("-topmost", True)
+            else:
+                self._hud_win.withdraw()
+        except Exception:
+            pass
         self._hud_shown = allowed
 
     def _apply_hud_settings(self) -> None:
@@ -3773,12 +3665,8 @@ class MinimapOverlay:
         except Exception:
             pass
         stats = hud.setdefault("stats", {})
-        for key, var in self._hud_stat_vars.items():
+        for key, var in getattr(self, "_hud_stat_vars", {}).items():
             stats[key] = bool(var.get())
-        try:
-            self._hud_width_value.configure(text=f"{hud['width']} px")
-        except Exception:
-            pass
         self.cfg.save()
         self._apply_hud()
 
@@ -4334,6 +4222,7 @@ class MinimapOverlay:
         elif self._gl_proc is not None:
             self._gl_proc = None
         if (not self._hud_drag and not self._settings_open()
+                and not self._gl_running()
                 and time.time() - getattr(self, "_hud_style_at", 0.0) > 1.0):
             self._hud_style_at = time.time()
             try:
