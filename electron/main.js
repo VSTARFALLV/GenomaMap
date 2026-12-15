@@ -57,8 +57,8 @@ const STEAM_LOGIN_URL = 'https://www.genoma-evrima.ru/auth/steam';
 const STEAM_PARTITION = 'persist:genoma-steam';
 const STEAM_COOKIE_URL = 'https://www.genoma-evrima.ru';
 const STEAM_COOKIE_NAME = 'genoma.sid';
-const STEAM_LOGIN_WIDTH = 520;
-const STEAM_LOGIN_HEIGHT = 760;
+const STEAM_LOGIN_WIDTH = 600;
+const STEAM_LOGIN_HEIGHT = 900;
 const STEAM_LOGIN_POLL_MS = 1000;
 
 // --------------------------------------------------------------- arg parsing
@@ -397,7 +397,7 @@ function createWindow() {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    alwaysOnTop: true,
+    alwaysOnTop: false,
     roundedCorners: false,
     backgroundColor: WINDOW_BACKGROUND,
     show: false,
@@ -413,7 +413,6 @@ function createWindow() {
   });
 
   win.setMenuBarVisibility(false);
-  win.setAlwaysOnTop(true);
 
   // The Python host looks the launcher up by the exact title "GenomaMap".
   win.on('page-title-updated', (event) => {
@@ -703,11 +702,8 @@ function showLauncher() {
   } catch (err) {
     /* ignore */
   }
-  win.setAlwaysOnTop(true, 'screen-saver');
   win.show();
-  win.moveTop();
   win.focus();
-  win.setAlwaysOnTop(true, 'screen-saver');
   log('launcher shown');
   fadeInLauncher();
 }
@@ -727,7 +723,6 @@ function focusSteamLogin() {
     if (steamLoginWin.isMinimized()) steamLoginWin.restore();
     steamLoginWin.show();
     steamLoginWin.focus();
-    steamLoginWin.setAlwaysOnTop(true);
   } catch (err) {
     /* ignore */
   }
@@ -763,13 +758,6 @@ function steamLogin() {
           /* ignore */
         }
       }
-      if (win && !win.isDestroyed()) {
-        try {
-          win.setAlwaysOnTop(true);
-        } catch (err) {
-          /* ignore */
-        }
-      }
       log('steam login finished', result);
       resolve(result);
     };
@@ -787,7 +775,7 @@ function steamLogin() {
         minimizable: true,
         maximizable: true,
         fullscreenable: false,
-        alwaysOnTop: true,
+        alwaysOnTop: false,
         autoHideMenuBar: true,
         backgroundColor: '#171a21',
         show: false,
@@ -803,7 +791,6 @@ function steamLogin() {
       });
       steamLoginWin = loginWin;
       loginWin.setMenuBarVisibility(false);
-      loginWin.setAlwaysOnTop(true);
 
       loginWin.once('ready-to-show', () => {
         if (readyFallback) clearTimeout(readyFallback);
@@ -811,7 +798,6 @@ function steamLogin() {
         if (!steamLoginAlive() || steamLoginWin !== loginWin) return;
         loginWin.show();
         loginWin.focus();
-        loginWin.setAlwaysOnTop(true);
         log('steam login shown');
       });
       readyFallback = setTimeout(() => {
@@ -845,11 +831,6 @@ function steamLogin() {
         polling = true;
         try {
           if (!steamLoginAlive() || steamLoginWin !== loginWin) return;
-          try {
-            loginWin.setAlwaysOnTop(true);
-          } catch (err) {
-            /* ignore */
-          }
           const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL });
           const hit = Array.isArray(cookies)
             ? cookies.find((cookie) => cookie.name === STEAM_COOKIE_NAME && cookie.value)
@@ -906,12 +887,6 @@ function startWatchers() {
 
   stateTimer = setInterval(() => refreshState(false), STATE_POLL_MS);
   previewTimer = setInterval(() => refreshPreview(false), PREVIEW_POLL_MS);
-  topmostTimer = setInterval(() => {
-    if (!win || win.isDestroyed()) return;
-    if (steamLoginAlive()) return; // the login window must stay above the launcher
-    win.setAlwaysOnTop(true, 'screen-saver');
-  }, TOPMOST_MS);
-
   staleGuardArmedAt = Date.now() + STALE_START_DELAY_MS;
   staleTimer = setInterval(checkStaleState, STALE_POLL_MS);
 }
@@ -1034,7 +1009,6 @@ if (!app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    win.setAlwaysOnTop(true);
   });
 
   app.whenReady().then(() => {

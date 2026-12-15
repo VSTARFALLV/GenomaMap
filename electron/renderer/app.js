@@ -21,7 +21,6 @@
   ];
   const BIND_RIGHT = [
     ["settings", "Открыть лаунчер"],
-    ["login", "Вход в Steam"],
     ["calibrate", "Калибровка"],
     ["toggle_grid", "Сетка координат"],
     ["quit", "Выход"],
@@ -52,7 +51,7 @@
     logged_in: false,
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
-      zoom_out: "F2", calibrate: "F11", follow: "F1", login: "F5",
+      zoom_out: "F2", calibrate: "F11", follow: "F1",
       settings: "F10", big_map: "M", toggle_grid: "F4", quit: "F12",
     },
     map_status: "Карта выключена",
@@ -326,8 +325,6 @@
     setRange($("#delay-range"), delay);
     $("#delay-value").textContent = delay.toFixed(1) + " с";
 
-    $("#login-key").textContent = keyLabel(state.hotkeys.login);
-    $("#login-key-note").textContent = keyLabel(state.hotkeys.login);
     renderHotkeyPills($("#hotkey-list"), state.hotkeys);
     renderLogin();
     renderPreview();

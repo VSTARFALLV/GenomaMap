@@ -386,7 +386,6 @@ DEFAULTS: dict = {
         "zoom_out": "F2",
         "calibrate": "F11",
         "follow": "F1",
-        "login": "F5",
         "settings": "F10",
         "big_map": "M",
         "toggle_grid": "F4",
@@ -465,7 +464,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
-APP_VERSION = "1.18"
+APP_VERSION = "1.20"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -1411,6 +1410,10 @@ class MinimapOverlay:
         self._electron_login = self._electron_available()
         self.maps_dir = os.path.join(base_dir, "maps")
         self.cfg = Config(os.path.join(base_dir, "config.json"))
+        try:
+            (self.cfg.data.setdefault("hotkeys", {}) or {}).pop("login", None)
+        except Exception:
+            pass
         self.size = int(self.cfg.data.get("size", 360))
         self.alpha = float(self.cfg.data.get("alpha", 0.92))
         self.interactive = False
@@ -2646,7 +2649,6 @@ class MinimapOverlay:
             ("zoom_out", "Зум −"),
             ("follow", "Слежение"),
             ("settings", "Настройки"),
-            ("login", "Вход Steam"),
             ("calibrate", "Калибровка"),
             ("toggle_grid", "Сетка"),
             ("quit", "Выход"),
@@ -3345,7 +3347,6 @@ class MinimapOverlay:
             ("zoom_out", "Зум −"),
             ("follow", "Слежение"),
             ("settings", "Лаунчер"),
-            ("login", "Вход Steam"),
             ("calibrate", "Калибровка"),
             ("toggle_grid", "Сетка"),
             ("quit", "Выход"),
@@ -3405,7 +3406,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.18", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.20", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -4558,7 +4559,6 @@ class MinimapOverlay:
             "zoom_in": lambda: self.zoom_by(+1.0),
             "zoom_out": lambda: self.zoom_by(-1.0),
             "follow": self.toggle_follow,
-            "login": self.login_browser,
             "settings": self.open_settings,
             "big_map": self.toggle_big_map,
             "calibrate": self.start_calibration,
