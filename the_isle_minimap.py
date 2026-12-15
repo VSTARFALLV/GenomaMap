@@ -465,6 +465,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
+APP_VERSION = "1.15"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -2270,16 +2271,12 @@ class MinimapOverlay:
             for index, (key, label, color) in enumerate(
                     self._selected_stats()):
                 self._draw_stat_row(y0 + 6 + index * 22, key, label, color)
-            c.create_text(self.size - 8, self.size - 6, anchor="se",
-                          text="F9", fill="#5f7285", font=self.font_hint)
             return
         top = self.size
         c.create_rectangle(0, top, self.size, top + CAPTION_H,
                            fill="#0d0a18", outline="")
         c.create_line(0, top, self.size, top, fill="#3a2a55")
         self._draw_stats_compact(top, CAPTION_H)
-        c.create_text(self.size - 8, top + CAPTION_H / 2, anchor="e",
-                      text="F9", fill="#5f7285", font=self.font_hint)
 
     def _draw_stats_compact(self, top: float, height: float) -> None:
         stats = self._selected_stats()
@@ -2795,7 +2792,7 @@ class MinimapOverlay:
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
             "map_status": self._map_status_text(),
-            "version": "1.14",
+            "version": APP_VERSION,
             "ipc_port": self._ipc_port,
         }
         tmp = state_path + ".tmp"
@@ -3381,7 +3378,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.14", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.15", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
@@ -4668,12 +4665,68 @@ def main() -> int:
             None, False, "Local\\TheIsleMinimapOverlay"
         )
         if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+            state_path = os.path.join(base, "launcher_state.json")
+            old_version = ""
             try:
-                with open(os.path.join(base, "open_launcher.flag"), "w", encoding="utf-8") as fh:
-                    fh.write("1")
+                with open(state_path, encoding="utf-8") as fh:
+                    old_version = str(json.load(fh).get("version") or "")
             except Exception:
                 pass
-            return 0
+            if old_version == APP_VERSION:
+                try:
+                    with open(os.path.join(base, "open_launcher.flag"),
+                              "w", encoding="utf-8") as fh:
+                        fh.write("1")
+                except Exception:
+                    pass
+                return 0
+            # запущена старая версия: просим её закрыться и забираем экземпляр
+            try:
+                import socket as _socket
+                with open(state_path, encoding="utf-8") as fh:
+                    old_state = json.load(fh)
+                port = old_state.get("ipc_port")
+                if port:
+                    sock = _socket.create_connection(
+                        ("127.0.0.1", int(port)), timeout=1.0)
+                    sock.sendall((json.dumps(
+                        {"cmd": "quit", "args": {}}) + "\n").encode())
+                    sock.close()
+                else:
+                    with open(os.path.join(base, "launcher_cmd.json"),
+                              "w", encoding="utf-8") as fh:
+                        json.dump({"cmd": "quit", "args": {}}, fh)
+            except Exception:
+                try:
+                    with open(os.path.join(base, "launcher_cmd.json"),
+                              "w", encoding="utf-8") as fh:
+                        json.dump({"cmd": "quit", "args": {}}, fh)
+                except Exception:
+                    pass
+            try:
+                if _MUTEX_HANDLE:
+                    ctypes.windll.kernel32.CloseHandle(_MUTEX_HANDLE)
+            except Exception:
+                pass
+            _MUTEX_HANDLE = None
+            acquired = False
+            for _attempt in range(50):
+                time.sleep(0.1)
+                handle = ctypes.windll.kernel32.CreateMutexW(
+                    None, False, "Local\\TheIsleMinimapOverlay")
+                if ctypes.windll.kernel32.GetLastError() != 183:
+                    _MUTEX_HANDLE = handle
+                    acquired = True
+                    break
+                ctypes.windll.kernel32.CloseHandle(handle)
+            if not acquired:
+                try:
+                    with open(os.path.join(base, "open_launcher.flag"),
+                              "w", encoding="utf-8") as fh:
+                        fh.write("1")
+                except Exception:
+                    pass
+                return 0
     except Exception:
         _MUTEX_HANDLE = None
     # при запуске через pythonw консоли нет и sys.stdout == None

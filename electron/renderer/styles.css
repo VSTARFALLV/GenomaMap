@@ -908,12 +908,13 @@ input[type="range"]::-webkit-slider-runnable-track {
 .hud-mock-head span:first-child { font-size: 8px; font-weight: 600; letter-spacing: 1.2px; color: #a08cc4; }
 .hud-mock-head span:last-child { font-size: 8px; color: #6a5c80; }
 .hud-mock-line { height: 2px; border-radius: 1px; background: rgba(126, 88, 186, 0.4); margin: 2px 0 6px; }
-.hud-mock-row { display: flex; align-items: center; gap: 7px; margin-top: 9px; }
+.hud-mock-row { display: block; margin-top: 9px; }
+.hud-mock-top { display: flex; align-items: center; gap: 7px; }
 .hud-mock-row .dot { width: 7px; height: 7px; flex: 0 0 7px; }
-.hud-mock-label { width: 62px; font-size: 9.5px; color: var(--soft); line-height: 1; }
-.hud-mock-bar { position: relative; flex: 1; height: 6px; border-radius: 3px; background: #2c2239; overflow: hidden; }
+.hud-mock-label { flex: 1; font-size: 9.5px; color: var(--soft); line-height: 1; }
+.hud-mock-bar { position: relative; display: block; height: 6px; border-radius: 3px; background: #2c2239; overflow: hidden; margin-top: 4px; }
 .hud-mock-bar span { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
-.hud-mock-pct { width: 30px; text-align: right; font-size: 8.5px; font-weight: 600; color: var(--text); }
+.hud-mock-pct { text-align: right; font-size: 9px; font-weight: 600; color: var(--text); }
 .hud-mock.clean { padding: 0; background: none; border: 0; box-shadow: none; }
 .hud-mock.clean .hud-mock-head, .hud-mock.clean .hud-mock-line { display: none; }
 .hud-mock.clean .hud-mock-row { margin-top: 12px; }

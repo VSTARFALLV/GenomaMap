@@ -457,10 +457,12 @@
     const rowsHtml = selected.map((item) => {
       const pct = Math.round(item.sample * 100);
       return `<div class="hud-mock-row">
-        <span class="dot" style="background:${item.color};box-shadow:0 0 7px ${item.color}bb"></span>
-        <span class="hud-mock-label">${item.label}</span>
+        <div class="hud-mock-top">
+          <span class="dot" style="background:${item.color};box-shadow:0 0 7px ${item.color}bb"></span>
+          <span class="hud-mock-label">${item.label}</span>
+          <span class="hud-mock-pct">${pct}%</span>
+        </div>
         <span class="hud-mock-bar"><span style="width:${pct}%;background:linear-gradient(90deg, ${item.soft}, ${item.color})"></span></span>
-        <span class="hud-mock-pct">${pct}%</span>
       </div>`;
     }).join("") || `<div class="hud-mock-row"><span class="hud-mock-pct">Нет выбранных статов</span></div>`;
     if (clean) {
