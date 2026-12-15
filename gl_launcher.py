@@ -2390,6 +2390,11 @@ class Launcher:
         if entry["action"] == "slider":
             self.dragging = entry
             self._slider_drag(x)
+        else:
+            # действуем сразу по нажатию: клик не теряется, если release
+            # пришёл с задержкой/потерялся при активации окна
+            self.pressed = None
+            self._activate(entry)
 
     def on_mouse_release(self, x, y, button, modifiers) -> None:
         if button != mouse_mod.LEFT:
@@ -2404,9 +2409,6 @@ class Launcher:
             self.pressed = None
             self._update_hover()
             return
-        entry = self._hit_at(x, y)
-        if entry is not None and self.pressed == entry["id"]:
-            self._activate(entry)
         self.pressed = None
         self._update_hover()
 

@@ -1462,6 +1462,7 @@ class MinimapOverlay:
         self._live_seen: Optional[dict] = None
         self._live_stop = threading.Event()
         self._login_running = False
+        self._live_gen = 0
         self._cookie_found: Optional[str] = None
         self._edit_mode = False
         self._big_saved: Optional[Tuple[int, int, int]] = None
@@ -4050,8 +4051,9 @@ class MinimapOverlay:
             live["ua"] = LAST_BROWSER_UA
         self.cfg.data["auto_cookie"] = True
         self.cfg.save()
-        self._notice("Cookie получен — перезапускаю", 3)
-        self._restart_app()
+        self._notice("Cookie получен — подключаюсь", 3)
+        self._live_error = None
+        self._restart_live()
 
     def _restart_app(self) -> None:
         try:
@@ -4096,9 +4098,22 @@ class MinimapOverlay:
         if not live.get("enabled") or not cookie:
             self.live_status = "off"
             return
-        self._live_stop.clear()
-        threading.Thread(target=self._live_loop, args=(dict(live),), daemon=True).start()
-        threading.Thread(target=self._vitals_loop, args=(dict(live),), daemon=True).start()
+        self._live_stop = threading.Event()
+        self._live_gen += 1
+        generation = self._live_gen
+        threading.Thread(target=self._live_loop,
+                         args=(dict(live), generation), daemon=True).start()
+        threading.Thread(target=self._vitals_loop,
+                         args=(dict(live), generation), daemon=True).start()
+
+    def _restart_live(self) -> None:
+        """Перезапустить live-потоки с новым cookie без перезапуска приложения."""
+        try:
+            self._live_stop.set()
+        except Exception:
+            pass
+        self._live_stop = threading.Event()
+        self.start_live()
 
     def _server_loop(self) -> None:
         live = self.cfg.data.get("live") or {}
@@ -4136,10 +4151,13 @@ class MinimapOverlay:
             "Cookie": str(live.get("cookie") or ""),
         }
 
-    def _vitals_loop(self, live: dict) -> None:
+    def _vitals_loop(self, live: dict, generation: int = 0) -> None:
+        stop = self._live_stop
         base = str(live.get("base_url") or "https://www.genoma-evrima.ru").rstrip("/")
         headers = self._live_headers(base, live)
-        while not self._live_stop.is_set():
+        while not stop.is_set():
+            if generation != self._live_gen:
+                return
             try:
                 data = self._http_json(
                     base + f"/api/dino/me?t={int(time.time() * 1000)}", headers
@@ -4148,9 +4166,10 @@ class MinimapOverlay:
                 data = None
             with self._live_lock:
                 self._vitals_payload = data
-            self._live_stop.wait(2.0)
+            stop.wait(2.0)
 
-    def _live_loop(self, live: dict) -> None:
+    def _live_loop(self, live: dict, generation: int = 0) -> None:
+        stop = self._live_stop
         base = str(live.get("base_url") or "https://www.genoma-evrima.ru").rstrip("/")
         headers = {
             "Accept": "application/json",
@@ -4160,7 +4179,9 @@ class MinimapOverlay:
         }
         interval = max(1.2, float(live.get("interval", 2.0) or 2.0))
         authed = False
-        while not self._live_stop.is_set():
+        while not stop.is_set():
+            if generation != self._live_gen:
+                return
             try:
                 if not authed:
                     me = self._http_json(base + "/api/me", headers)
@@ -4169,7 +4190,7 @@ class MinimapOverlay:
                         with self._live_lock:
                             self._live_error = "auth"
                             self._live_at = time.time()
-                        self._live_stop.wait(max(3.0, interval * 2))
+                        stop.wait(max(3.0, interval * 2))
                         continue
                 data = self._http_json(base + "/api/map/players", headers)
                 with self._live_lock:
@@ -4180,7 +4201,7 @@ class MinimapOverlay:
                 with self._live_lock:
                     self._live_error = "net"
                     self._live_at = time.time()
-            self._live_stop.wait(interval)
+            stop.wait(interval)
 
     @staticmethod
     def _http_json(url: str, headers: dict) -> dict:
