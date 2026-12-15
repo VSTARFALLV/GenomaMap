@@ -2,17 +2,14 @@
 
 ## Готовое приложение
 
-Собрано два файла (лежат в одной папке):
+Собран один файл:
 
 ```
 C:\Users\negrila\AppData\Local\Programs\GenomaMap\GenomaMap.exe
-C:\Users\negrila\AppData\Local\Programs\GenomaMap\GenomaMapLauncher.exe
 ```
 
-`GenomaMap.exe` — оверлей и основная логика. `GenomaMapLauncher.exe` — быстрый
-отдельный GPU-лаунчер (OpenGL/pyglet); если его нет рядом, приложение запустит
-встроенный лаунчер само (медленнее). В релизе на GitHub лежат оба файла —
-скачивайте оба в одну папку.
+GPU-лаунчер (OpenGL/pyglet) встроен в этот же exe и запускается как отдельный
+процесс `GenomaMap.exe --gl-launcher` — второй файл больше не нужен.
 
 Ярлыки **GenomaMap** лежат на рабочем столе и в меню Пуск — запускать
 нужно их (или сам exe). Python и pip для работы больше не нужны, но для входа

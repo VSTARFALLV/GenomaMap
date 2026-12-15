@@ -2830,24 +2830,10 @@ class MinimapOverlay:
                 time.sleep(0.1)
         except Exception:
             pass
-        if getattr(sys, "frozen", False):
-            try:
-                subprocess.run(
-                    ["taskkill", "/IM", "GenomaMapLauncher.exe", "/F"],
-                    capture_output=True, creationflags=0x08000000)
-                time.sleep(0.15)
-            except Exception:
-                pass
         try:
             if getattr(sys, "frozen", False):
-                launcher_exe = os.path.join(
-                    os.path.dirname(os.path.abspath(sys.executable)),
-                    "GenomaMapLauncher.exe")
-                if os.path.isfile(launcher_exe):
-                    args = [launcher_exe, state_path, cmd_path, preview_path]
-                else:
-                    args = [sys.executable, "--gl-launcher", state_path,
-                            cmd_path, preview_path]
+                args = [sys.executable, "--gl-launcher", state_path,
+                        cmd_path, preview_path]
             else:
                 script = os.path.join(self.base_dir, "gl_launcher.py")
                 if not os.path.isfile(script):
