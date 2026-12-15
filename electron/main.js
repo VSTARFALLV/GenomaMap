@@ -82,6 +82,7 @@ function parseArgs(argv) {
 const APP_BASE = app.isPackaged ? path.dirname(process.execPath) : __dirname;
 const PROJECT_BASE = path.resolve(APP_BASE, '..');
 const cli = parseArgs(process.argv);
+const NO_SPLASH = process.argv.includes('--no-splash');
 
 const statePath = cli.state || path.join(PROJECT_BASE, 'launcher_state.json');
 const cmdPath = cli.cmd || path.join(PROJECT_BASE, 'launcher_cmd.json');
@@ -826,11 +827,16 @@ if (!app.requestSingleInstanceLock()) {
       splashPath,
       packaged: app.isPackaged
     });
-    try {
-      createSplashWindow();
-    } catch (err) {
-      log('splash window failed', err && err.message ? err.message : String(err));
-      skipSplash('create-failed');
+    if (NO_SPLASH) {
+      splashFinished = true;
+      splashSkipped = true;
+    } else {
+      try {
+        createSplashWindow();
+      } catch (err) {
+        log('splash window failed', err && err.message ? err.message : String(err));
+        skipSplash('create-failed');
+      }
     }
     createWindow();
   });

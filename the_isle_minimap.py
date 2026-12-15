@@ -465,7 +465,7 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
-APP_VERSION = "1.16"
+APP_VERSION = "1.17"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 
@@ -1445,6 +1445,7 @@ class MinimapOverlay:
         self.ui = self._ui_cfg()
         self._settings_win: Optional[tk.Toplevel] = None
         self._gl_proc = None
+        self._launcher_started = False
         self._gl_state_at = 0.0
         self._gl_preview_at = 0.0
         self._ipc_queue: "queue.Queue" = queue.Queue()
@@ -2829,6 +2830,7 @@ class MinimapOverlay:
         except Exception:
             pass
         try:
+            extra = ["--no-splash"] if self._launcher_started else []
             if getattr(sys, "frozen", False):
                 root = os.path.dirname(os.path.abspath(sys.executable))
                 launcher = os.path.join(root, "launcher",
@@ -2838,7 +2840,7 @@ class MinimapOverlay:
                 common = ["--no-sandbox",
                           "--user-data-dir=" + os.path.join(
                               self.base_dir, "electron_profile")]
-                args = [launcher] + common + ["--state", state_path,
+                args = [launcher] + common + extra + ["--state", state_path,
                         "--cmd", cmd_path, "--preview", preview_path]
             else:
                 root = os.path.join(self.base_dir, "electron")
@@ -2849,7 +2851,7 @@ class MinimapOverlay:
                 common = ["--no-sandbox",
                           "--user-data-dir=" + os.path.join(
                               self.base_dir, "electron_profile")]
-                args = [launcher, root] + common + ["--state", state_path,
+                args = [launcher, root] + common + extra + ["--state", state_path,
                         "--cmd", cmd_path, "--preview", preview_path]
             env = os.environ.copy()
             env.pop("ELECTRON_RUN_AS_NODE", None)
@@ -2859,6 +2861,7 @@ class MinimapOverlay:
             self._gl_proc = subprocess.Popen(
                 args, cwd=self.base_dir, close_fds=True, env=env,
                 startupinfo=startupinfo)
+            self._launcher_started = True
             self._set_hud_click_through(False)
             return True
         except Exception as exc:
@@ -3378,7 +3381,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.16", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.17", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:
