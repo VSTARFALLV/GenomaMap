@@ -1,0 +1,738 @@
+/* GenomaMap launcher renderer — vanilla JS, no frameworks, no network. */
+(() => {
+  "use strict";
+
+  const api = window.genoma || null;
+
+  const STATS = [
+    { key: "health", label: "Здоровье", short: "HP", color: "#ff6c84", soft: "#ffb0bd", sample: 0.78 },
+    { key: "stamina", label: "Стамина", short: "ST", color: "#60ea98", soft: "#a8f5c6", sample: 0.62 },
+    { key: "thirst", label: "Вода", short: "W", color: "#56d6f0", soft: "#a8ecf7", sample: 0.90 },
+    { key: "hunger", label: "Еда", short: "F", color: "#fabe5c", soft: "#ffe0a8", sample: 0.45 },
+  ];
+
+  const BIND_LEFT = [
+    ["toggle_visible", "Показать / скрыть"],
+    ["toggle_interactive", "Режим правки"],
+    ["big_map", "Большая карта"],
+    ["zoom_in", "Приблизить"],
+    ["zoom_out", "Отдалить"],
+    ["follow", "Слежение за игроком"],
+  ];
+  const BIND_RIGHT = [
+    ["settings", "Открыть лаунчер"],
+    ["login", "Вход в Steam"],
+    ["calibrate", "Калибровка"],
+    ["toggle_grid", "Сетка координат"],
+    ["quit", "Выход"],
+  ];
+
+  const PAGES = {
+    map: { title: "МИНИКАРТА", sub: "ПАНЕЛЬ УПРАВЛЕНИЯ · THE ISLE" },
+    stats: { title: "СТАТЫ", sub: "ОТОБРАЖЕНИЕ СТАТОВ НА КАРТЕ" },
+    hud: { title: "HUD", sub: "ВЫНОСНАЯ ПАНЕЛЬ СТАТОВ" },
+    binds: { title: "БИНДЫ", sub: "ГОРЯЧИЕ КЛАВИШИ" },
+  };
+
+  const MOCK_STATE = {
+    map_started: false,
+    edit_mode: false,
+    game_only: false,
+    hide_delay: 1.5,
+    stats: { health: true, stamina: true, thirst: true, hunger: true },
+    style: "bars",
+    position: "caption",
+    show_stats: true,
+    hud: {
+      enabled: true, width: 240, style: "panel",
+      stats: { health: true, stamina: true, thirst: false, hunger: false },
+    },
+    server_online: true,
+    game_active: true,
+    hotkeys: {
+      toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
+      zoom_out: "F2", calibrate: "F11", follow: "F1", login: "F5",
+      settings: "F10", big_map: "M", toggle_grid: "F4", quit: "F12",
+    },
+    map_status: "Карта выключена",
+    version: "1.12",
+    ipc_port: null,
+  };
+
+  const VK_LABELS = {
+    32: "Space", 9: "Tab", 13: "Enter", 27: "Esc", 38: "↑", 40: "↓",
+    37: "←", 39: "→", 36: "Home", 35: "End", 45: "Ins", 46: "Del",
+    33: "PgUp", 34: "PgDn",
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  let state = normalize(api ? { server_online: null } : MOCK_STATE);
+  let page = "map";
+  let capturing = null;
+  let previewUrl = null;
+  const pending = new Map();
+  const sendTimers = new Map();
+
+  /* ------------------------------------------------ state helpers */
+
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function normalize(raw) {
+    const base = clone(MOCK_STATE);
+    const src = raw || {};
+    const out = base;
+    for (const key of Object.keys(base)) {
+      if (key === "stats" || key === "hotkeys") continue;
+      if (key === "hud") continue;
+      if (src[key] !== undefined && src[key] !== null) out[key] = src[key];
+    }
+    if (src.stats) Object.assign(out.stats, src.stats);
+    if (src.hotkeys) {
+      out.hotkeys = Object.assign({}, base.hotkeys, src.hotkeys);
+    }
+    if (src.hud) {
+      out.hud = Object.assign({}, base.hud, src.hud);
+      out.hud.stats = Object.assign({}, base.hud.stats, src.hud.stats || {});
+      if (out.hud.style !== "clean") out.hud.style = "panel";
+    }
+    out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
+    out.hud.width = Math.max(180, Math.min(360, Math.round(Number(out.hud.width) || 240)));
+    if (out.style !== "numbers") out.style = "bars";
+    if (out.position !== "panel") out.position = "caption";
+    out.map_started = !!out.map_started;
+    out.edit_mode = !!out.edit_mode;
+    out.game_only = !!out.game_only;
+    out.show_stats = !!out.show_stats;
+    out.hud.enabled = !!out.hud.enabled;
+    for (const item of STATS) {
+      out.stats[item.key] = !!out.stats[item.key];
+      out.hud.stats[item.key] = !!out.hud.stats[item.key];
+    }
+    return out;
+  }
+
+  function getPath(path) {
+    return path.split(".").reduce((obj, key) => (obj == null ? obj : obj[key]), state);
+  }
+
+  function setPathValue(path, value) {
+    const parts = path.split(".");
+    let obj = state;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      if (obj[parts[i]] == null || typeof obj[parts[i]] !== "object") obj[parts[i]] = {};
+      obj = obj[parts[i]];
+    }
+    obj[parts[parts.length - 1]] = value;
+  }
+
+  function pendingPatch(path, value) {
+    pending.set(path, { value, at: Date.now() });
+    setPathValue(path, value);
+  }
+
+  function send(cmd, args) {
+    if (api && typeof api.send === "function") {
+      try { api.send(cmd, args || {}); } catch (err) { /* ignore */ }
+    }
+    /* mock mode: state already patched optimistically */
+  }
+
+  function sendThrottled(cmd, args) {
+    const prev = sendTimers.get(cmd);
+    if (prev) clearTimeout(prev);
+    sendTimers.set(cmd, setTimeout(() => {
+      sendTimers.delete(cmd);
+      send(cmd, args);
+    }, 40));
+  }
+
+  function optimistic(path, value, cmd, args) {
+    pendingPatch(path, value);
+    render();
+    send(cmd, args || {});
+  }
+
+  function onState(raw) {
+    const incoming = normalize(raw);
+    const now = Date.now();
+    for (const [path, item] of Array.from(pending.entries())) {
+      const current = getPath(path);
+      const same = JSON.stringify(current) === JSON.stringify(item.value);
+      if (same) {
+        pending.delete(path);
+      } else if (now - item.at > 800) {
+        pending.delete(path);
+      }
+    }
+    state = incoming;
+    for (const [path, item] of pending.entries()) setPathValue(path, item.value);
+    render();
+  }
+
+  function expirePending() {
+    const now = Date.now();
+    let changed = false;
+    for (const [path, item] of Array.from(pending.entries())) {
+      if (now - item.at > 900) { pending.delete(path); changed = true; }
+    }
+    if (changed) render();
+  }
+  setInterval(expirePending, 250);
+
+  /* ------------------------------------------------ labels */
+
+  function keyLabel(value) {
+    const text = String(value == null ? "" : value).trim().toUpperCase();
+    if (!text) return "—";
+    if (text.startsWith("VK:")) {
+      const code = parseInt(text.slice(3), 10);
+      if (!Number.isFinite(code)) return text;
+      if (code >= 0x70 && code <= 0x7b) return "F" + (code - 0x6f);
+      if (code >= 0x41 && code <= 0x5a) return String.fromCharCode(code);
+      if (code >= 0x30 && code <= 0x39) return String.fromCharCode(code);
+      return VK_LABELS[code] || ("VK" + code);
+    }
+    return text;
+  }
+
+  function serverInfo(online) {
+    if (online === true) return { short: "Онлайн", long: "Сервер: онлайн", dot: "green", color: "#4ade80" };
+    if (online === false) return { short: "Нет связи", long: "Сервер: нет связи", dot: "red", color: "#fa7080" };
+    return { short: "Проверка…", long: "Сервер: проверка…", dot: "amber", color: "#faba54" };
+  }
+
+  /* ------------------------------------------------ static builds */
+
+  function buildTiles(container, action) {
+    container.innerHTML = STATS.map((item) => `
+      <div class="tile" style="--sc:${item.color};--sc-soft:${item.soft}"
+           data-action="${action}" data-key="${item.key}">
+        <div class="tile-head">
+          <svg class="tile-ic"><use href="#i-spark"/></svg>
+          <span class="tile-label">${item.label}</span>
+        </div>
+        <span class="tile-short">${item.short}</span>
+        <span class="switch" data-switch="${item.key}"><span class="knob"></span></span>
+        <div class="tile-sub" data-sub="${item.key}">Скрыто</div>
+      </div>`).join("");
+  }
+
+  function bindRow(key, label) {
+    return `<div class="bind-row">
+      <span>${label}</span>
+      <span class="key-pill" data-action="bind" data-key="${key}"></span>
+    </div>`;
+  }
+
+  function buildBinds() {
+    $("#binds-left").innerHTML = BIND_LEFT.map(([k, l]) => bindRow(k, l)).join("");
+    $("#binds-right").innerHTML = BIND_RIGHT.map(([k, l]) => bindRow(k, l)).join("");
+  }
+
+  /* ------------------------------------------------ renderers */
+
+  function renderHeader() {
+    const meta = PAGES[page];
+    $("#page-title").textContent = meta.title;
+    $("#page-sub").textContent = meta.sub;
+    $$(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
+    $$(".page").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
+
+    const info = serverInfo(state.server_online);
+    setDot($("#chip-server-dot"), info.dot);
+    $("#chip-server-text").textContent = info.long;
+    $("#chip-server-text").style.color = info.color;
+
+    const gameActive = !!state.game_active;
+    setDot($("#chip-game-dot"), gameActive ? "green" : "dim");
+    $("#chip-game-text").textContent = gameActive ? "Игра: активна" : "Игра: не активна";
+    $("#chip-game-text").style.color = gameActive ? "#4ade80" : "#a08cc4";
+
+    const started = !!state.map_started;
+    setDot($("#chip-map-dot"), started ? "purple" : "dim");
+    $("#chip-map-text").textContent = state.map_status || (started ? "Карта показана" : "Карта выключена");
+    $("#chip-map-text").style.color = started ? "#d282ff" : "#a08cc4";
+  }
+
+  function setDot(el, tone) {
+    if (!el) return;
+    el.className = "dot" + (tone ? " " + tone : "");
+  }
+
+  function renderSidebar() {
+    const info = serverInfo(state.server_online);
+    setDot($("#sidebar-server-dot"), info.dot);
+    $("#sidebar-server-text").textContent = info.short;
+    $("#sidebar-server-text").style.color = info.color;
+    $("#sidebar-version").textContent = state.version || "1.12";
+    $("#tip-settings").textContent = keyLabel(state.hotkeys.settings);
+    $("#tip-quit").textContent = keyLabel(state.hotkeys.quit);
+    $(".logo-ver").textContent = "v" + (state.version || "1.12");
+  }
+
+  function setSwitch(el, on) {
+    if (el) el.classList.toggle("on", !!on);
+  }
+
+  function setSeg(seg, value) {
+    if (!seg) return;
+    const buttons = Array.from(seg.querySelectorAll("button"));
+    let active = 0;
+    buttons.forEach((btn, index) => {
+      const on = btn.dataset.value === value;
+      btn.classList.toggle("active", on);
+      if (on) active = index;
+    });
+    seg.classList.toggle("right", active === 1);
+  }
+
+  function setRange(input, value) {
+    if (!input) return;
+    input.value = String(value);
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const pct = max > min ? ((Number(value) - min) / (max - min)) * 100 : 0;
+    input.style.setProperty("--fill", pct.toFixed(2) + "%");
+  }
+
+  function renderHotkeyPills(scope, hotkeys) {
+    scope.querySelectorAll(".key-pill[data-key]").forEach((pill) => {
+      const key = pill.dataset.key;
+      if (pill.classList.contains("bind-pill")) return;
+      pill.textContent = keyLabel(hotkeys[key]);
+    });
+  }
+
+  function renderMap() {
+    const started = !!state.map_started;
+    $("#hero-headline").textContent = started ? "Миникарта активна" : "Миникарта выключена";
+    $(".hero-card").classList.toggle("off", !started);
+    $("#hero-sub").textContent = started
+      ? "Карта открыта поверх игры"
+      : "Нажмите «Запустить карту» или F8";
+    $("#cta-map-label").textContent = started ? "Закрыть миникарту" : "Запустить карту";
+    const use = $("#cta-map-icon use");
+    if (use) use.setAttribute("href", started ? "#i-stop" : "#i-play");
+    $("#cta-edit-label").textContent = state.edit_mode ? "Готово" : "Двигать карту";
+
+    setSwitch($("#switch-game-only"), state.game_only);
+
+    const delay = Math.max(0, Math.min(5, Number(state.hide_delay) || 0));
+    setRange($("#delay-range"), delay);
+    $("#delay-value").textContent = delay.toFixed(1) + " с";
+
+    $("#login-key").textContent = keyLabel(state.hotkeys.login);
+    $("#login-key-note").textContent = keyLabel(state.hotkeys.login);
+    renderHotkeyPills($("#hotkey-list"), state.hotkeys);
+    renderPreview();
+  }
+
+  function renderPreview() {
+    const frame = $("#preview-frame");
+    const img = $("#preview-img");
+    const badge = $("#live-badge");
+    const has = !!previewUrl;
+    frame.classList.toggle("has-preview", has);
+    badge.classList.toggle("off", !has);
+    $("#live-text").textContent = has ? "LIVE" : "ОЖИДАНИЕ";
+    if (has && img.getAttribute("src") !== previewUrl) img.setAttribute("src", previewUrl);
+    if (!has) img.removeAttribute("src");
+  }
+
+  function renderStats() {
+    $$("#stats-tiles .tile").forEach((tile) => {
+      const key = tile.dataset.key;
+      const on = !!state.stats[key];
+      setSwitch(tile.querySelector(".switch"), on);
+      const sub = tile.querySelector(".tile-sub");
+      sub.textContent = on ? "Показывается" : "Скрыто";
+      sub.classList.toggle("on", on);
+    });
+    setSeg($("#seg-style"), state.style);
+    setSeg($("#seg-position"), state.position);
+    setSwitch($("#switch-show-stats"), state.show_stats);
+    renderLegend();
+    renderDemo();
+  }
+
+  function renderLegend() {
+    const numbers = state.style === "numbers";
+    $("#stats-legend").innerHTML = STATS.map((item) => {
+      const pct = Math.round(item.sample * 100);
+      const visual = numbers
+        ? `<span class="legend-pct">${pct}%</span>`
+        : `<span class="legend-bar"><span style="width:${pct}%;background:linear-gradient(90deg, ${item.soft}, ${item.color})"></span></span>`;
+      return `<div class="legend-row">
+        <span class="dot" style="background:${item.color};box-shadow:0 0 8px ${item.color}aa"></span>
+        <span class="legend-name">${item.label}</span>
+        ${visual}
+      </div>`;
+    }).join("");
+  }
+
+  function demoRow(item, index, compact) {
+    const pct = Math.round(item.sample * 100);
+    if (state.style === "numbers") {
+      return `<div class="demo-row" style="--sc:${item.color}">
+        <span class="short">${item.short}</span>
+        <span class="pct">${pct}%</span>
+      </div>`;
+    }
+    return `<div class="demo-row" style="--sc:${item.color}">
+      <span class="short">${item.short}</span>
+      <span class="bar"><span style="width:${pct}%;background:linear-gradient(90deg, ${item.soft}, ${item.color})"></span></span>
+      <span class="pct">${pct}%</span>
+    </div>`;
+  }
+
+  function renderDemo() {
+    const mapping = [["18%", "24%"], ["68%", "30%"], ["34%", "76%"]];
+    const art = $(".demo-map-art");
+    if (art && !art.dataset.built) {
+      art.dataset.built = "1";
+      art.insertAdjacentHTML("afterend", mapping.map(([x, y]) =>
+        `<span class="demo-mark" style="left:${x};top:${y}"></span>`).join(""));
+    }
+    const chosen = STATS.filter((item) => state.stats[item.key]);
+    const hidden = $("#demo-hidden");
+    const strip = $("#demo-strip");
+    const panel = $("#demo-panel");
+    const notes = $("#demo-notes");
+    const show = !!state.show_stats;
+
+    if (!show || chosen.length === 0) {
+      hidden.style.display = "block";
+      hidden.textContent = show ? "Нет выбранных статов" : "Статы скрыты";
+      strip.style.display = "none";
+      panel.style.display = "none";
+      notes.innerHTML = `<div>${show ? "Отметьте статы в левой панели" : "Включите статы в левой панели"}</div>`;
+      return;
+    }
+    hidden.style.display = "none";
+    if (state.position === "caption") {
+      strip.style.display = "block";
+      panel.style.display = "none";
+      strip.innerHTML = `<div class="demo-grid">${chosen.slice(0, 4).map((item, i) => demoRow(item, i, true)).join("")}</div>`;
+      notes.innerHTML = "<div>Статы рисуются прямо под картой</div><div>Формат: полоски или цифры</div><div>Включается в левой панели</div><div>Настройки применяются сразу</div>";
+    } else {
+      strip.style.display = "none";
+      panel.style.display = "block";
+      panel.innerHTML = chosen.slice(0, 4).map((item, i) => demoRow(item, i, false)).join("");
+      notes.innerHTML = "<div>Панель появляется отдельным блоком</div>";
+    }
+  }
+
+  function renderHud() {
+    setSwitch($("#switch-hud-enabled"), state.hud.enabled);
+    setSeg($("#seg-hud-style"), state.hud.style);
+    const width = Math.max(180, Math.min(360, Math.round(state.hud.width || 240)));
+    setRange($("#hud-width-range"), width);
+    $("#hud-width-value").textContent = width + " px";
+    $$("#hud-tiles .tile").forEach((tile) => {
+      const key = tile.dataset.key;
+      const on = !!state.hud.stats[key];
+      setSwitch(tile.querySelector(".switch"), on);
+      const sub = tile.querySelector(".tile-sub");
+      sub.textContent = on ? "Показывается" : "Скрыто";
+      sub.classList.toggle("on", on);
+    });
+    renderHudMock();
+  }
+
+  function renderHudMock() {
+    const mock = $("#hud-mock");
+    const hud = state.hud;
+    const clean = hud.style === "clean";
+    const width = Math.max(180, Math.min(360, Math.round(hud.width || 240)));
+    const panelWidth = Math.round(160 + ((width - 180) / 180) * 80);
+    const rows = STATS.filter((item) => hud.stats[item.key]);
+    const selected = rows.length ? rows.slice(0, 4) : [];
+    mock.className = "hud-mock " + (clean ? "clean" : "panel");
+    mock.style.setProperty("--pw", panelWidth + "px");
+    mock.style.opacity = hud.enabled ? "1" : "0.42";
+    const rowsHtml = selected.map((item) => {
+      const pct = Math.round(item.sample * 100);
+      return `<div class="hud-mock-row">
+        <span class="dot" style="background:${item.color};box-shadow:0 0 7px ${item.color}bb"></span>
+        <span class="hud-mock-label">${item.label}</span>
+        <span class="hud-mock-bar"><span style="width:${pct}%;background:linear-gradient(90deg, ${item.soft}, ${item.color})"></span></span>
+        <span class="hud-mock-pct">${pct}%</span>
+      </div>`;
+    }).join("") || `<div class="hud-mock-row"><span class="hud-mock-pct">Нет выбранных статов</span></div>`;
+    if (clean) {
+      mock.innerHTML = `<div style="width:${panelWidth}px">${rowsHtml}</div>`;
+    } else {
+      mock.innerHTML = `
+        <div class="hud-mock-head"><span>HUD</span><span>${selected.length}</span></div>
+        <div class="hud-mock-line"></div>
+        ${rowsHtml}`;
+    }
+    $("#hud-caption").textContent = `Ширина: ${width} px · строк: ${rows.length}`;
+  }
+
+  function renderBinds() {
+    const hotkeys = state.hotkeys;
+    $$(".bind-row .key-pill").forEach((pill) => {
+      const key = pill.dataset.key;
+      const value = hotkeys[key];
+      const isCapturing = capturing === key;
+      pill.textContent = isCapturing ? "…" : keyLabel(value);
+      pill.classList.toggle("capturing", isCapturing);
+      pill.classList.toggle("empty", !value && !isCapturing);
+    });
+    $("#capture-banner").classList.toggle("show", !!capturing);
+    $("#capture-hint").classList.toggle("hide", !!capturing);
+  }
+
+  function render() {
+    renderHeader();
+    renderSidebar();
+    renderMap();
+    renderStats();
+    renderHud();
+    renderBinds();
+  }
+
+  function setPage(next) {
+    if (!PAGES[next] || page === next) return;
+    page = next;
+    renderHeader();
+  }
+
+  /* ------------------------------------------------ actions */
+
+  function setStat(key, cmd) {
+    const value = !state.stats[key];
+    pendingPatch("stats." + key, value);
+    render();
+    send(cmd, { key, value });
+  }
+
+  function setHudStat(key) {
+    const value = !state.hud.stats[key];
+    pendingPatch("hud.stats." + key, value);
+    render();
+    send("set_hud_stat", { key, value });
+  }
+
+  function handleAction(el) {
+    const action = el.dataset.action;
+    switch (action) {
+      case "page":
+        setPage(el.dataset.page);
+        break;
+      case "close":
+        if (api && api.close) api.close();
+        break;
+      case "quit":
+        send("quit", {});
+        if (api && api.close) api.close();
+        break;
+      case "login":
+        send("login", {});
+        break;
+      case "toggle_map": {
+        const value = !state.map_started;
+        pendingPatch("map_started", value);
+        pendingPatch("map_status", value ? "Карта показана" : "Карта выключена");
+        render();
+        send("toggle_map", {});
+        break;
+      }
+      case "edit":
+        optimistic("edit_mode", !state.edit_mode, "edit", {});
+        break;
+      case "set_game_only": {
+        const value = !state.game_only;
+        optimistic("game_only", value, "set_game_only", { value });
+        break;
+      }
+      case "set_show_stats": {
+        const value = !state.show_stats;
+        optimistic("show_stats", value, "set_show_stats", { value });
+        break;
+      }
+      case "set_style": {
+        const value = el.dataset.value;
+        optimistic("style", value, "set_style", { value });
+        break;
+      }
+      case "set_position": {
+        const value = el.dataset.value;
+        optimistic("position", value, "set_position", { value });
+        break;
+      }
+      case "set_hud_enabled": {
+        const value = !state.hud.enabled;
+        optimistic("hud.enabled", value, "set_hud_enabled", { value });
+        break;
+      }
+      case "set_hud_style": {
+        const value = el.dataset.value;
+        optimistic("hud.style", value, "set_hud_style", { value });
+        break;
+      }
+      case "set_stat":
+        setStat(el.dataset.key, "set_stat");
+        break;
+      case "set_hud_stat":
+        setHudStat(el.dataset.key);
+        break;
+      case "bind":
+        startCapture(el.dataset.key);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function startCapture(key) {
+    capturing = key;
+    renderBinds();
+  }
+
+  function clearCapture() {
+    capturing = null;
+    renderBinds();
+  }
+
+  /* ------------------------------------------------ sliders */
+
+  function onSlider(input) {
+    const kind = input.dataset.slider;
+    if (kind === "delay") {
+      const value = Math.max(0, Math.min(5, Math.round(Number(input.value) * 10) / 10));
+      setRange(input, value);
+      $("#delay-value").textContent = value.toFixed(1) + " с";
+      pendingPatch("hide_delay", value);
+      return { cmd: "set_delay", args: { value } };
+    }
+    if (kind === "hud_width") {
+      const value = Math.max(180, Math.min(360, Math.round(Number(input.value) / 10) * 10));
+      setRange(input, value);
+      $("#hud-width-value").textContent = value + " px";
+      pendingPatch("hud.width", value);
+      renderHudMock();
+      return { cmd: "set_hud_width", args: { value } };
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------ preview */
+
+  function setPreview(url) {
+    previewUrl = url || null;
+    renderPreview();
+  }
+
+  function fallbackPreview() {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="294" height="320">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#10202a"/><stop offset="1" stop-color="#0a1218"/>
+        </linearGradient>
+      </defs>
+      <rect width="294" height="320" fill="url(#g)"/>
+      <ellipse cx="120" cy="90" rx="90" ry="70" fill="#2c4a3a" opacity="0.7"/>
+      <ellipse cx="210" cy="150" rx="80" ry="90" fill="#264034" opacity="0.6"/>
+      <ellipse cx="110" cy="250" rx="100" ry="80" fill="#20362c" opacity="0.6"/>
+      <circle cx="168" cy="160" r="5" fill="#40e2ff"/>
+      <circle cx="80" cy="120" r="3.5" fill="#8ef07a"/>
+      <circle cx="220" cy="220" r="3.5" fill="#8ef07a"/>
+    </svg>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+
+  function mockPreview() {
+    const probe = new Image();
+    probe.onload = () => setPreview("../../docs/preview.png");
+    probe.onerror = () => setPreview(fallbackPreview());
+    probe.src = "../../docs/preview.png";
+  }
+
+  /* ------------------------------------------------ events */
+
+  document.addEventListener("click", (event) => {
+    const el = event.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    if (el.dataset.action === "bind") event.preventDefault();
+    handleAction(el);
+  });
+
+  document.addEventListener("input", (event) => {
+    const input = event.target;
+    if (!input.matches('input[type="range"]')) return;
+    const result = onSlider(input);
+    if (result) sendThrottled(result.cmd, result.args);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (capturing) {
+      event.preventDefault();
+      if (event.key === "Escape") {
+        pendingPatch("hotkeys." + capturing, "");
+        const key = capturing;
+        clearCapture();
+        render();
+        send("set_hotkey", { key, name: "" });
+        return;
+      }
+      const name = browserKeyToHotkey(event);
+      if (!name) return;
+      pendingPatch("hotkeys." + capturing, name);
+      const key = capturing;
+      clearCapture();
+      render();
+      send("set_hotkey", { key, name });
+      return;
+    }
+    if (event.key === "Escape") {
+      if (api && api.close) api.close();
+    }
+  });
+
+  function browserKeyToHotkey(event) {
+    const key = event.key || "";
+    if (/^F([1-9]|1[0-2])$/.test(key)) return key;
+    if (/^[a-zA-Z]$/.test(key)) return key.toUpperCase();
+    const code = event.keyCode || event.which;
+    if (code) return "VK:" + code;
+    return null;
+  }
+
+  /* ------------------------------------------------ boot */
+
+  buildTiles($("#stats-tiles"), "set_stat");
+  buildTiles($("#hud-tiles"), "set_hud_stat");
+  buildBinds();
+  render();
+
+  if (api) {
+    if (typeof api.onState === "function") {
+      try { api.onState((next) => onState(next)); } catch (err) { /* ignore */ }
+    }
+    if (typeof api.onPreview === "function") {
+      try { api.onPreview((url) => setPreview(url)); } catch (err) { /* ignore */ }
+    }
+  } else {
+    mockPreview();
+  }
+
+  /* test / debug hooks (harmless in Electron) */
+  window.__genoma = {
+    setPage,
+    setState: (patch) => {
+      const next = normalize(Object.assign(clone(state), patch || {}));
+      if (patch && patch.hud) next.hud = Object.assign({}, state.hud, patch.hud);
+      onState(next);
+    },
+    setPreview,
+    getState: () => clone(state),
+    captureBind: (key) => startCapture(key),
+    setCapture: clearCapture,
+  };
+})();

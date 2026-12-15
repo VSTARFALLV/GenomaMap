@@ -8,3 +8,13 @@ __pycache__/
 
 build/
 *.spec
+
+# Electron launcher
+electron/node_modules/
+electron/.userdata/
+electron/.test*
+electron_profile/
+launcher-build/
+# Electron release archives
+dist/GenomaMap-*-win64/
+dist/GenomaMap-*-win64.zip

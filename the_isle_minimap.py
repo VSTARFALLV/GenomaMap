@@ -2795,7 +2795,7 @@ class MinimapOverlay:
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
             "map_status": self._map_status_text(),
-            "version": "1.13",
+            "version": "1.14",
             "ipc_port": self._ipc_port,
         }
         tmp = state_path + ".tmp"
@@ -2833,16 +2833,35 @@ class MinimapOverlay:
             pass
         try:
             if getattr(sys, "frozen", False):
-                args = [sys.executable, "--gl-launcher", state_path,
-                        cmd_path, preview_path]
-            else:
-                script = os.path.join(self.base_dir, "gl_launcher.py")
-                if not os.path.isfile(script):
+                root = os.path.dirname(os.path.abspath(sys.executable))
+                launcher = os.path.join(root, "launcher",
+                                        "GenomaMapLauncher.exe")
+                if not os.path.isfile(launcher):
                     return False
-                args = [sys.executable, script, state_path, cmd_path,
-                        preview_path]
+                common = ["--no-sandbox",
+                          "--user-data-dir",
+                          os.path.join(self.base_dir, "electron_profile")]
+                args = [launcher] + common + ["--state", state_path,
+                        "--cmd", cmd_path, "--preview", preview_path]
+            else:
+                root = os.path.join(self.base_dir, "electron")
+                launcher = os.path.join(
+                    root, "node_modules", "electron", "dist", "electron.exe")
+                if not os.path.isfile(launcher):
+                    return False
+                common = ["--no-sandbox",
+                          "--user-data-dir",
+                          os.path.join(self.base_dir, "electron_profile")]
+                args = [launcher] + common + [root, "--state", state_path,
+                        "--cmd", cmd_path, "--preview", preview_path]
+            env = os.environ.copy()
+            env.pop("ELECTRON_RUN_AS_NODE", None)
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 1  # SW_SHOWNORMAL
             self._gl_proc = subprocess.Popen(
-                args, cwd=self.base_dir, close_fds=True)
+                args, cwd=self.base_dir, close_fds=True, env=env,
+                startupinfo=startupinfo)
             self._set_hud_click_through(False)
             return True
         except Exception as exc:
@@ -3362,7 +3381,7 @@ class MinimapOverlay:
                    bg=SIDEBAR, color="#f472b6").pack(anchor="w", pady=(0, 8))
         tk.Label(footer, text="made by StarFall", bg=SIDEBAR, fg=PINK,
                  font=("Segoe UI", 9, "italic")).pack(anchor="w")
-        tk.Label(footer, text="GenomaMap 1.13", bg=SIDEBAR, fg="#5d5478",
+        tk.Label(footer, text="GenomaMap 1.14", bg=SIDEBAR, fg="#5d5478",
                  font=("Segoe UI", 7)).pack(anchor="w")
 
         def refresh_launcher(reschedule: bool = True) -> None:

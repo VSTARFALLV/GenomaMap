@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1200, height=670">
+  <title>GenomaMap</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-pin" viewBox="0 0 24 24">
+      <circle cx="12" cy="9.4" r="5.4" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="12" cy="9.4" r="1.7" fill="currentColor"/>
+      <path d="M7.6 13.2 12 21.6l4.4-8.4" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24">
+      <rect x="3.4" y="12" width="3.9" height="9" rx="1.1" fill="currentColor"/>
+      <rect x="10" y="5.4" width="3.9" height="15.6" rx="1.1" fill="currentColor"/>
+      <rect x="16.7" y="8.6" width="3.9" height="12.4" rx="1.1" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-hud" viewBox="0 0 24 24">
+      <rect x="1.6" y="4.4" width="20.8" height="15.2" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <rect x="4.4" y="13.4" width="15.2" height="3.3" rx="0.8" fill="currentColor"/>
+      <circle cx="6.6" cy="9" r="1.35" fill="currentColor"/>
+      <circle cx="10.4" cy="9" r="1.35" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-keys" viewBox="0 0 24 24">
+      <rect x="1.4" y="5.8" width="21.2" height="12.4" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="6.4" cy="10" r="1.15" fill="currentColor"/>
+      <circle cx="10.4" cy="10" r="1.15" fill="currentColor"/>
+      <circle cx="14.4" cy="10" r="1.15" fill="currentColor"/>
+      <circle cx="18.4" cy="10" r="1.15" fill="currentColor"/>
+      <rect x="6.6" y="13.9" width="10.8" height="1.7" rx="0.85" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-steam" viewBox="0 0 24 24">
+      <circle cx="10.5" cy="12.4" r="7.2" fill="none" stroke="currentColor" stroke-width="1.7"/>
+      <path d="M4.3 16.4 14 10.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      <circle cx="16.2" cy="8.4" r="2.6" fill="currentColor"/>
+      <circle cx="4" cy="17" r="2.1" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-play" viewBox="0 0 24 24">
+      <path d="M7.6 4.2 19.8 12 7.6 19.8Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24">
+      <rect x="6" y="6" width="12" height="12" rx="1.8" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3.4v17.2M3.4 12h17.2"/>
+      <path d="m12 3.4 2.6 3M12 3.4l-2.6 3M12 20.6l2.6-3M12 20.6l-2.6-3"/>
+      <path d="m3.4 12 3-2.6M3.4 12l3 2.6M20.6 12l-3-2.6M20.6 12l-3 2.6"/>
+    </symbol>
+    <symbol id="i-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4"/>
+    </symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.4 4.6H4.6v14.8h4.8"/>
+      <path d="M10.6 12h9.6"/>
+      <path d="m16.8 8.2 3.8 3.8-3.8 3.8"/>
+    </symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24">
+      <path d="M12 2.2v19.6M2.2 12h19.6M4.8 4.8l14.4 14.4M19.2 4.8 4.8 19.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity="0.55"/>
+      <path d="M12 4.6 13.6 10.4 19.4 12 13.6 13.6 12 19.4 10.4 13.6 4.6 12 10.4 10.4Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <circle cx="12" cy="12" r="9.1"/>
+      <path d="M12 10.6v6"/>
+      <circle cx="12" cy="7.2" r="1.05" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 5 7 7-7 7"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="app">
+  <!-- ======================= SIDEBAR ======================= -->
+  <aside class="sidebar">
+    <div class="logo-block">
+      <div class="logo-mark"><svg class="logo-pin"><use href="#i-pin"/></svg></div>
+      <div class="logo-text">
+        <div class="logo-name">GENOMA MAP</div>
+        <div class="logo-sub">THE ISLE · EVRIMA</div>
+        <div class="logo-ver">v1.12</div>
+      </div>
+    </div>
+    <div class="sidebar-divider"></div>
+    <div class="nav-label">РАЗДЕЛЫ</div>
+    <nav class="nav">
+      <button class="nav-item active" data-action="page" data-page="map">
+        <svg class="nav-ic"><use href="#i-pin"/></svg><span>Карта</span>
+      </button>
+      <button class="nav-item" data-action="page" data-page="stats">
+        <svg class="nav-ic"><use href="#i-bars"/></svg><span>Статы</span>
+      </button>
+      <button class="nav-item" data-action="page" data-page="hud">
+        <svg class="nav-ic"><use href="#i-hud"/></svg><span>HUD</span>
+      </button>
+      <button class="nav-item" data-action="page" data-page="binds">
+        <svg class="nav-ic"><use href="#i-keys"/></svg><span>Бинды</span>
+      </button>
+    </nav>
+
+    <button class="tip-card" data-action="page" data-page="binds">
+      <div class="tip-head">
+        <svg class="tip-ic"><use href="#i-info"/></svg>
+        <span>СОВЕТ</span>
+      </div>
+      <div class="tip-line"><span id="tip-settings">F10</span> — открыть лаунчер</div>
+      <div class="tip-line"><span id="tip-quit">F12</span> — выйти из приложения</div>
+      <div class="tip-note">Клавиши меняются в «Биндах»</div>
+    </button>
+
+    <div class="server-card">
+      <div class="server-label">СЕРВЕР</div>
+      <div class="server-status">
+        <span class="dot" id="sidebar-server-dot"></span>
+        <span id="sidebar-server-text">Проверка…</span>
+      </div>
+    </div>
+
+    <button class="quit-btn" data-action="quit">
+      <svg class="quit-ic"><use href="#i-exit"/></svg><span>Выход</span>
+    </button>
+
+    <div class="sidebar-footer">
+      <div class="made-by">made by StarFall</div>
+      <div class="build">GenomaMap <span id="sidebar-version">1.12</span></div>
+    </div>
+  </aside>
+
+  <!-- ======================= MAIN ======================= -->
+  <main class="main">
+    <header class="header">
+      <div class="title-block">
+        <div class="title-row">
+          <span class="title-bar"></span>
+          <h1 id="page-title">МИНИКАРТА</h1>
+        </div>
+        <div class="page-sub" id="page-sub">ПАНЕЛЬ УПРАВЛЕНИЯ · THE ISLE</div>
+      </div>
+      <div class="chips">
+        <div class="chip">
+          <span class="dot" id="chip-game-dot"></span>
+          <span id="chip-game-text">Игра: активна</span>
+        </div>
+        <div class="chip">
+          <span class="dot" id="chip-map-dot"></span>
+          <span id="chip-map-text">Карта выключена</span>
+        </div>
+        <div class="chip">
+          <span class="dot" id="chip-server-dot"></span>
+          <span id="chip-server-text">Сервер: онлайн</span>
+        </div>
+      </div>
+      <button class="icon-btn close-btn" data-action="close" title="Закрыть">
+        <svg class="close-ic"><use href="#i-cross"/></svg>
+      </button>
+      <div class="header-line"></div>
+    </header>
+
+    <div class="pages">
+
+      <!-- ================= MAP ================= -->
+      <section class="page active" data-page="map">
+        <div class="map-grid">
+          <div class="map-col">
+            <div class="card hero-card">
+              <div class="card-title accent-pink">КАРТА</div>
+              <div class="hero-headline" id="hero-headline">Миникарта выключена</div>
+              <div class="hero-sub" id="hero-sub">Нажмите «Запустить карту» или F8</div>
+              <div class="hero-actions">
+                <button class="btn primary" id="cta-map" data-action="toggle_map">
+                  <svg class="btn-ic" id="cta-map-icon"><use href="#i-play"/></svg>
+                  <span id="cta-map-label">Запустить карту</span>
+                </button>
+                <button class="btn secondary" data-action="edit">
+                  <svg class="btn-ic"><use href="#i-edit"/></svg>
+                  <span id="cta-edit-label">Двигать карту</span>
+                </button>
+              </div>
+              <div class="radar" aria-hidden="true">
+                <svg viewBox="0 0 100 100">
+                  <g fill="none" stroke="#d982ff">
+                    <circle cx="50" cy="50" r="45" stroke-opacity=".28"/>
+                    <circle cx="50" cy="50" r="30" stroke-opacity=".22"/>
+                    <circle cx="50" cy="50" r="15" stroke-opacity=".16"/>
+                    <path d="M50 5v90M5 50h90" stroke-opacity=".12"/>
+                  </g>
+                  <circle cx="50" cy="50" r="2.6" fill="#ffdcff" fill-opacity=".9"/>
+                </svg>
+              </div>
+            </div>
+
+            <div class="card display-card">
+              <div class="card-title">ОТОБРАЖЕНИЕ</div>
+              <div class="row" data-action="set_game_only">
+                <div class="row-text">
+                  <div class="row-label">Только в активном окне игры</div>
+                  <div class="row-desc">Скрывать миникарту, когда игра не в фокусе</div>
+                </div>
+                <span class="switch" id="switch-game-only"><span class="knob"></span></span>
+              </div>
+              <div class="divider"></div>
+              <div class="row row-static">
+                <div class="row-text">
+                  <div class="row-label">Задержка скрытия</div>
+                  <div class="row-desc">Плавное исчезновение после потери фокуса</div>
+                </div>
+              </div>
+              <div class="slider-row">
+                <div class="slider-wrap">
+                  <input type="range" id="delay-range" min="0" max="5" step="0.1" value="1.5" data-slider="delay">
+                  <div class="slider-ticks"><span>0 с</span><span>5 с</span></div>
+                </div>
+                <div class="value-pill"><span id="delay-value">1.5 с</span></div>
+              </div>
+            </div>
+
+            <div class="card account-card">
+              <div class="card-title accent-cyan">АККАУНТ</div>
+              <div class="row-desc account-desc">Steam-аккаунт нужен для друзей и живых меток</div>
+              <div class="account-row">
+                <button class="btn steam" data-action="login">
+                  <svg class="btn-ic"><use href="#i-steam"/></svg>
+                  <span>Войти через Steam</span>
+                </button>
+                <span class="key-pill static" id="login-key">F5</span>
+              </div>
+              <div class="account-note">Вход также по клавише <span id="login-key-note">F5</span></div>
+            </div>
+          </div>
+
+          <div class="preview-card card">
+            <div class="preview-head">
+              <div class="card-title">ПРЕДПРОСМОТР</div>
+              <div class="live-badge" id="live-badge">
+                <span class="live-dot" id="live-dot"></span><span id="live-text">LIVE</span>
+              </div>
+            </div>
+            <div class="preview-frame" id="preview-frame">
+              <img id="preview-img" alt="Превью миникарты">
+              <div class="preview-placeholder" id="preview-placeholder">
+                <svg class="ph-ic"><use href="#i-pin"/></svg>
+                <div class="ph-title">Ожидание карты</div>
+                <div class="ph-sub">Запустите миникарту, чтобы увидеть превью</div>
+              </div>
+            </div>
+            <div class="divider"></div>
+            <div class="card-title sub">ГОРЯЧИЕ КЛАВИШИ</div>
+            <div class="hotkey-list" id="hotkey-list">
+              <div class="hotkey-row"><span class="key-pill" data-key="toggle_visible">F8</span><span>Показать / скрыть</span></div>
+              <div class="hotkey-row"><span class="key-pill" data-key="toggle_interactive">F9</span><span>Режим правки</span></div>
+              <div class="hotkey-row"><span class="key-pill" data-key="big_map">M</span><span>Большая карта</span></div>
+              <div class="hotkey-row"><span class="key-pill" data-key="settings">F10</span><span>Открыть лаунчер</span></div>
+            </div>
+            <div class="preview-note">Клавиши меняются во вкладке «Бинды»</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= STATS ================= -->
+      <section class="page" data-page="stats">
+        <div class="stats-grid">
+          <div class="stats-col">
+            <div class="card stats-tiles-card">
+              <div class="card-title">СТАТЫ НА МИНИКАРТЕ</div>
+              <div class="tiles" id="stats-tiles"></div>
+            </div>
+            <div class="card stats-style-card">
+              <div class="card-title accent-pink">ОФОРМЛЕНИЕ</div>
+              <div class="section-label">Стиль отображения</div>
+              <div class="seg" id="seg-style">
+                <span class="seg-indicator"></span>
+                <button data-action="set_style" data-value="bars">Полоски</button>
+                <button data-action="set_style" data-value="numbers">Цифры</button>
+              </div>
+              <div class="section-label">Расположение</div>
+              <div class="seg" id="seg-position">
+                <span class="seg-indicator"></span>
+                <button data-action="set_position" data-value="caption">Под картой</button>
+                <button data-action="set_position" data-value="panel">Панелью</button>
+              </div>
+              <div class="divider"></div>
+              <div class="row" data-action="set_show_stats">
+                <div class="row-text">
+                  <div class="row-label">Показывать статы на миникарте</div>
+                  <div class="row-desc">Полоски или цифры под картой</div>
+                </div>
+                <span class="switch" id="switch-show-stats"><span class="knob"></span></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card stats-side-card">
+            <div class="card-title accent-cyan">ЦВЕТА СТАТОВ</div>
+            <div class="row-desc">Так статы выглядят на карте</div>
+            <div class="legend" id="stats-legend"></div>
+            <div class="divider"></div>
+            <div class="card-title sub">ПРИМЕР НА КАРТЕ</div>
+            <div class="demo-map" id="demo-map">
+              <div class="demo-map-art"></div>
+              <div class="demo-strip" id="demo-strip"></div>
+              <div class="demo-hidden" id="demo-hidden">Статы скрыты</div>
+            </div>
+            <div class="demo-panel" id="demo-panel"></div>
+            <div class="demo-notes" id="demo-notes"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= HUD ================= -->
+      <section class="page" data-page="hud">
+        <div class="hud-grid">
+          <div class="hud-col">
+            <div class="card hud-main-card">
+              <div class="card-title">HUD-ПАНЕЛЬ</div>
+              <div class="row" data-action="set_hud_enabled">
+                <div class="row-text">
+                  <div class="row-label">Показывать HUD со статами</div>
+                  <div class="row-desc">Отдельная плашка в углу экрана</div>
+                </div>
+                <span class="switch" id="switch-hud-enabled"><span class="knob"></span></span>
+              </div>
+              <div class="divider"></div>
+              <div class="section-label tight">Стиль панели</div>
+              <div class="seg" id="seg-hud-style">
+                <span class="seg-indicator"></span>
+                <button data-action="set_hud_style" data-value="panel">Панель</button>
+                <button data-action="set_hud_style" data-value="clean">Без фона</button>
+              </div>
+              <div class="section-label tight">Ширина панели</div>
+              <div class="slider-row hud-width-row">
+                <div class="slider-wrap">
+                  <input type="range" id="hud-width-range" min="180" max="360" step="10" value="240" data-slider="hud_width">
+                  <div class="slider-ticks"><span>180 px</span><span>360 px</span></div>
+                </div>
+                <div class="value-pill"><span id="hud-width-value">240 px</span></div>
+              </div>
+            </div>
+
+            <div class="card hud-tiles-card">
+              <div class="card-title accent-pink">СТАТЫ В HUD</div>
+              <div class="tiles hud-tiles" id="hud-tiles"></div>
+            </div>
+
+            <div class="card hud-hint-card">
+              <div class="card-title accent-cyan sub">ПОДСКАЗКА</div>
+              <div class="hint-line">Плашку можно перетащить мышью; позиции строк запоминаются.</div>
+            </div>
+          </div>
+
+          <div class="card hud-side-card">
+            <div class="card-title">ПРЕДПРОСМОТР HUD</div>
+            <div class="row-desc">Так панель выглядит поверх игры</div>
+            <div class="game-backdrop">
+              <div class="game-crosshair"></div>
+              <div class="hud-mock" id="hud-mock"></div>
+            </div>
+            <div class="hud-caption" id="hud-caption">Ширина: 240 px · строк: 2</div>
+            <div class="hud-hints">
+              <div>Панель перетаскивается мышью.</div>
+              <div>Позиции строк запоминаются.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= BINDS ================= -->
+      <section class="page" data-page="binds">
+        <div class="binds-grid">
+          <div class="card binds-card">
+            <div class="card-title">УПРАВЛЕНИЕ КАРТОЙ</div>
+            <div class="row-desc">Нажмите на клавишу справа, чтобы изменить.</div>
+            <div class="bind-list" id="binds-left"></div>
+          </div>
+          <div class="card binds-card binds-card-right">
+            <div class="card-title accent-cyan">ИНТЕРФЕЙС</div>
+            <div class="row-desc">Работает при активном окне игры.</div>
+            <div class="bind-list" id="binds-right"></div>
+            <div class="binds-note">Esc — очистить назначение.</div>
+          </div>
+          <div class="card binds-help-card">
+            <div class="card-title accent-pink">КАК ЭТО РАБОТАЕТ</div>
+            <div class="help-line">1. Нажмите на клавишу справа от действия — она подсветится.</div>
+            <div class="help-line">2. Нажмите нужную клавишу на клавиатуре. Изменения применяются сразу.</div>
+            <div class="capture-hint" id="capture-hint">Кликните по клавише справа, затем нажмите новую</div>
+            <div class="capture-banner" id="capture-banner">
+              <span class="capture-dot"></span>
+              <span>Нажмите клавишу…  Esc — отмена</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
