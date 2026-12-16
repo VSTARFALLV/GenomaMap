@@ -1137,6 +1137,7 @@ function overlayMapPayload(state) {
     y: intOr(map.y, mapGeom.y),
     size,
     caption,
+    panel_height: Math.round(clampNumber(numberOr(map.panel_height, 71), 0, 320)),
     map_file: typeof map.map_file === 'string' ? map.map_file : '',
     map_src: resolveMapSource(map.map_file),
     left: clampNumber(numberOr(map.left, 0), 0, 1),
@@ -1210,10 +1211,28 @@ function hudEstimateHeight(hud) {
 // or the measured 2x2 stats panel. The map window is always square + this.
 function mapExtraTarget(map) {
   const caption = clampNumber(numberOr(map && map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80);
+  if (!map || map.show_stats === false
+      || !Array.isArray(map.stats) || map.stats.length === 0) {
+    return 0;
+  }
   if (map && map.position === 'panel') {
     return Math.round(clampNumber(mapPanelExtra, 40, 320));
   }
   return Math.round(caption);
+}
+
+function mapWindowBounds(map) {
+  if (map && map.big_map) {
+    const area = screen.getPrimaryDisplay().workArea;
+    return { x: area.x, y: area.y, width: area.width, height: area.height };
+  }
+  const extra = mapExtraTarget(map);
+  return {
+    x: map.x,
+    y: map.y,
+    width: map.size,
+    height: map.size + extra
+  };
 }
 
 // ------------------------------------------------------------------- windows
@@ -1230,11 +1249,12 @@ function overlayWebPreferences() {
 
 function createMapWindow(map) {
   const extra = mapExtraTarget(map);
+  const bounds = mapWindowBounds(map);
   const target = new BrowserWindow({
-    width: map.size,
-    height: map.size + extra,
-    x: map.x,
-    y: map.y,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -1454,7 +1474,20 @@ function applyMapBounds(map) {
   if (Date.now() < overlayGeomLockUntil) return;
   const bounds = target.getBounds();
   const extra = mapExtraTarget(map);
-  const want = { x: map.x, y: map.y, width: map.size, height: map.size + extra };
+  const want = mapWindowBounds(map);
+  try {
+    if (map.big_map) {
+      if (!target.isFocusable()) target.setFocusable(true);
+      if (!target.isFocused()) {
+        target.show();
+        target.focus();
+      }
+    } else if (target.isFocusable()) {
+      target.setFocusable(false);
+    }
+  } catch (err) {
+    /* ignore focus errors */
+  }
   if (bounds.x === want.x && bounds.y === want.y
     && bounds.width === want.width && bounds.height === want.height) return;
   try {

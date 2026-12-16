@@ -43,6 +43,17 @@ body {
   --caption: 24px;
 }
 
+/* Big map: the window covers the whole work area to capture all mouse input;
+   the actual square map is centered inside it. */
+.big-map .map-root {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: var(--map-w, 100%);
+  height: var(--map-h, 100%);
+  transform: translate(-50%, -50%);
+}
+
 /* ------------------------------------------------------------------ map plate */
 
 .map-view {

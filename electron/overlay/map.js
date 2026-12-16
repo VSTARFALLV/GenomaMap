@@ -113,6 +113,7 @@
       visible: source.visible !== false,
       size: Math.max(1, Number(source.size) || 360),
       caption: Math.max(0, Number(source.caption) || 0),
+      panel_height: Math.max(0, Number(source.panel_height) || 0),
       map_src: typeof source.map_src === 'string' ? source.map_src : '',
       left: clamp(Number(source.left) || 0, 0, 1),
       top: clamp(Number(source.top) || 0, 0, 1),
@@ -473,6 +474,11 @@
     root.classList.toggle('big-map', state.big_map === true);
     const hasStats = state.show_stats && state.stats.length > 0;
     root.classList.toggle('show-stats', hasStats);
+    const extra = hasStats
+      ? (state.position === 'panel' ? state.panel_height : state.caption)
+      : 0;
+    root.style.setProperty('--map-w', state.size + 'px');
+    root.style.setProperty('--map-h', (state.size + extra) + 'px');
 
     renderStats();
 

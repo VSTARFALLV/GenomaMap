@@ -712,7 +712,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1076,20 +1076,19 @@ class MinimapBackend:
         """
         if self._img is None:
             return None
-        s = max(1, self.size)
         out_w = max(160, int(width))
-        k = out_w / s
+        k = 1.0
         stats = self._selected_stats()
-        stats_h = (max(0, int(round(self._preview_stats_height() * k)))
+        stats_h = (max(0, int(self._preview_stats_height()))
                    if stats else 0)
         side = out_w
         image = Image.new("RGB", (out_w, side + stats_h), self.PREVIEW_BG)
 
-        left, top, z = self._view()
+        # Предпросмотр не зависит от текущего зума/панорамы миникарты:
+        # всегда полная карта, отдельное отображение.
+        left, top, z = 0.0, 0.0, 1.0
         iw, ih = self._img.size
-        box = (int(left * iw), int(top * ih),
-               int((left + 1.0 / z) * iw), int((top + 1.0 / z) * ih))
-        image.paste(self._img.crop(box).resize((side, side), Image.LANCZOS)
+        image.paste(self._img.resize((side, side), Image.LANCZOS)
                     .convert("RGB"), (0, 0))
         draw = ImageDraw.Draw(image)
 
@@ -2611,9 +2610,6 @@ class MinimapBackend:
                 return
             self._read_overlay_geom()
             self._apply_live_updates()
-            if self._big_mode and not self._game_foreground():
-                # большая карта живёт только пока активно окно игры
-                self.toggle_big_map()
             self._update_visibility()
             self._save_view_if_needed()
             now = time.time()
@@ -2671,8 +2667,8 @@ class MinimapBackend:
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
                 if action == "big_map":
-                    # большая карта — только когда активно окно игры
-                    allowed = self._game_foreground()
+                    # открыть — только в игре; закрыть по M можно всегда
+                    allowed = self._big_mode or self._game_foreground()
                 if allowed:
                     try:
                         actions[action]()
