@@ -712,7 +712,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2610,9 +2610,6 @@ class MinimapBackend:
                 return
             self._read_overlay_geom()
             self._apply_live_updates()
-            if self._big_mode and not self._game_foreground():
-                # большая карта живёт только пока активно окно игры
-                self.toggle_big_map()
             self._update_visibility()
             self._save_view_if_needed()
             now = time.time()
@@ -2670,8 +2667,8 @@ class MinimapBackend:
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
                 if action == "big_map":
-                    # большая карта — только когда активно окно игры
-                    allowed = self._game_foreground()
+                    # открыть — только в игре; закрыть по M можно всегда
+                    allowed = self._big_mode or self._game_foreground()
                 if allowed:
                     try:
                         actions[action]()
