@@ -42,8 +42,9 @@
     rows: document.getElementById('feed-rows')
   };
 
-  let state = normalize(DEMO);
-  let measureToken = 0;
+let state = normalize(DEMO);
+let measureToken = 0;
+let knownIds = new Set();
 
   function clamp(value, lo, hi) {
     return Math.min(hi, Math.max(lo, value));
@@ -148,8 +149,9 @@
     return parts.join(' · ');
   }
 
-  function rowHtml(entry) {
+function rowHtml(entry) {
     const classes = ['feed-row'];
+    if (!knownIds.has(entry.id)) classes.push('new');
     if (entry.death) classes.push('death');
     if (entry.self) classes.push('self');
     if (entry.friend) classes.push('friend');
@@ -186,25 +188,14 @@
     el.root.style.setProperty('--accent-glow', hexToRgba(state.color, 0.22));
     el.root.style.setProperty('--accent-faint', hexToRgba(state.color, 0.12));
     if (!state.entries.length) {
-      el.rows.innerHTML = state.editor_open
+      const plaque = state.editor_open || state.style === 'panel';
+      el.rows.innerHTML = plaque
         ? '<div class="feed-empty">НЕТ УБИЙСТВ</div>'
         : '';
     } else {
-      let html = state.entries.map(rowHtml).join('');
-      // Reserve slots up to `max` entries so adding/expiring kills does not
-      // resize (jump) the window on every server update.
-      const missing = Math.max(0, state.max - state.entries.length);
-      if (missing > 0) {
-        const ghost = rowHtml({
-          id: -1, killer: 'Name', victim: 'Name',
-          killer_dino: 'Dino', victim_dino: 'Dino',
-          killer_growth: 0, victim_growth: 0,
-          death: false, self: false, friend: false
-        }).replace('class="feed-row"', 'class="feed-row ghost" aria-hidden="true"');
-        html += ghost.repeat(missing);
-      }
-      el.rows.innerHTML = html;
+      el.rows.innerHTML = state.entries.map(rowHtml).join('');
     }
+    knownIds = new Set(state.entries.map((entry) => entry.id));
     scheduleMeasure();
   }
 
@@ -217,7 +208,7 @@
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (token !== measureToken) return; // a newer render superseded this one
         if (!api) return;
-        if (!state.entries.length && !state.editor_open) {
+        if (!state.entries.length && !state.editor_open && state.style !== 'panel') {
           api.setKillfeedSize(0, 0);
           return;
         }

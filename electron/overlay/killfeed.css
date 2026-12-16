@@ -219,7 +219,17 @@ body {
   color: var(--accent-dim);
 }
 
-.feed-row.ghost {
-  visibility: hidden;
-  pointer-events: none;
+.feed-row.new {
+  animation: feed-in 0.18s ease-out both;
+}
+
+@keyframes feed-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }

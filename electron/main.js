@@ -326,6 +326,7 @@ let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
 let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
 let feedGeom = { x: 0, y: 0, width: OVERLAY_DEFAULT_FEED_WIDTH, height: OVERLAY_FEED_DEFAULT_HEIGHT };
 let feedHeight = 0; // measured content height of the kill-feed window
+let feedAnimTimer = 0;
 let geomTimer = null;
 let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
@@ -1300,7 +1301,10 @@ function overlayKillfeedPayload(state) {
   const gameOnly = source.game_only === true;
   const gameActive = source.game_active !== false;
   return {
-    visible: feed.visible !== false && entries.length > 0 && (!gameOnly || gameActive),
+    visible: (editorRequestedOpen() && !editorSuppressReopen)
+      || (feed.visible !== false
+        && (entries.length > 0 || style === 'panel')
+        && (!gameOnly || gameActive)),
     x: intOr(feed.x, feedGeom.x),
     y: intOr(feed.y, feedGeom.y),
     width,
@@ -1738,6 +1742,55 @@ function applyHudBounds(hud) {
   }
 }
 
+function setFeedBoundsAnimated(want) {
+  const target = feedWin;
+  if (!target || target.isDestroyed()) return;
+  const from = target.getBounds();
+  const finish = () => {
+    feedGeom = {
+      x: want.x, y: want.y, width: want.width, height: want.height
+    };
+    scheduleGeomWrite();
+    sendEditorState();
+  };
+  if (Math.abs(from.height - want.height) <= 1) {
+    try {
+      target.setBounds(want);
+    } catch (err) {
+      log('overlay killfeed setBounds failed', err && err.message ? err.message : String(err));
+    }
+    finish();
+    return;
+  }
+  if (feedAnimTimer) {
+    clearInterval(feedAnimTimer);
+    feedAnimTimer = 0;
+  }
+  const start = Date.now();
+  const duration = 150;
+  const fromH = from.height;
+  feedAnimTimer = setInterval(() => {
+    if (!feedWin || feedWin.isDestroyed()) {
+      clearInterval(feedAnimTimer);
+      feedAnimTimer = 0;
+      return;
+    }
+    const t = Math.min(1, (Date.now() - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const height = Math.round(fromH + (want.height - fromH) * eased);
+    try {
+      feedWin.setBounds({ x: want.x, y: want.y, width: want.width, height });
+    } catch (err) {
+      /* ignore transient resize errors */
+    }
+    if (t >= 1) {
+      clearInterval(feedAnimTimer);
+      feedAnimTimer = 0;
+      finish();
+    }
+  }, 16);
+}
+
 function applyKillfeedBounds(feed) {
   const target = feedWin;
   if (!target || target.isDestroyed()) return;
@@ -1755,10 +1808,7 @@ function applyKillfeedBounds(feed) {
   if (bounds.x === want.x && bounds.y === want.y
     && bounds.width === want.width && bounds.height === want.height) return;
   try {
-    target.setBounds(want);
-    feedGeom = { x: want.x, y: want.y, width: want.width, height: want.height };
-    scheduleGeomWrite();
-    sendEditorState();
+    setFeedBoundsAnimated(want);
   } catch (err) {
     log('overlay killfeed setBounds failed', err && err.message ? err.message : String(err));
   }
@@ -2444,7 +2494,10 @@ ipcMain.on('overlay:killfeed-size', (event, raw) => {
   const measured = Math.round(clampNumber(data.height, 0, 1200));
   const entries = Math.max(0, Math.round(numberOr(data.entries, 0)));
   const editorOpen = editorActiveOrRequested();
-  if (measured <= 0 || (entries <= 0 && !editorOpen)) {
+  const feed = overlayKillfeedPayload(overlayState);
+  if (measured <= 0
+      || (entries <= 0 && !editorOpen && feed.style !== 'panel')
+      || (!feed.visible && !editorOpen)) {
     feedHeight = 0;
     if (feedWin.isVisible()) {
       feedWin.hide();
@@ -2461,8 +2514,7 @@ ipcMain.on('overlay:killfeed-size', (event, raw) => {
   const bounds = feedWin.getBounds();
   const height = killfeedWindowHeight(overlayKillfeedPayload(overlayState));
   try {
-    feedWin.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height });
-    feedGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height };
+    setFeedBoundsAnimated({ x: bounds.x, y: bounds.y, width: bounds.width, height });
   } catch (err) {
     log('overlay killfeed resize failed', err && err.message ? err.message : String(err));
   }
