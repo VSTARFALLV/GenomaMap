@@ -10,6 +10,7 @@
 | --- | --- |
 | `map.html` / `map.css` / `map.js` | миникарта: кроп `map_file` по `left/top/zoom`, маркеры, тултип, сетка, рамка правки, stats strip (caption/panel, bars/numbers) |
 | `hud.html` / `hud.css` / `hud.js` | HUD-панель статов (panel/clean), высота окна подстраивается под контент |
+| `killfeed.html` / `killfeed.css` / `killfeed.js` | килл-фид (panel/clean, красный неон): строки killer → victim, опции show_dino/show_growth, death/self/friend; высота окна по контенту, пустой фид скрывает окно |
 | `editor.html` / `editor.css` / `editor.js` | полноэкранный GUI-редактор геометрии: затемнение с «окнами» под карту/HUD, рамки, 8 ручек карты и 4 ручки HUD, перетаскивание реальных окон, «Готово»/Esc |
 
 Окна: `frame: false`, `transparent: true`, `alwaysOnTop` (`screen-saver`),
@@ -47,11 +48,14 @@ HUD — `width x` измеренная высота. Окно редактора
 
 ```json
 {"map":{"x":120,"y":140,"size":360,"caption":24},
- "hud":{"x":40,"y":560,"width":240,"height":100}}
+ "hud":{"x":40,"y":560,"width":240,"height":100},
+ "killfeed":{"x":1576,"y":838,"width":320}}
 ```
 
 `size` — сторона квадратной карты; окно карты `size x (size + caption)`.
-Пишется атомарно, только при изменении, при старте и после drag/resize.
+`killfeed` появляется только когда окно килл-фида существует (x/y/width; высоту
+Electron измеряет сам). Пишется атомарно, только при изменении, при старте и
+после drag/resize.
 
 ## Поведение окон
 
@@ -87,6 +91,38 @@ HUD — `width x` измеренная высота. Окно редактора
   высоту панели (`overlay:map-extra`), нижняя часть не обрезается.
 
 Тень под картой убрана (`.map-view` без `box-shadow`), кромка чистая.
+
+## Килл-фид (`killfeed`)
+
+Отдельное прозрачное окно, которым Python управляет через top-level
+`killfeed` в `overlay_state.json`:
+
+```jsonc
+"killfeed": {
+  "visible": true, "x": 1576, "y": 838, "width": 320,
+  "style": "panel",           // или "clean" (без плашки/фона)
+  "show_dino": true,          // показывать имена динозавров
+  "show_growth": true,        // показывать проценты роста (int 0..100)
+  "entries": [                // newest first, до 8 (backend фильтрует)
+    {"id":1,"killer":"Aurora","victim":"Фантом",
+     "killer_dino":"Аллозавр","victim_dino":"Тираннозавр",
+     "killer_growth":74,"victim_growth":null,
+     "death":false,"self":false,"friend":false}
+  ]
+}
+```
+
+- Окно `width x` измеренная высота, `transparent/frameless/alwaysOnTop/skipTaskbar/focusable:false`;
+  всегда click-through (геометрию задаёт только GUI-редактор).
+- Показывается при `visible=true` **и** наличии `entries`; пустой фид скрывает окно
+  (окно при этом остаётся, чтобы геометрия не прыгала).
+- `death` — строка краснее, X-иконка + victim (killer может быть `""`);
+  `self` — подсветка строки и циановый маркер; `friend` — янтарный маркер.
+  Имена/дино обрезаются с ellipsis, переносов/overflow нет; RU-имена динозавров
+  рендерятся как есть (без перевода).
+- Редактор: панель `killfeed` — перетаскивание, ручки `w`/`e` меняют ширину
+  (220..600), высота всегда по контенту; в `overlay_geom.json` пишется
+  `{"killfeed":{"x","y","width"}}` (атомарно, дебаунс 80 мс).
 
 ## GUI-редактор (`editor.open`)
 

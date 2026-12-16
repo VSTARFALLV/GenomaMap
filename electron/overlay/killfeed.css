@@ -1,0 +1,201 @@
+/*
+ * GenomaMap overlay — kill feed window.
+ * Red/black neon rows: killer → victim, optional dino names and growth %.
+ * The window is transparent and always click-through; the GUI editor owns its
+ * position/width.
+ */
+
+:root {
+  --text: #f4e9ec;
+  --red: #ff4d5e;
+  --red-hi: #ff2b44;
+  --red-soft: #ff8b96;
+  --red-dim: #c95663;
+  --amber: #ffb86b;
+  --cyan: #55e0f0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.feed-root {
+  padding: 6px 10px 7px;
+  border-radius: 10px;
+  background: linear-gradient(165deg, rgba(30, 8, 13, 0.96), rgba(12, 3, 6, 0.96));
+  border: 1px solid rgba(255, 77, 94, 0.45);
+  box-shadow:
+    0 0 16px rgba(255, 45, 68, 0.18),
+    0 8px 22px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Clean style: no plate, but keep padding so the row dot glow is not clipped. */
+.feed-root.clean {
+  padding: 8px 9px;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.feed-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.feed-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 2px 2px 0;
+  border-radius: 5px;
+}
+
+.feed-row + .feed-row {
+  border-top: 1px solid rgba(255, 77, 94, 0.10);
+  padding-top: 3px;
+}
+
+.feed-mark {
+  flex: 0 0 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 6px rgba(255, 45, 68, 0.85);
+}
+
+.feed-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1;
+}
+
+.feed-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.feed-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.feed-killer {
+  flex: 1 1 0;
+  color: #f2e4e7;
+}
+
+.feed-victim {
+  flex: 1 1 0;
+  text-align: right;
+  color: #ffc3c9;
+}
+
+.feed-arrow {
+  flex: 0 0 auto;
+  color: var(--red-soft);
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+.feed-x {
+  flex: 0 0 auto;
+  color: var(--red-hi);
+  font-size: 9.5px;
+  font-weight: 800;
+  text-shadow: 0 0 8px rgba(255, 45, 68, 0.8);
+}
+
+.feed-sub {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  min-width: 0;
+  font-size: 8.5px;
+  font-weight: 500;
+  color: var(--red-soft);
+}
+
+.feed-sub span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.feed-sub-right {
+  text-align: right;
+}
+
+.feed-growth {
+  color: #ffd9dd;
+  font-weight: 700;
+}
+
+/* Death: redder row, brighter victim, an X marker. */
+.feed-row.death {
+  background: linear-gradient(90deg, rgba(255, 30, 52, 0.16), rgba(255, 30, 52, 0.02));
+  box-shadow: inset 2px 0 0 var(--red-hi);
+}
+
+.feed-row.death .feed-mark {
+  background: var(--red-hi);
+  box-shadow: 0 0 9px rgba(255, 45, 68, 1);
+}
+
+.feed-row.death .feed-victim {
+  color: #ffffff;
+}
+
+.feed-row.death .feed-sub {
+  color: #ff9aa4;
+}
+
+/* Entries involving the local player are highlighted. */
+.feed-row.self {
+  background: linear-gradient(90deg, rgba(255, 77, 94, 0.20), rgba(255, 77, 94, 0.04));
+  box-shadow: inset 2px 0 0 #ffb3bb;
+}
+
+.feed-row.self .feed-killer,
+.feed-row.self .feed-victim {
+  color: #ffffff;
+}
+
+.feed-row.friend .feed-mark {
+  background: var(--amber);
+  box-shadow: 0 0 7px rgba(255, 184, 107, 0.85);
+}
+
+.feed-row.self .feed-mark {
+  background: var(--cyan);
+  box-shadow: 0 0 8px rgba(85, 224, 240, 0.85);
+}

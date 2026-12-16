@@ -347,7 +347,7 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -355,6 +355,15 @@ HUD_MAX_WIDTH = 520
 HUD_DEFAULT_WIDTH = 240
 ZOOM_MIN = 1.0
 ZOOM_MAX = 20.0
+KF_MIN_WIDTH = 220
+KF_MAX_WIDTH = 600
+KF_DEFAULT_WIDTH = 320
+KF_MIN_DURATION = 3.0
+KF_MAX_DURATION = 15.0
+KF_MIN_MAX = 1
+KF_MAX_MAX = 8
+KF_SCOPES = ("all", "friends", "me")
+KF_STYLES = ("panel", "clean")
 
 DEFAULTS: dict = {
     "config_version": CONFIG_VERSION,
@@ -416,6 +425,19 @@ DEFAULTS: dict = {
         "x": None,
         "y": None,
         "stats": {"health": True, "stamina": True, "thirst": False, "hunger": False},
+    },
+    # килл-фид (кто кого убил) — отдельное окно поверх игры
+    "killfeed": {
+        "enabled": True,
+        "x": None,
+        "y": None,
+        "width": KF_DEFAULT_WIDTH,
+        "style": "panel",        # panel | clean
+        "show_dino": True,
+        "show_growth": True,
+        "scope": "all",          # all | friends | me
+        "duration": 8.0,         # сколько секунд висит одна запись (3..15)
+        "max": 5,                # максимум записей в окне (1..8)
     },
     "markers": {},           # "gateway.png": {"fx": 0.5, "fy": 0.5, "wx":.., "wy":..}
 }
@@ -571,6 +593,29 @@ def _migrate_config(raw: dict) -> dict:
                 markers[str(map_name)] = entry
     data["markers"] = markers
 
+    # --- killfeed (v4): окно килл-фида, геометрия и настройки ---
+    raw_kf = raw.get("killfeed")
+    if not isinstance(raw_kf, dict):
+        raw_kf = {}
+    killfeed = json.loads(json.dumps(DEFAULTS["killfeed"]))
+    killfeed["enabled"] = bool(raw_kf.get("enabled", True))
+    killfeed["x"] = _opt_number(raw_kf.get("x"))
+    killfeed["y"] = _opt_number(raw_kf.get("y"))
+    killfeed["width"] = max(KF_MIN_WIDTH, min(
+        KF_MAX_WIDTH, _as_int(raw_kf.get("width"), KF_DEFAULT_WIDTH)))
+    style = str(raw_kf.get("style") or "panel").lower()
+    killfeed["style"] = style if style in KF_STYLES else "panel"
+    killfeed["show_dino"] = bool(raw_kf.get("show_dino", True))
+    killfeed["show_growth"] = bool(raw_kf.get("show_growth", True))
+    scope = str(raw_kf.get("scope") or "all").lower()
+    killfeed["scope"] = scope if scope in KF_SCOPES else "all"
+    killfeed["duration"] = round(max(
+        KF_MIN_DURATION, min(KF_MAX_DURATION,
+                             _as_float(raw_kf.get("duration"), 8.0))), 1)
+    killfeed["max"] = max(KF_MIN_MAX, min(
+        KF_MAX_MAX, _as_int(raw_kf.get("max"), 5)))
+    data["killfeed"] = killfeed
+
     data["config_version"] = CONFIG_VERSION
     return data
 
@@ -712,7 +757,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.3.0-beta.1"
+APP_VERSION = "2.4.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -799,7 +844,6 @@ class MinimapBackend:
         self.friends: List[dict] = []
         self.vitals: Optional[dict] = None
         self.ui = self._ui_cfg()
-        self._ensure_geometry()
 
         # состояние видимости (Electron его только отображает)
         self._launcher_visible = True
@@ -815,6 +859,8 @@ class MinimapBackend:
         self._big_pos: Optional[Tuple[int, int]] = None
         self._geom_lock_until = 0.0
         self._quitting = False
+        # геометрию материализуем после полей big-map (их использует _map_pos)
+        self._ensure_geometry()
 
         # live/API
         self.map_started = False
@@ -829,6 +875,18 @@ class MinimapBackend:
         self._server_online: Optional[bool] = None
         self._live_stop = threading.Event()
         self._live_gen = 0
+
+        # killfeed: пул сырых убийств (новые сверху) + кэш скоупа
+        self._kf_lock = threading.Lock()
+        self._kills: List[dict] = []
+        self._kf_last_id = 0
+        self._kf_error: Optional[str] = None
+        self._kf_self_id = ""
+        self._kf_friend_ids: set = set()
+        self._kf_self_at = 0.0
+        self._kf_friends_at = 0.0
+        self._kf_thread_running = False
+        self._kf_check_at = 0.0
 
         # IPC/команды от Electron
         self._ipc_queue: "queue.Queue" = queue.Queue()
@@ -1297,7 +1355,7 @@ class MinimapBackend:
 
     def _map_pos(self) -> Tuple[int, int]:
         cfg = self.cfg.data
-        if self._big_mode and self._big_pos is not None:
+        if getattr(self, "_big_mode", False) and self._big_pos is not None:
             return self._big_pos
         x, y = cfg.get("x"), cfg.get("y")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
@@ -1323,6 +1381,59 @@ class MinimapBackend:
             y = bottom - height - 150
         return self._clamp_hud(_as_int(x, 0), _as_int(y, 0), width, height)
 
+    def _killfeed_cfg(self) -> dict:
+        """Настройки килл-фида с клампами (config v4)."""
+        kf = self.cfg.data.get("killfeed")
+        if not isinstance(kf, dict):
+            kf = {}
+            self.cfg.data["killfeed"] = kf
+        kf.setdefault("enabled", True)
+        kf["width"] = max(KF_MIN_WIDTH, min(
+            KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH)))
+        style = str(kf.get("style") or "panel").lower()
+        kf["style"] = style if style in KF_STYLES else "panel"
+        kf["show_dino"] = bool(kf.get("show_dino", True))
+        kf["show_growth"] = bool(kf.get("show_growth", True))
+        scope = str(kf.get("scope") or "all").lower()
+        kf["scope"] = scope if scope in KF_SCOPES else "all"
+        kf["duration"] = round(max(
+            KF_MIN_DURATION, min(KF_MAX_DURATION,
+                                 _as_float(kf.get("duration"), 8.0))), 1)
+        kf["max"] = max(KF_MIN_MAX, min(
+            KF_MAX_MAX, _as_int(kf.get("max"), 5)))
+        return kf
+
+    def _killfeed_height(self, rows: Optional[int] = None) -> int:
+        """Оценка высоты окна килл-фида (Electron меряет точно)."""
+        kf = self._killfeed_cfg()
+        count = max(1, min(int(kf.get("max", 5) or 5), KF_MAX_MAX))
+        if rows is not None:
+            count = max(1, min(int(rows), KF_MAX_MAX))
+        if str(kf.get("style", "panel")) == "clean":
+            return 8 + count * 24
+        return 20 + count * 30
+
+    def _clamp_killfeed(self, x: int, y: int, width: int,
+                        height: Optional[int] = None) -> Tuple[int, int]:
+        h = self._killfeed_height() if height is None else int(height)
+        vx, vy, vw, vh = virtual_screen()
+        nx = min(max(int(x), vx), max(vx, int(vx + vw - width)))
+        ny = min(max(int(y), vy), max(vy, int(vy + vh - h)))
+        return nx, ny
+
+    def _killfeed_pos(self) -> Tuple[int, int]:
+        kf = self._killfeed_cfg()
+        width = max(KF_MIN_WIDTH, min(
+            KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH)))
+        height = self._killfeed_height()
+        x, y = kf.get("x"), kf.get("y")
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            left, top, right, bottom = work_area()
+            # по умолчанию — правый нижний угол (под картой, над HUD-зоной)
+            x = right - width - 24
+            y = bottom - height - 24
+        return self._clamp_killfeed(_as_int(x, 0), _as_int(y, 0), width, height)
+
     def _persist_geometry(self) -> None:
         try:
             x, y = self._map_pos()
@@ -1336,6 +1447,12 @@ class MinimapBackend:
             hud["y"] = int(hy)
             hud["width"] = max(HUD_MIN_WIDTH, min(
                 HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
+            kf = self._killfeed_cfg()
+            kx, ky = self._killfeed_pos()
+            kf["x"] = int(kx)
+            kf["y"] = int(ky)
+            kf["width"] = max(KF_MIN_WIDTH, min(
+                KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH)))
         except Exception:
             pass
 
@@ -1361,6 +1478,12 @@ class MinimapBackend:
             if hud.get("x") != hx or hud.get("y") != hy:
                 hud["x"] = int(hx)
                 hud["y"] = int(hy)
+                changed = True
+            kf = self._killfeed_cfg()
+            kx, ky = self._killfeed_pos()
+            if kf.get("x") != kx or kf.get("y") != ky:
+                kf["x"] = int(kx)
+                kf["y"] = int(ky)
                 changed = True
             if changed:
                 self.cfg.save()
@@ -1419,6 +1542,29 @@ class MinimapBackend:
                     hud["x"] = nx
                     hud["y"] = ny
                     hud["width"] = width
+                    changed = True
+        killfeed_part = data.get("killfeed")
+        if isinstance(killfeed_part, dict):
+            kf = self._killfeed_cfg()
+            kx, ky = self._killfeed_pos()
+            width = max(KF_MIN_WIDTH, min(
+                KF_MAX_WIDTH, _as_int(killfeed_part.get("width"),
+                                      _as_int(kf.get("width"),
+                                              KF_DEFAULT_WIDTH))))
+            nx = _as_int(killfeed_part.get("x"), kx)
+            ny = _as_int(killfeed_part.get("y"), ky)
+            if (nx, ny) == (0, 0) and (kx, ky) != (0, 0):
+                # позицию до первого setBounds не трогаем, ширину — принимаем
+                if width != _as_int(kf.get("width"), KF_DEFAULT_WIDTH):
+                    kf["width"] = width
+                    changed = True
+            else:
+                nx, ny = self._clamp_killfeed(nx, ny, width)
+                if (nx, ny, width) != (kx, ky, _as_int(
+                        kf.get("width"), KF_DEFAULT_WIDTH)):
+                    kf["x"] = nx
+                    kf["y"] = ny
+                    kf["width"] = width
                     changed = True
         self._geom_applied_at = time.time()
         if not changed:
@@ -1522,6 +1668,133 @@ class MinimapBackend:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
         return bool(self._game_foreground() or self._launcher_visible)
 
+    # -- killfeed ----------------------------------------------------------- #
+
+    def _killfeed_visible(self) -> bool:
+        kf = self._killfeed_cfg()
+        if not kf.get("enabled"):
+            return False
+        if not self.map_started:
+            return False
+        if self.ui.get("game_only") and not self._game_active():
+            return False
+        return True
+
+    @staticmethod
+    def _kf_name(player: object) -> str:
+        """Имя для показа: hidden -> dino или «—»."""
+        if not isinstance(player, dict):
+            return "—"
+        dino = _dino_ru(str(player.get("dino") or ""))
+        if player.get("hidden"):
+            return dino or "—"
+        name = str(player.get("name") or "").strip()
+        if not name:
+            name = dino
+        return name or "—"
+
+    @staticmethod
+    def _kf_dino(player: object) -> str:
+        if not isinstance(player, dict):
+            return ""
+        return _dino_ru(str(player.get("dino") or ""))
+
+    @staticmethod
+    def _kf_growth(player: object) -> Optional[int]:
+        """growth из API (0..1) -> проценты 0..100; None если нет."""
+        if not isinstance(player, dict):
+            return None
+        value = player.get("growth")
+        if not isinstance(value, (int, float)):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if number <= 1.0001:
+            number *= 100.0
+        return int(round(min(max(number, 0.0), 100.0)))
+
+    @staticmethod
+    def _kf_id(player: object) -> str:
+        if not isinstance(player, dict):
+            return ""
+        for key in ("steamId", "steamid", "steam_id", "steamID"):
+            value = player.get(key)
+            if isinstance(value, (str, int)) and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    def _kf_normalize(self, item: object) -> Optional[dict]:
+        """Сырое убийство из API -> запись пула (новые сверху по id)."""
+        if not isinstance(item, dict):
+            return None
+        kill_id = _as_int(item.get("id"), 0)
+        if kill_id <= 0:
+            return None
+        killer = item.get("killer")
+        victim = item.get("victim")
+        killer_ok = isinstance(killer, dict)
+        victim_ok = isinstance(victim, dict)
+        death = str(item.get("type") or "").lower() == "death" or not victim_ok
+        return {
+            "id": kill_id,
+            "killer": self._kf_name(killer) if killer_ok else "",
+            "victim": self._kf_name(victim) if victim_ok else "—",
+            "killer_dino": self._kf_dino(killer) if killer_ok else "",
+            "victim_dino": self._kf_dino(victim) if victim_ok else "",
+            "killer_growth": self._kf_growth(killer) if killer_ok else None,
+            "victim_growth": self._kf_growth(victim) if victim_ok else None,
+            "death": bool(death),
+            "_killer_id": self._kf_id(killer) if killer_ok else "",
+            "_victim_id": self._kf_id(victim) if victim_ok else "",
+            "_recv": time.monotonic(),
+        }
+
+    def _killfeed_entries_state(self) -> List[dict]:
+        """Отфильтрованные по scope/duration/max записи (новые сверху)."""
+        kf = self._killfeed_cfg()
+        if not kf.get("enabled"):
+            return []
+        scope = str(kf.get("scope") or "all")
+        max_entries = max(KF_MIN_MAX, min(
+            KF_MAX_MAX, _as_int(kf.get("max"), 5)))
+        duration = max(KF_MIN_DURATION, min(
+            KF_MAX_DURATION, _as_float(kf.get("duration"), 8.0)))
+        now = time.monotonic()
+        with self._kf_lock:
+            pool = list(self._kills)
+            self_id = self._kf_self_id
+            friend_ids = set(self._kf_friend_ids)
+        entries: List[dict] = []
+        for raw in pool:
+            if now - float(raw.get("_recv") or 0.0) > duration:
+                continue
+            killer_id = str(raw.get("_killer_id") or "")
+            victim_id = str(raw.get("_victim_id") or "")
+            is_self = bool(self_id) and self_id in (killer_id, victim_id)
+            is_friend = bool(friend_ids) and (
+                killer_id in friend_ids or victim_id in friend_ids)
+            if scope == "me" and not is_self:
+                continue
+            if scope == "friends" and not (is_self or is_friend):
+                continue
+            entries.append({
+                "id": int(raw.get("id") or 0),
+                "killer": str(raw.get("killer") or ""),
+                "victim": str(raw.get("victim") or ""),
+                "killer_dino": str(raw.get("killer_dino") or ""),
+                "victim_dino": str(raw.get("victim_dino") or ""),
+                "killer_growth": raw.get("killer_growth"),
+                "victim_growth": raw.get("victim_growth"),
+                "death": bool(raw.get("death")),
+                "self": bool(is_self),
+                "friend": bool(is_self or is_friend),
+            })
+            if len(entries) >= max_entries:
+                break
+        return entries
+
     @staticmethod
     def _game_foreground() -> bool:
         try:
@@ -1567,6 +1840,8 @@ class MinimapBackend:
         map_x, map_y = self._map_pos()
         hud_x, hud_y = self._hud_pos()
         hud = self._hud_cfg()
+        kf = self._killfeed_cfg()
+        kf_x, kf_y = self._killfeed_pos()
         map_path = self._map_path()
         payload = {
             "launcher_visible": bool(self._launcher_visible),
@@ -1606,6 +1881,17 @@ class MinimapBackend:
                            for key, _label, _color in self.STATS},
                 "stats": {key: bool((hud.get("stats") or {}).get(key))
                           for key, _label, _color in self.STATS},
+            },
+            "killfeed": {
+                "visible": bool(self._killfeed_visible()),
+                "x": int(kf_x),
+                "y": int(kf_y),
+                "width": max(KF_MIN_WIDTH, min(
+                    KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH))),
+                "style": str(kf.get("style", "panel")),
+                "show_dino": bool(kf.get("show_dino", True)),
+                "show_growth": bool(kf.get("show_growth", True)),
+                "entries": self._killfeed_entries_state(),
             },
             "game_only": bool(self.ui.get("game_only")),
             "game_active": bool(self._game_active()),
@@ -2034,6 +2320,34 @@ class MinimapBackend:
                 self._hud_cfg().setdefault("stats", {})[
                     str(args.get("key") or "")] = bool(args.get("value"))
                 self._apply_hud()
+            elif name == "set_killfeed_enabled":
+                self._killfeed_cfg()["enabled"] = bool(args.get("value"))
+                self._apply_killfeed()
+            elif name == "set_killfeed_style":
+                style = str(args.get("value") or "panel").lower()
+                self._killfeed_cfg()["style"] = style if style in KF_STYLES \
+                    else "panel"
+                self._apply_killfeed()
+            elif name == "set_killfeed_show_dino":
+                self._killfeed_cfg()["show_dino"] = bool(args.get("value"))
+                self._apply_killfeed()
+            elif name == "set_killfeed_show_growth":
+                self._killfeed_cfg()["show_growth"] = bool(args.get("value"))
+                self._apply_killfeed()
+            elif name == "set_killfeed_scope":
+                scope = str(args.get("value") or "all").lower()
+                self._killfeed_cfg()["scope"] = scope if scope in KF_SCOPES \
+                    else "all"
+                self._apply_killfeed()
+            elif name == "set_killfeed_duration":
+                self._killfeed_cfg()["duration"] = round(max(
+                    KF_MIN_DURATION, min(KF_MAX_DURATION, _as_float(
+                        args.get("value"), 8.0))), 1)
+                self._apply_killfeed()
+            elif name == "set_killfeed_max":
+                self._killfeed_cfg()["max"] = max(KF_MIN_MAX, min(
+                    KF_MAX_MAX, _as_int(args.get("value"), 5)))
+                self._apply_killfeed()
             elif name == "set_hotkey":
                 key = str(args.get("key") or "")
                 if key:
@@ -2063,6 +2377,7 @@ class MinimapBackend:
 
     def _write_launcher_state(self) -> None:
         hud = self._hud_cfg()
+        kf = self._killfeed_cfg()
         payload = {
             "map_started": self.map_started,
             "edit_mode": self._edit_mode,
@@ -2078,6 +2393,18 @@ class MinimapBackend:
                 # ширины здесь нет: HUD.width — только геометрия в overlay_state
                 "style": str(hud.get("style", "panel")),
                 "stats": dict(hud.get("stats") or {}),
+            },
+            "killfeed": {
+                "enabled": bool(kf.get("enabled")),
+                "style": str(kf.get("style", "panel")),
+                "show_dino": bool(kf.get("show_dino", True)),
+                "show_growth": bool(kf.get("show_growth", True)),
+                "scope": str(kf.get("scope", "all")),
+                "duration": float(kf.get("duration", 8.0)),
+                "max": max(KF_MIN_MAX, min(
+                    KF_MAX_MAX, _as_int(kf.get("max"), 5))),
+                "width": max(KF_MIN_WIDTH, min(
+                    KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH))),
             },
             "logged_in": bool(str(
                 (self.cfg.data.get("live") or {}).get("cookie") or ""
@@ -2108,6 +2435,17 @@ class MinimapBackend:
             HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
         self.cfg.save()
         self._update_visibility()
+        self.render()
+        self._write_launcher_state()
+
+    def _apply_killfeed(self) -> None:
+        """Сохранить настройки килл-фида и синхронизировать state."""
+        kf = self._killfeed_cfg()
+        kf["width"] = max(KF_MIN_WIDTH, min(
+            KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH)))
+        self.cfg.save()
+        if kf.get("enabled"):
+            self._service_killfeed()
         self.render()
         self._write_launcher_state()
 
@@ -2409,6 +2747,7 @@ class MinimapBackend:
                          args=(dict(live), generation), daemon=True).start()
         threading.Thread(target=self._vitals_loop,
                          args=(dict(live), generation), daemon=True).start()
+        self._start_killfeed()
 
     def _restart_live(self) -> None:
         """Перезапустить live-потоки с новым cookie без перезапуска приложения."""
@@ -2416,6 +2755,15 @@ class MinimapBackend:
             self._live_stop.set()
         except Exception:
             pass
+        # новый cookie может быть другим аккаунтом: сбрасываем кэш скоупа
+        self._kf_thread_running = False
+        with self._kf_lock:
+            self._kills = []
+            self._kf_last_id = 0
+            self._kf_self_id = ""
+            self._kf_friend_ids = set()
+        self._kf_self_at = 0.0
+        self._kf_friends_at = 0.0
         self._live_stop = threading.Event()
         self.start_live()
 
@@ -2512,6 +2860,225 @@ class MinimapBackend:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    # -- killfeed: опрос API ------------------------------------------------ #
+
+    def _start_killfeed(self) -> None:
+        """Запустить поток килл-фида, если включено и есть cookie."""
+        if self._quitting or self._kf_thread_running:
+            return
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            return
+        if not live.get("enabled") or not str(live.get("cookie") or "").strip():
+            return
+        if not self._killfeed_cfg().get("enabled"):
+            return
+        if self._live_stop.is_set():
+            return
+        self._kf_thread_running = True
+        generation = self._live_gen
+        threading.Thread(target=self._killfeed_loop,
+                         args=(dict(live), generation), daemon=True).start()
+
+    def _service_killfeed(self) -> None:
+        """Гарантировать живой поток килл-фида (включили/появился cookie)."""
+        if self._quitting:
+            return
+        self._start_killfeed()
+
+    @staticmethod
+    def _extract_steam_id(payload: object) -> str:
+        """steamId из /api/me (поле может лежать в player/user/profile)."""
+        keys = ("steamId", "steamid", "steam_id", "steamID")
+
+        def search(node: object, depth: int = 0) -> str:
+            if depth > 3:
+                return ""
+            if isinstance(node, dict):
+                for key in keys:
+                    value = node.get(key)
+                    if isinstance(value, (str, int)) and str(value).strip():
+                        return str(value).strip()
+                for value in node.values():
+                    if isinstance(value, dict):
+                        found = search(value, depth + 1)
+                        if found:
+                            return found
+            return ""
+
+        return search(payload)
+
+    @staticmethod
+    def _extract_friend_ids(payload: object) -> set:
+        """id друзей из /api/friends: friends/items/list или плоский список."""
+        out: set = set()
+        id_keys = ("steamId", "steamid", "steam_id", "steamID",
+                   "friendId", "friend_id", "id")
+
+        def add(item: object) -> None:
+            if isinstance(item, (str, int)) and str(item).strip():
+                out.add(str(item).strip())
+                return
+            if not isinstance(item, dict):
+                return
+            for key in id_keys:
+                value = item.get(key)
+                if isinstance(value, (str, int)) and str(value).strip():
+                    out.add(str(value).strip())
+                    return
+            for key in ("player", "friend", "user", "profile"):
+                nested = item.get(key)
+                if isinstance(nested, dict):
+                    add(nested)
+                    return
+
+        def walk(node: object, depth: int = 0) -> None:
+            if depth > 3:
+                return
+            if isinstance(node, list):
+                for item in node:
+                    add(item)
+                return
+            if not isinstance(node, dict):
+                return
+            for key in ("friends", "items", "list", "data", "result", "entries"):
+                nested = node.get(key)
+                if isinstance(nested, (list, dict)):
+                    walk(nested, depth + 1)
+            for key in id_keys:
+                if isinstance(node.get(key), (str, int)) and str(node[key]).strip():
+                    add(node)
+                    return
+
+        walk(payload)
+        return out
+
+    def _merge_kills(self, kills: list) -> None:
+        """Добавить новые убийства (dedupe по id, игнор id <= last)."""
+        if not kills:
+            return
+        now = time.monotonic()
+        with self._kf_lock:
+            known = {int(entry.get("id") or 0) for entry in self._kills}
+            last_id = int(self._kf_last_id or 0)
+        fresh: List[dict] = []
+        seen: set = set()
+        for item in kills:
+            entry = self._kf_normalize(item)
+            if entry is None:
+                continue
+            kill_id = int(entry.get("id") or 0)
+            if kill_id <= last_id or kill_id in seen or kill_id in known:
+                continue
+            seen.add(kill_id)
+            entry["_recv"] = now
+            fresh.append(entry)
+        if not fresh:
+            return
+        fresh.sort(key=lambda entry: entry["id"], reverse=True)
+        with self._kf_lock:
+            self._kills = (fresh + self._kills)[:200]
+            top = max([last_id] + [int(entry["id"]) for entry in fresh])
+            self._kf_last_id = top
+
+    def _killfeed_loop(self, live: dict, generation: int = 0) -> None:
+        stop = self._live_stop
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        interval = 1.5
+        authed = False
+        with self._kf_lock:
+            self._kf_last_id = 0
+            self._kf_error = None
+        try:
+            while not stop.is_set() and not self._quitting:
+                if generation != self._live_gen:
+                    return
+                kf = self._killfeed_cfg()
+                if not kf.get("enabled"):
+                    with self._kf_lock:
+                        self._kills = []
+                        self._kf_last_id = 0
+                    return
+                now = time.time()
+                try:
+                    if not authed:
+                        me = self._http_json(base + "/api/me", headers)
+                        if not isinstance(me, dict) or not me.get("loggedIn"):
+                            with self._kf_lock:
+                                self._kills = []
+                                self._kf_last_id = 0
+                                self._kf_error = "auth"
+                            stop.wait(30.0)
+                            continue
+                        authed = True
+                        self._kf_self_id = self._extract_steam_id(me)
+                        self._kf_self_at = now
+                        try:
+                            friends = self._http_json(base + "/api/friends",
+                                                      headers)
+                            self._kf_friend_ids = self._extract_friend_ids(friends)
+                            self._kf_friends_at = now
+                        except Exception:
+                            pass
+                    elif now - self._kf_friends_at > 600.0:
+                        try:
+                            friends = self._http_json(base + "/api/friends",
+                                                      headers)
+                            self._kf_friend_ids = self._extract_friend_ids(friends)
+                            self._kf_friends_at = now
+                        except Exception:
+                            pass
+                    with self._kf_lock:
+                        last_id = int(self._kf_last_id or 0)
+                    url = base + "/api/killfeed?limit=30"
+                    if last_id:
+                        url += "&after=%d" % last_id
+                    payload = self._http_json(url, headers)
+                    kills = payload.get("kills") if isinstance(payload, dict) \
+                        else None
+                    if isinstance(kills, list):
+                        self._merge_kills(kills)
+                    with self._kf_lock:
+                        self._kf_error = None
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (401, 403):
+                        authed = False
+                        with self._kf_lock:
+                            self._kills = []
+                            self._kf_last_id = 0
+                            self._kf_error = "auth"
+                        stop.wait(30.0)
+                        continue
+                    with self._kf_lock:
+                        self._kf_error = "net"
+                except Exception:
+                    with self._kf_lock:
+                        self._kf_error = "net"
+                stop.wait(interval)
+        finally:
+            self._kf_thread_running = False
+
+    def _apply_killfeed_updates(self) -> None:
+        """Прунинг пула убийств (duration/размер) для тика."""
+        kf = self._killfeed_cfg()
+        if not kf.get("enabled"):
+            with self._kf_lock:
+                if self._kills:
+                    self._kills = []
+                self._kf_last_id = 0
+            return
+        duration = max(KF_MIN_DURATION, min(
+            KF_MAX_DURATION, _as_float(kf.get("duration"), 8.0)))
+        cutoff = time.monotonic() - max(duration, 20.0)
+        with self._kf_lock:
+            if self._kills:
+                kept = [entry for entry in self._kills
+                        if float(entry.get("_recv") or 0.0) >= cutoff]
+                if len(kept) != len(self._kills):
+                    self._kills = kept[:200]
 
     def _parse_vitals(self, payload: dict) -> Optional[dict]:
         if not isinstance(payload, dict) or "state" not in payload:
@@ -2610,9 +3177,13 @@ class MinimapBackend:
                 return
             self._read_overlay_geom()
             self._apply_live_updates()
+            self._apply_killfeed_updates()
             self._update_visibility()
             self._save_view_if_needed()
             now = time.time()
+            if now - self._kf_check_at > 1.0:
+                self._kf_check_at = now
+                self._service_killfeed()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
                 self._launcher_state_at = now

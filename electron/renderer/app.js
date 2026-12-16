@@ -30,8 +30,18 @@
     map: { title: "МИНИКАРТА", sub: "ПАНЕЛЬ УПРАВЛЕНИЯ · THE ISLE" },
     stats: { title: "СТАТЫ", sub: "ОТОБРАЖЕНИЕ СТАТОВ НА КАРТЕ" },
     hud: { title: "HUD", sub: "ВЫНОСНАЯ ПАНЕЛЬ СТАТОВ" },
+    killfeed: { title: "КИЛЛ-ФИД", sub: "ЛЕНТА УБИЙСТВ · BETA" },
     binds: { title: "БИНДЫ", sub: "ГОРЯЧИЕ КЛАВИШИ" },
   };
+
+  const KILLFEED_ENTRIES = [
+    { killer: "StarFall", victim: "Raptor", dino: "Rex", growth: 12, own: true, friend: true },
+    { killer: "StarFall", victim: "Utah", dino: "Deino", growth: 8, own: true, friend: true },
+    { killer: "Genoma", victim: "Dilo", dino: "Dilo", growth: 0, own: false, friend: false },
+    { killer: "StarFall", victim: "Carno", dino: "Carno", growth: 5, own: true, friend: true },
+    { killer: "Ally", victim: "Stego", dino: "Stego", growth: 15, own: false, friend: true },
+    { killer: "Enemy", victim: "Ptera", dino: "Ptera", growth: 3, own: false, friend: false },
+  ];
 
   const MOCK_STATE = {
     map_started: false,
@@ -45,6 +55,10 @@
     hud: {
       enabled: true, width: 240, style: "panel",
       stats: { health: true, stamina: true, thirst: false, hunger: false },
+    },
+    killfeed: {
+      enabled: true, style: "panel", show_dino: true, show_growth: true,
+      scope: "all", duration: 8, max: 5, width: 320,
     },
     server_online: true,
     game_active: true,
@@ -90,6 +104,7 @@
     for (const key of Object.keys(base)) {
       if (key === "stats" || key === "hotkeys") continue;
       if (key === "hud") continue;
+      if (key === "killfeed") continue;
       if (src[key] !== undefined && src[key] !== null) out[key] = src[key];
     }
     if (src.stats) Object.assign(out.stats, src.stats);
@@ -101,6 +116,17 @@
       out.hud.stats = Object.assign({}, base.hud.stats, src.hud.stats || {});
       if (out.hud.style !== "clean") out.hud.style = "panel";
     }
+    if (src.killfeed) {
+      out.killfeed = Object.assign({}, base.killfeed, src.killfeed);
+    }
+    if (!["panel", "clean"].includes(out.killfeed.style)) out.killfeed.style = "panel";
+    if (!["all", "friends", "me"].includes(out.killfeed.scope)) out.killfeed.scope = "all";
+    out.killfeed.enabled = !!out.killfeed.enabled;
+    out.killfeed.show_dino = !!out.killfeed.show_dino;
+    out.killfeed.show_growth = !!out.killfeed.show_growth;
+    out.killfeed.duration = Math.max(3, Math.min(15, Math.round(Number(out.killfeed.duration) || 8)));
+    out.killfeed.max = Math.max(1, Math.min(8, Math.round(Number(out.killfeed.max) || 5)));
+    out.killfeed.width = Math.max(180, Math.min(640, Math.round(Number(out.killfeed.width) || 320)));
     out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
     out.hud.width = Math.max(160, Math.min(520, Math.round(Number(out.hud.width) || 240)));
     if (out.style !== "numbers") out.style = "bars";
@@ -250,6 +276,10 @@
     $("#page-sub").textContent = meta.sub;
     $$(".nav-item").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
     $$(".page").forEach((el) => el.classList.toggle("active", el.dataset.page === page));
+    const titleBar = document.querySelector(".title-bar");
+    if (titleBar) titleBar.classList.toggle("red", page === "killfeed");
+    $("#page-title").classList.toggle("red", page === "killfeed");
+    $("#page-sub").classList.toggle("red", page === "killfeed");
 
     const info = serverInfo(state.server_online);
     setDot($("#chip-server-dot"), info.dot);
@@ -287,6 +317,11 @@
       if (on) active = index;
     });
     seg.classList.toggle("right", active === 1);
+    const indicator = seg.querySelector(".seg-indicator");
+    if (indicator && buttons.length) {
+      indicator.style.width = `calc((100% - 6px) / ${buttons.length})`;
+      indicator.style.transform = `translateX(${active * 100}%)`;
+    }
   }
 
   function setRange(input, value) {
@@ -505,12 +540,54 @@
     $("#capture-hint").classList.toggle("hide", !!capturing);
   }
 
+  function renderKillfeed() {
+    const kf = state.killfeed;
+    setSwitch($("#switch-kf-enabled"), kf.enabled);
+    setSeg($("#seg-kf-style"), kf.style);
+    setSeg($("#seg-kf-scope"), kf.scope);
+    setSwitch($("#switch-kf-dino"), kf.show_dino);
+    setSwitch($("#switch-kf-growth"), kf.show_growth);
+    setRange($("#kf-duration-range"), kf.duration);
+    $("#kf-duration-value").textContent = kf.duration + " с";
+    setRange($("#kf-max-range"), kf.max);
+    $("#kf-max-value").textContent = String(kf.max);
+    renderKillfeedPreview();
+  }
+
+  function renderKillfeedPreview() {
+    const kf = state.killfeed;
+    const demo = $("#kf-demo");
+    const backdrop = $(".kf-backdrop");
+    if (!demo || !backdrop) return;
+    const entries = KILLFEED_ENTRIES.filter((item) => {
+      if (kf.scope === "me") return item.own;
+      if (kf.scope === "friends") return item.own || item.friend;
+      return true;
+    }).slice(0, kf.max);
+
+    demo.className = "kf-demo" + (kf.style === "clean" ? " clean" : "");
+    backdrop.classList.toggle("off", !kf.enabled);
+    demo.innerHTML = entries.length
+      ? entries.map((item) => `<div class="kf-row">
+          <svg class="kf-ic"><use href="#i-skull"/></svg>
+          <span class="kf-killer">${item.killer}</span>
+          <span class="kf-arrow">✕</span>
+          <span class="kf-victim">${item.victim}</span>
+          ${kf.show_dino ? `<span class="kf-dino">${item.dino}</span>` : ""}
+          ${kf.show_growth && item.growth > 0 ? `<span class="kf-growth">+${item.growth}%</span>` : ""}
+        </div>`).join("")
+      : `<div class="kf-empty">Нет событий для этого фильтра</div>`;
+    $("#kf-caption").textContent =
+      `Длительность: ${kf.duration} с · строк: ${entries.length} / ${kf.max}`;
+  }
+
   function render() {
     renderHeader();
     renderSidebar();
     renderMap();
     renderStats();
     renderHud();
+    renderKillfeed();
     renderBinds();
   }
 
@@ -654,6 +731,31 @@
         optimistic("hud.style", value, "set_hud_style", { value });
         break;
       }
+      case "set_killfeed_enabled": {
+        const value = !state.killfeed.enabled;
+        optimistic("killfeed.enabled", value, "set_killfeed_enabled", { value });
+        break;
+      }
+      case "set_killfeed_style": {
+        const value = el.dataset.value;
+        optimistic("killfeed.style", value, "set_killfeed_style", { value });
+        break;
+      }
+      case "set_killfeed_show_dino": {
+        const value = !state.killfeed.show_dino;
+        optimistic("killfeed.show_dino", value, "set_killfeed_show_dino", { value });
+        break;
+      }
+      case "set_killfeed_show_growth": {
+        const value = !state.killfeed.show_growth;
+        optimistic("killfeed.show_growth", value, "set_killfeed_show_growth", { value });
+        break;
+      }
+      case "set_killfeed_scope": {
+        const value = el.dataset.value;
+        optimistic("killfeed.scope", value, "set_killfeed_scope", { value });
+        break;
+      }
       case "set_stat":
         setStat(el.dataset.key, "set_stat");
         break;
@@ -689,6 +791,22 @@
       pendingPatch("hide_delay", value);
       return { cmd: "set_delay", args: { value } };
     }
+    if (kind === "killfeed_duration") {
+      const value = Math.max(3, Math.min(15, Math.round(Number(input.value))));
+      setRange(input, value);
+      $("#kf-duration-value").textContent = value + " с";
+      pendingPatch("killfeed.duration", value);
+      renderKillfeedPreview();
+      return { cmd: "set_killfeed_duration", args: { value } };
+    }
+    if (kind === "killfeed_max") {
+      const value = Math.max(1, Math.min(8, Math.round(Number(input.value))));
+      setRange(input, value);
+      $("#kf-max-value").textContent = String(value);
+      pendingPatch("killfeed.max", value);
+      renderKillfeedPreview();
+      return { cmd: "set_killfeed_max", args: { value } };
+    }
     return null;
   }
 
@@ -718,10 +836,8 @@
   }
 
   function mockPreview() {
-    const probe = new Image();
-    probe.onload = () => setPreview("../../docs/preview.png");
-    probe.onerror = () => setPreview(fallbackPreview());
-    probe.src = "../../docs/preview.png";
+    /* standalone browser: draw a lightweight map mock, no external files */
+    setPreview(fallbackPreview());
   }
 
   /* ------------------------------------------------ events */

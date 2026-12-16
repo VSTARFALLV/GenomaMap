@@ -93,6 +93,12 @@ const RENDERER_MAP = path.join(__dirname, 'overlay', 'map.html');
 const RENDERER_HUD = path.join(__dirname, 'overlay', 'hud.html');
 const RENDERER_EDITOR = path.join(__dirname, 'overlay', 'editor.html');
 const EDITOR_TITLE = 'GenomaMap Editor';
+const OVERLAY_KILLFEED_TITLE = 'GenomaMap Overlay Killfeed';
+const OVERLAY_MIN_FEED_WIDTH = 220;
+const OVERLAY_MAX_FEED_WIDTH = 600;
+const OVERLAY_DEFAULT_FEED_WIDTH = 300;
+const OVERLAY_FEED_DEFAULT_HEIGHT = 120;
+const RENDERER_KILLFEED = path.join(__dirname, 'overlay', 'killfeed.html');
 
 // --------------------------------------------------------------- arg parsing
 function parseArgs(argv) {
@@ -279,9 +285,14 @@ let mapIgnoreMouse = null;
 let hudWin = null;
 let hudReady = false;
 let hudIgnoreMouse = null;
+let feedWin = null;
+let feedReady = false;
+let feedIgnoreMouse = null;
 
 let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
 let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
+let feedGeom = { x: 0, y: 0, width: OVERLAY_DEFAULT_FEED_WIDTH, height: OVERLAY_FEED_DEFAULT_HEIGHT };
+let feedHeight = 0; // measured content height of the kill-feed window
 let geomTimer = null;
 let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
@@ -1207,6 +1218,68 @@ function hudEstimateHeight(hud) {
     : 34 + OVERLAY_HUD_ROW_PX * rows + 8;
 }
 
+// ------------------------------------------------------------------ kill feed
+// The Python host sends already-localised dino names and integer growth
+// percentages (0..100) or null. The renderer just draws them; newest first.
+
+function feedText(value, maxLength) {
+  return typeof value === 'string' ? value.slice(0, maxLength) : '';
+}
+
+function feedGrowth(value) {
+  if (value === null || value === undefined) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.round(clampNumber(number, 0, 100)) : null;
+}
+
+function normalizeKillfeedEntry(source, index) {
+  const entry = source && typeof source === 'object' ? source : {};
+  return {
+    id: Number.isFinite(Number(entry.id)) ? Math.round(Number(entry.id)) : index,
+    killer: feedText(entry.killer, 48),
+    victim: feedText(entry.victim, 48),
+    killer_dino: feedText(entry.killer_dino, 48),
+    victim_dino: feedText(entry.victim_dino, 48),
+    killer_growth: feedGrowth(entry.killer_growth),
+    victim_growth: feedGrowth(entry.victim_growth),
+    death: entry.death === true,
+    self: entry.self === true,
+    friend: entry.friend === true
+  };
+}
+
+function overlayKillfeedPayload(state) {
+  const source = state && typeof state === 'object' ? state : {};
+  const feed = source.killfeed && typeof source.killfeed === 'object' ? source.killfeed : {};
+  const rawEntries = Array.isArray(feed.entries) ? feed.entries : [];
+  const entries = rawEntries.slice(0, 12).map(normalizeKillfeedEntry);
+  const style = String(feed.style) === 'clean' ? 'clean' : 'panel';
+  const width = Math.round(clampNumber(
+    numberOr(feed.width, feedGeom.width),
+    OVERLAY_MIN_FEED_WIDTH,
+    OVERLAY_MAX_FEED_WIDTH
+  ));
+  const gameOnly = source.game_only === true;
+  const gameActive = source.game_active !== false;
+  return {
+    visible: feed.visible !== false && entries.length > 0 && (!gameOnly || gameActive),
+    x: intOr(feed.x, feedGeom.x),
+    y: intOr(feed.y, feedGeom.y),
+    width,
+    height: Math.max(0, feedHeight || feedGeom.height || OVERLAY_FEED_DEFAULT_HEIGHT),
+    style,
+    show_dino: feed.show_dino === true,
+    show_growth: feed.show_growth === true,
+    entries
+  };
+}
+
+function killfeedEstimateHeight(feed) {
+  const rows = Math.max(1, Array.isArray(feed.entries) ? feed.entries.length : 1);
+  const row = feed.show_dino || feed.show_growth ? 30 : 20;
+  return (feed.style === 'clean' ? 6 : 10) + rows * row;
+}
+
 // Height of the area below the square map: the compact caption strip (24 px)
 // or the measured 2x2 stats panel. The map window is always square + this.
 function mapExtraTarget(map) {
@@ -1448,9 +1521,108 @@ function createHudWindow(hud) {
   return target;
 }
 
+function createKillfeedWindow(feed) {
+  const height = Math.max(24, feed.height || killfeedEstimateHeight(feed));
+  const target = new BrowserWindow({
+    width: feed.width,
+    height,
+    x: feed.x,
+    y: feed.y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: false,
+    show: false,
+    title: OVERLAY_KILLFEED_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  feedWin = target;
+  feedReady = false;
+  feedIgnoreMouse = null;
+  feedGeom = { x: feed.x, y: feed.y, width: feed.width, height };
+  if (!feedHeight) feedHeight = height;
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setMinimumSize(1, 1);
+    // The kill feed is never interactive outside the GUI editor.
+    target.setIgnoreMouseEvents(true, { forward: true });
+  } catch (err) {
+    log('overlay killfeed topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(OVERLAY_KILLFEED_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (feedWin !== target || target.isDestroyed()) return;
+    feedReady = true;
+    setOverlayWindowVisible(feedWin, overlayKillfeedPayload(overlayState).visible, 'killfeed');
+    sendOverlayState();
+    log('overlay killfeed ready');
+  });
+
+  const trackBounds = () => {
+    if (feedWin !== target || target.isDestroyed()) return;
+    const bounds = target.getBounds();
+    feedGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    scheduleGeomWrite();
+    sendEditorState();
+  };
+  target.on('move', trackBounds);
+  target.on('resize', trackBounds);
+  target.on('closed', () => {
+    if (feedWin !== target) return;
+    feedWin = null;
+    feedReady = false;
+    feedIgnoreMouse = null;
+    sendEditorState();
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => {
+    if (feedWin !== target) return;
+    sendOverlayState();
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('overlay killfeed did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('overlay killfeed render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (feedWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_KILLFEED).catch((err) => {
+    log('overlay killfeed load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
 function setOverlayWindowVisible(target, visible, key) {
   if (!target || target.isDestroyed()) return;
-  const ready = key === 'map' ? mapReady : hudReady;
+  const ready = key === 'map' ? mapReady : (key === 'hud' ? hudReady : feedReady);
   try {
     if (visible) {
       if (!ready) return; // shown from ready-to-show
@@ -1516,9 +1688,29 @@ function applyHudBounds(hud) {
   }
 }
 
+function applyKillfeedBounds(feed) {
+  const target = feedWin;
+  if (!target || target.isDestroyed()) return;
+  if (Date.now() < overlayGeomLockUntil) return;
+  const bounds = target.getBounds();
+  const height = Math.max(24, feedHeight || feedGeom.height || killfeedEstimateHeight(feed));
+  if (bounds.x === feed.x && bounds.y === feed.y
+    && bounds.width === feed.width && bounds.height === height) return;
+  try {
+    target.setBounds({ x: feed.x, y: feed.y, width: feed.width, height });
+    feedGeom = { x: feed.x, y: feed.y, width: feed.width, height };
+    scheduleGeomWrite();
+    sendEditorState();
+  } catch (err) {
+    log('overlay killfeed setBounds failed', err && err.message ? err.message : String(err));
+  }
+}
+
 function setOverlayIgnoreMouse(target, ignore, key) {
   if (!target || target.isDestroyed()) return;
-  const previous = key === 'map' ? mapIgnoreMouse : hudIgnoreMouse;
+  const previous = key === 'map'
+    ? mapIgnoreMouse
+    : (key === 'hud' ? hudIgnoreMouse : feedIgnoreMouse);
   if (previous === ignore) return;
   try {
     if (ignore) target.setIgnoreMouseEvents(true, { forward: true });
@@ -1528,7 +1720,8 @@ function setOverlayIgnoreMouse(target, ignore, key) {
     return;
   }
   if (key === 'map') mapIgnoreMouse = ignore;
-  else hudIgnoreMouse = ignore;
+  else if (key === 'hud') hudIgnoreMouse = ignore;
+  else feedIgnoreMouse = ignore;
   log(`overlay ${key} click-through=${ignore}`);
 }
 
@@ -1541,6 +1734,10 @@ function applyOverlayMouse() {
   if (hudWin && !hudWin.isDestroyed()) {
     // HUD никогда не ловит мышь вне GUI-редактора; позицию меняет только редактор.
     setOverlayIgnoreMouse(hudWin, true, 'hud');
+  }
+  if (feedWin && !feedWin.isDestroyed()) {
+    // The kill feed is always click-through; the editor owns its geometry.
+    setOverlayIgnoreMouse(feedWin, true, 'killfeed');
   }
 }
 
@@ -1561,6 +1758,9 @@ function sendOverlayState() {
   }
   if (hudWin && !hudWin.isDestroyed()) {
     overlaySend(hudWin, 'overlay:state', overlayHudPayload(overlayState));
+  }
+  if (feedWin && !feedWin.isDestroyed()) {
+    overlaySend(feedWin, 'overlay:state', overlayKillfeedPayload(overlayState));
   }
 }
 
@@ -1638,6 +1838,17 @@ function applyOverlayState(state) {
     setOverlayWindowVisible(hudWin, false, 'hud');
   }
 
+  const feed = overlayKillfeedPayload(state);
+  if (feed.visible) {
+    if (!feedWin || feedWin.isDestroyed()) createKillfeedWindow(feed);
+    else {
+      applyKillfeedBounds(feed);
+      setOverlayWindowVisible(feedWin, true, 'killfeed');
+    }
+  } else if (feedWin && !feedWin.isDestroyed()) {
+    setOverlayWindowVisible(feedWin, false, 'killfeed');
+  }
+
   applyOverlayMouse();
   applyOverlayLauncher(state.launcher_visible !== false);
   applyEditorState();
@@ -1701,6 +1912,23 @@ function editorPayload() {
       maxWidth: OVERLAY_MAX_HUD_WIDTH,
       caption: 0,
       handles: ['w', 'e', 'n', 's'],
+      badge: rect.width + ' px'
+    });
+  }
+  if (feedWin && !feedWin.isDestroyed() && feedWin.isVisible()) {
+    const rect = feedWin.getBounds();
+    panels.push({
+      id: 'killfeed',
+      label: 'КИЛЛ-ФИД',
+      square: false,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      minWidth: OVERLAY_MIN_FEED_WIDTH,
+      maxWidth: OVERLAY_MAX_FEED_WIDTH,
+      caption: 0,
+      handles: ['w', 'e'],
       badge: rect.width + ' px'
     });
   }
@@ -1922,6 +2150,21 @@ function applyEditorPanelBounds(panel, raw) {
     hudGeom = { x, y, width, height };
     return { x, y, width, height };
   }
+  if (panel === 'killfeed') {
+    if (!feedWin || feedWin.isDestroyed()) return null;
+    const width = Math.round(clampNumber(raw.width, OVERLAY_MIN_FEED_WIDTH, OVERLAY_MAX_FEED_WIDTH));
+    const height = Math.max(24, feedHeight || feedGeom.height || OVERLAY_FEED_DEFAULT_HEIGHT);
+    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - width)));
+    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    try {
+      feedWin.setBounds({ x, y, width, height });
+    } catch (err) {
+      log('editor killfeed setBounds failed', err && err.message ? err.message : String(err));
+      return null;
+    }
+    feedGeom = { x, y, width, height };
+    return { x, y, width, height };
+  }
   return null;
 }
 
@@ -1966,6 +2209,10 @@ function refreshGeomFromWindows() {
     const bounds = hudWin.getBounds();
     hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
   }
+  if (feedWin && !feedWin.isDestroyed()) {
+    const bounds = feedWin.getBounds();
+    feedGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  }
 }
 
 function scheduleGeomWrite() {
@@ -1993,6 +2240,13 @@ function writeGeomFile() {
       height: hudGeom.height
     }
   };
+  if (feedWin && !feedWin.isDestroyed()) {
+    payload.killfeed = {
+      x: feedGeom.x,
+      y: feedGeom.y,
+      width: feedGeom.width
+    };
+  }
   const json = JSON.stringify(payload);
   if (json === lastGeomJson) return;
   lastGeomJson = json;
@@ -2111,9 +2365,31 @@ ipcMain.on('overlay:map-extra', (event, rawHeight) => {
   log('overlay map stats area', { extra });
 });
 
+ipcMain.on('overlay:killfeed-size', (event, raw) => {
+  if (!feedWin || feedWin.isDestroyed() || event.sender !== feedWin.webContents) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const height = Math.round(clampNumber(data.height, 0, 1200));
+  const entries = Math.max(0, Math.round(numberOr(data.entries, 0)));
+  if (height > 0) feedHeight = height;
+  const feed = overlayKillfeedPayload(overlayState);
+  if (entries <= 0 || !feed.visible) {
+    if (feedWin.isVisible()) {
+      feedWin.hide();
+      log('overlay killfeed hidden');
+      sendEditorState();
+    }
+    return;
+  }
+  applyKillfeedBounds(feed);
+  overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
+  scheduleGeomWrite();
+  setOverlayWindowVisible(feedWin, true, 'killfeed');
+  sendEditorState();
+});
+
 function closeOverlayWindows() {
   destroyEditorWindow();
-  const targets = [['map', mapWin], ['hud', hudWin]];
+  const targets = [['map', mapWin], ['hud', hudWin], ['killfeed', feedWin]];
   for (const [key, target] of targets) {
     if (!target || target.isDestroyed()) continue;
     try {
@@ -2124,10 +2400,13 @@ function closeOverlayWindows() {
   }
   mapWin = null;
   hudWin = null;
+  feedWin = null;
   mapReady = false;
   hudReady = false;
+  feedReady = false;
   mapIgnoreMouse = null;
   hudIgnoreMouse = null;
+  feedIgnoreMouse = null;
 }
 
 // ------------------------------------------------------------------ backend

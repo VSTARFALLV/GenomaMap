@@ -74,6 +74,12 @@
     <symbol id="i-minus" viewBox="0 0 24 24">
       <path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
     </symbol>
+    <symbol id="i-skull" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+      <path d="M12 2.8c-4.6 0-8 3.2-8 7.4 0 2.6 1.3 4.5 3 5.6v3c0 .9.7 1.6 1.6 1.6h6.8c.9 0 1.6-.7 1.6-1.6v-3c1.7-1.1 3-3 3-5.6 0-4.2-3.4-7.4-8-7.4Z"/>
+      <circle cx="9" cy="10.2" r="1.5" fill="currentColor" stroke="none"/>
+      <circle cx="15" cy="10.2" r="1.5" fill="currentColor" stroke="none"/>
+      <path d="M10.4 20.4v-2.1M13.6 20.4v-2.1"/>
+    </symbol>
   </defs>
 </svg>
 
@@ -98,6 +104,9 @@
       </button>
       <button class="nav-item" data-action="page" data-page="hud">
         <svg class="nav-ic"><use href="#i-hud"/></svg><span>HUD</span>
+      </button>
+      <button class="nav-item nav-kf" data-action="page" data-page="killfeed">
+        <svg class="nav-ic"><use href="#i-skull"/></svg><span>Килл-фид</span>
       </button>
       <button class="nav-item" data-action="page" data-page="binds">
         <svg class="nav-ic"><use href="#i-keys"/></svg><span>Бинды</span>
@@ -352,6 +361,85 @@
             <div class="hud-hints">
               <div>Панель перетаскивается мышью.</div>
               <div>Ширина и стиль — в редакторе GUI.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= KILLFEED ================= -->
+      <section class="page" data-page="killfeed">
+        <div class="kf-grid">
+          <div class="kf-col">
+            <div class="card kf-main-card">
+              <div class="card-title accent-red">КИЛЛ-ФИД</div>
+              <div class="row" data-action="set_killfeed_enabled">
+                <div class="row-text">
+                  <div class="row-label">Показывать килл-фид</div>
+                  <div class="row-desc">Лента убийств в углу экрана</div>
+                </div>
+                <span class="switch" id="switch-kf-enabled"><span class="knob"></span></span>
+              </div>
+              <div class="divider"></div>
+              <div class="section-label tight">Стиль панели</div>
+              <div class="seg" id="seg-kf-style">
+                <span class="seg-indicator"></span>
+                <button data-action="set_killfeed_style" data-value="panel">Панель</button>
+                <button data-action="set_killfeed_style" data-value="clean">Без фона</button>
+              </div>
+              <div class="section-label">Фильтр событий</div>
+              <div class="seg seg-three" id="seg-kf-scope">
+                <span class="seg-indicator"></span>
+                <button data-action="set_killfeed_scope" data-value="all">Все</button>
+                <button data-action="set_killfeed_scope" data-value="friends">Свои и союзники</button>
+                <button data-action="set_killfeed_scope" data-value="me">Только свои</button>
+              </div>
+              <div class="row kf-toggle-row" data-action="set_killfeed_show_dino">
+                <div class="row-text">
+                  <div class="row-label">Показывать динозавра</div>
+                  <div class="row-desc">Порода в строке убийства</div>
+                </div>
+                <span class="switch" id="switch-kf-dino"><span class="knob"></span></span>
+              </div>
+              <div class="row kf-toggle-row" data-action="set_killfeed_show_growth">
+                <div class="row-text">
+                  <div class="row-label">Показывать % роста</div>
+                  <div class="row-desc">Прирост после убийства</div>
+                </div>
+                <span class="switch" id="switch-kf-growth"><span class="knob"></span></span>
+              </div>
+            </div>
+
+            <div class="card kf-params-card">
+              <div class="card-title accent-red">ПАРАМЕТРЫ</div>
+              <div class="kf-slider">
+                <div class="kf-slider-head">
+                  <span>Длительность показа</span>
+                  <span class="value-pill compact" id="kf-duration-value">8 с</span>
+                </div>
+                <input type="range" id="kf-duration-range" min="3" max="15" step="1" value="8" data-slider="killfeed_duration">
+              </div>
+              <div class="kf-slider">
+                <div class="kf-slider-head">
+                  <span>Количество в списке</span>
+                  <span class="value-pill compact" id="kf-max-value">5</span>
+                </div>
+                <input type="range" id="kf-max-range" min="1" max="8" step="1" value="5" data-slider="killfeed_max">
+              </div>
+            </div>
+          </div>
+
+          <div class="card kf-side-card">
+            <div class="card-title accent-red">ПРЕДПРОСМОТР</div>
+            <div class="row-desc">Так лента выглядит поверх игры</div>
+            <div class="game-backdrop kf-backdrop">
+              <div class="game-crosshair"></div>
+              <div class="kf-demo" id="kf-demo"></div>
+              <div class="kf-off" id="kf-off">Килл-фид выключен</div>
+            </div>
+            <div class="kf-caption" id="kf-caption">Длительность: 8 с · строк: 5</div>
+            <div class="kf-notes">
+              <div>Позиция и размер — в редакторе GUI.</div>
+              <div>Красная лента: убийства, союзники, рост.</div>
             </div>
           </div>
         </div>

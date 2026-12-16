@@ -90,6 +90,13 @@ contextBridge.exposeInMainWorld('genoma', {
 
     setMapExtra(height) {
       ipcRenderer.send('overlay:map-extra', Number(height) || 0);
+    },
+
+    setKillfeedSize(height, entries) {
+      ipcRenderer.send('overlay:killfeed-size', {
+        height: Number(height) || 0,
+        entries: Number(entries) || 0
+      });
     }
   },
 
