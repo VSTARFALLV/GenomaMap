@@ -178,6 +178,109 @@ def script_dir() -> str:
     return os.path.dirname(os.path.abspath(sys.argv[0]))
 
 
+def _log_line(text: str) -> None:
+    """Строка в MINIMAP_LOG (если задан), без падений."""
+    path = os.environ.get("MINIMAP_LOG")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{time.time():.3f} {text}\n")
+    except Exception:
+        pass
+
+
+STALE_BACKEND_EXES = frozenset({
+    "genomamapbackend.exe",
+    "the_isle_minimap.exe",
+    "theisleminimap.exe",
+})
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
+        ("th32ProcessID", wt.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+        ("th32ParentProcessID", wt.DWORD),
+        ("pcPriClassBase", wt.LONG), ("dwFlags", wt.DWORD),
+        ("szExeFile", wt.WCHAR * 260),
+    ]
+
+
+def _iter_processes() -> List[Tuple[int, str]]:
+    """Список [(pid, exe_name)] через Toolhelp32."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # SNAPPROCESS
+        if not snapshot or snapshot == -1:
+            return []
+    except Exception:
+        return []
+    result: List[Tuple[int, str]] = []
+    entry = _PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(entry)
+    try:
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            try:
+                pid = int(entry.th32ProcessID)
+                name = str(entry.szExeFile or "")
+            except Exception:
+                pid, name = 0, ""
+            if pid > 0:
+                result.append((pid, name))
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    except Exception:
+        pass
+    finally:
+        try:
+            kernel32.CloseHandle(snapshot)
+        except Exception:
+            pass
+    return result
+
+
+def _terminate_pid(pid: int) -> bool:
+    """TerminateProcess для pid (нет прав — False)."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x0001, False, int(pid))  # PROCESS_TERMINATE
+        if not handle:
+            return False
+        try:
+            return bool(kernel32.TerminateProcess(handle, 1))
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def cleanup_stale_processes() -> List[int]:
+    """Закрыть backend-процессы прошлых запусков (кроме текущего и родителя).
+
+    Electron не трогаем: у него свой single-instance lock, а в single-exe
+    режиме наш родитель — как раз Electron.
+    """
+    current = os.getpid()
+    try:
+        parent = os.getppid()
+    except Exception:
+        parent = -1
+    killed: List[int] = []
+    for pid, name in _iter_processes():
+        if pid in (current, parent):
+            continue
+        if name.strip().lower() not in STALE_BACKEND_EXES:
+            continue
+        if _terminate_pid(pid):
+            killed.append(pid)
+    if killed:
+        _log_line("stale backend processes terminated: "
+                  + ", ".join(str(pid) for pid in killed))
+    return killed
+
 # --------------------------------------------------------------------------- #
 # Мелкие утилиты
 # --------------------------------------------------------------------------- #
@@ -244,7 +347,17 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
+CONFIG_VERSION = 3
+MAP_MIN_SIZE = 180
+MAP_MAX_SIZE = 900
+HUD_MIN_WIDTH = 160
+HUD_MAX_WIDTH = 520
+HUD_DEFAULT_WIDTH = 240
+ZOOM_MIN = 1.0
+ZOOM_MAX = 20.0
+
 DEFAULTS: dict = {
+    "config_version": CONFIG_VERSION,
     "map": "",
     "size": 360,
     "x": None,
@@ -253,7 +366,6 @@ DEFAULTS: dict = {
     "top_inset": 56,         # отступ сверху, чтобы не закрывать Ping/FPS
     "margin": 16,
     "show_grid": False,
-    "launcher_gl": True,
     "show_axis": False,      # подписи координат по краям (для Electron-сетки)
     "grid_letters": "ABCDEFGHIJ",
     "grid_rows": 10,
@@ -309,26 +421,277 @@ DEFAULTS: dict = {
 }
 
 
+def _config_version(raw: object) -> int:
+    """Версия config.json (0, если поля нет или оно битое)."""
+    if not isinstance(raw, dict):
+        return 0
+    try:
+        return int(raw.get("config_version"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _opt_number(value: object) -> Optional[int]:
+    """int или None (для x/y, которые могут быть «не заданы»)."""
+    try:
+        return int(round(float(value)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_float(value: object) -> Optional[float]:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _migrate_config(raw: dict) -> dict:
+    """Привести старый config.json к текущей версии (без потери калибровки)."""
+    data = json.loads(json.dumps(DEFAULTS))
+
+    # --- геометрия карты ---
+    data["size"] = max(MAP_MIN_SIZE, min(
+        MAP_MAX_SIZE, _as_int(raw.get("size"), DEFAULTS["size"])))
+    data["x"] = _opt_number(raw.get("x"))
+    data["y"] = _opt_number(raw.get("y"))
+    data["map"] = str(raw.get("map") or "")
+    corner = str(raw.get("corner") or "tr").lower()
+    data["corner"] = corner if corner in ("br", "bl", "tr", "tl") else "tr"
+    data["top_inset"] = max(0, min(400, _as_int(raw.get("top_inset"), 56)))
+    data["margin"] = max(0, min(200, _as_int(raw.get("margin"), 16)))
+    data["show_grid"] = bool(raw.get("show_grid", False))
+    data["show_axis"] = bool(raw.get("show_axis", False))
+    letters = str(raw.get("grid_letters") or "ABCDEFGHIJ")[:26]
+    data["grid_letters"] = letters or "ABCDEFGHIJ"
+    data["grid_rows"] = max(1, min(26, _as_int(raw.get("grid_rows"), 10)))
+
+    # --- бинды (login из протокола убран) ---
+    raw_hot = raw.get("hotkeys")
+    if not isinstance(raw_hot, dict):
+        raw_hot = {}
+    hotkeys: dict = {}
+    for action, default in DEFAULTS["hotkeys"].items():
+        value = raw_hot.get(action, default)
+        hotkeys[action] = "" if value is None else str(value)
+    data["hotkeys"] = hotkeys
+
+    # --- калибровка (важнее всего не потерять) ---
+    calibration: dict = {}
+    raw_cal = raw.get("calibration")
+    if isinstance(raw_cal, dict):
+        for map_name, item in raw_cal.items():
+            if not isinstance(item, dict):
+                continue
+            try:
+                calibration[str(map_name)] = {
+                    "ax": float(item["ax"]), "bx": float(item["bx"]),
+                    "ay": float(item["ay"]), "by": float(item["by"]),
+                }
+            except (KeyError, TypeError, ValueError):
+                continue
+    if calibration:
+        data["calibration"] = calibration
+
+    # --- live (cookie/сервер/интервал) ---
+    raw_live = raw.get("live")
+    if not isinstance(raw_live, dict):
+        raw_live = {}
+    base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
+    if not base_url.startswith(("http://", "https://")):
+        base_url = DEFAULTS["live"]["base_url"]
+    live = {
+        "enabled": bool(raw_live.get("enabled", True)),
+        "cookie": str(raw_live.get("cookie") or ""),
+        "base_url": base_url.rstrip("/"),
+        "interval": max(1.0, min(60.0, _as_float(raw_live.get("interval"), 3.0))),
+    }
+    if str(raw_live.get("ua") or "").strip():
+        live["ua"] = str(raw_live["ua"]).strip()
+    data["live"] = live
+
+    # --- камера ---
+    data["zoom"] = max(ZOOM_MIN, min(
+        ZOOM_MAX, _as_float(raw.get("zoom"), 1.0)))
+    data["follow"] = bool(raw.get("follow", True))
+
+    # --- ui (полоса статов под картой) ---
+    raw_ui = raw.get("ui")
+    if not isinstance(raw_ui, dict):
+        raw_ui = {}
+    raw_stats = raw_ui.get("stats")
+    if not isinstance(raw_stats, dict):
+        raw_stats = {}
+    ui = json.loads(json.dumps(DEFAULTS["ui"]))
+    ui["game_only"] = bool(raw_ui.get("game_only", False))
+    ui["hide_delay"] = round(max(0.0, min(
+        5.0, _as_float(raw_ui.get("hide_delay"), 1.5))), 1)
+    ui["style"] = "numbers" if str(raw_ui.get("style")) == "numbers" else "bars"
+    ui["position"] = "panel" if str(raw_ui.get("position")) == "panel" else "caption"
+    ui["show_stats"] = bool(raw_ui.get("show_stats", True))
+    for key in ui["stats"]:
+        ui["stats"][key] = bool(raw_stats.get(key, ui["stats"][key]))
+    data["ui"] = ui
+
+    # --- hud: ширина больше не настраивается в лаунчере, только редактором ---
+    raw_hud = raw.get("hud")
+    if not isinstance(raw_hud, dict):
+        raw_hud = {}
+    hud = json.loads(json.dumps(DEFAULTS["hud"]))
+    hud["enabled"] = bool(raw_hud.get("enabled", True))
+    hud["style"] = "clean" if str(raw_hud.get("style")) == "clean" else "panel"
+    hud["x"] = _opt_number(raw_hud.get("x"))
+    hud["y"] = _opt_number(raw_hud.get("y"))
+    hud["width"] = max(HUD_MIN_WIDTH, min(
+        HUD_MAX_WIDTH, _as_int(raw_hud.get("width"), HUD_DEFAULT_WIDTH)))
+    raw_hud_stats = raw_hud.get("stats")
+    if not isinstance(raw_hud_stats, dict):
+        raw_hud_stats = {}
+    for key in hud["stats"]:
+        hud["stats"][key] = bool(raw_hud_stats.get(key, hud["stats"][key]))
+    data["hud"] = hud
+
+    # --- маркеры (ручные метки по картам) ---
+    markers: dict = {}
+    raw_markers = raw.get("markers")
+    if isinstance(raw_markers, dict):
+        for map_name, item in raw_markers.items():
+            if not isinstance(item, dict):
+                continue
+            entry: dict = {}
+            for key in ("fx", "fy"):
+                value = _opt_float(item.get(key))
+                if value is not None:
+                    entry[key] = round(min(max(value, 0.0), 1.0), 4)
+            for key in ("wx", "wy"):
+                value = _opt_float(item.get(key))
+                if value is not None:
+                    entry[key] = round(value, 3)
+            if entry:
+                markers[str(map_name)] = entry
+    data["markers"] = markers
+
+    data["config_version"] = CONFIG_VERSION
+    return data
+
+
+def _fallback_config(raw: object) -> dict:
+    """Минимально безопасный конфиг, если миграция упала: сохраняем калибровку."""
+    data = json.loads(json.dumps(DEFAULTS))
+    try:
+        if isinstance(raw, dict):
+            calibration = {}
+            for map_name, item in (raw.get("calibration") or {}).items():
+                if isinstance(item, dict):
+                    try:
+                        calibration[str(map_name)] = {
+                            key: float(item[key])
+                            for key in ("ax", "bx", "ay", "by")}
+                    except (KeyError, TypeError, ValueError):
+                        continue
+            if calibration:
+                data["calibration"] = calibration
+            if str(raw.get("map") or ""):
+                data["map"] = str(raw["map"])
+            live = raw.get("live")
+            if isinstance(live, dict):
+                if str(live.get("cookie") or ""):
+                    data["live"]["cookie"] = str(live["cookie"])
+                base_url = str(live.get("base_url") or "")
+                if base_url.startswith(("http://", "https://")):
+                    data["live"]["base_url"] = base_url.rstrip("/")
+    except Exception:
+        pass
+    data["config_version"] = CONFIG_VERSION
+    return data
+
+
 class Config:
+    """config.json с версией и миграцией (до первого рендера/состояния)."""
+
     def __init__(self, path: str) -> None:
         self.path = path
         self.data = json.loads(json.dumps(DEFAULTS))
+        self.backup_path: Optional[str] = None
+        self.migrated_from: Optional[int] = None
+        self.version_mismatch = False
+
+        missing = False
+        raw: object = None
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                self.data.update(loaded)
-                self.data["hotkeys"] = {**DEFAULTS["hotkeys"],
-                                        **(loaded.get("hotkeys") or {})}
-                if not isinstance(self.data.get("markers"), dict):
-                    self.data["markers"] = {}
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                raw = json.load(fh)
         except FileNotFoundError:
-            self.save()
+            missing = True
         except Exception as exc:
-            sys.stderr.write(f"config.json не прочитан ({exc}), беру значения по умолчанию\n")
+            sys.stderr.write(
+                f"config.json не прочитан ({exc}), бэкап и значения по умолчанию\n")
+            raw = None
+
+        if missing:
+            self.save()
+            return
+        if not isinstance(raw, dict):
+            self.backup_path = self._backup("broken")
+            self.data = _fallback_config(None)
+            self.save()
+            return
+
+        version = _config_version(raw)
+        if version > CONFIG_VERSION:
+            # Конфиг новее приложения: не теряем калибровку, но чистим неизвестное.
+            self.version_mismatch = True
+            self.backup_path = self._backup(f"newer-{version}")
+            sys.stderr.write(
+                f"config.json версии {version} новее приложения "
+                f"({CONFIG_VERSION}); бэкап: {self.backup_path}\n")
+            self.data = _migrate_config(raw)
+            self.save()
+            return
+        try:
+            migrated = _migrate_config(raw)
+        except Exception as exc:
+            self.backup_path = self._backup(f"migrate-fail-v{version}")
+            sys.stderr.write(
+                f"миграция config.json (v{version}) не удалась ({exc}); "
+                f"бэкап: {self.backup_path}\n")
+            self.data = _fallback_config(raw)
+            self.migrated_from = version
+            self.save()
+            return
+        self.data = migrated
+        if version != CONFIG_VERSION:
+            self.migrated_from = version
+        # сохраняем, если версия старая/отсутствует или из конфига вычищены
+        # устаревшие ключи (alpha, auto_cookie, launcher_gl, hud.positions...)
+        if version != CONFIG_VERSION or migrated != raw:
+            self.save()
+
+    def _backup(self, tag: str = "") -> str:
+        """config.json.bak.<timestamp>[-tag] рядом с конфигом."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = f"{self.path}.bak.{stamp}"
+        if tag:
+            base += f"-{tag}"
+        candidate = base
+        index = 2
+        while os.path.exists(candidate):
+            candidate = f"{base}-{index}"
+            index += 1
+        try:
+            shutil.copy2(self.path, candidate)
+        except Exception:
+            try:
+                with open(self.path, "rb") as src, open(candidate, "wb") as dst:
+                    dst.write(src.read())
+            except Exception:
+                return ""
+        sys.stderr.write(f"config.json сохранён в бэкап: {candidate}\n")
+        return candidate
 
     def save(self) -> None:
         try:
+            self.data["config_version"] = CONFIG_VERSION
             parent = os.path.dirname(self.path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
@@ -345,7 +708,11 @@ class Config:
 # --------------------------------------------------------------------------- #
 
 CAPTION_H = 24
-APP_VERSION = "2.0.0"
+# 2x2-панель статов ПОД картой: высота в CSS-пикселях, замерена на реальном
+# рендерере Electron (2 колонки, не масштабируется с size окна карты).
+# rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
+PANEL_HEIGHTS = {1: 45, 2: 71}
+APP_VERSION = "2.1.0"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -385,7 +752,7 @@ def _dino_ru(dino_class: str) -> str:
 class MinimapBackend:
     """Headless-ядро: файлы состояния + API + горячие клавиши."""
 
-    MAX_ZOOM = 20.0
+    MAX_ZOOM = ZOOM_MAX
     ZOOM_STEP = 1.3
     STATS = (
         ("health", "HP", "#ff6b81"),
@@ -416,7 +783,8 @@ class MinimapBackend:
         except Exception:
             pass
 
-        self.size = max(180, min(900, _as_int(self.cfg.data.get("size"), 360)))
+        self.size = max(MAP_MIN_SIZE, min(
+            MAP_MAX_SIZE, _as_int(self.cfg.data.get("size"), 360)))
         self.maps: List[str] = self._scan_maps()
         self.map_name = self._initial_map()
         self._img: Optional[Image.Image] = None
@@ -431,12 +799,15 @@ class MinimapBackend:
         self.friends: List[dict] = []
         self.vitals: Optional[dict] = None
         self.ui = self._ui_cfg()
+        self._ensure_geometry()
 
         # состояние видимости (Electron его только отображает)
         self._launcher_visible = True
         self._map_visible = False
         self._hud_visible = False
         self._edit_mode = False
+        self._editor_open = False
+        self._launcher_before_editor = False
         self._hide_at: Optional[float] = None
         self._game_check_at = 0.0
         self._big_saved: Optional[Tuple[int, int, int]] = None
@@ -463,6 +834,7 @@ class MinimapBackend:
 
         # Electron-хост
         self._host_proc = None
+        self._host_pid = 0
         self._host_started_at = 0.0
         self._host_attempts = 0
         self._host_restart_at = 0.0
@@ -477,10 +849,14 @@ class MinimapBackend:
             if candidate and candidate not in self._geom_candidates:
                 self._geom_candidates.append(candidate)
         self._geom_keys: Dict[str, Tuple[int, int]] = {}
+        self._geom_applied_at = 0.0
 
         self._prev: Dict[int, bool] = {}
         self._launcher_state_at = 0.0
         self._preview_at = 0.0
+        # F9 view mode: drag/wheel даёт до ~60 событий/с — config пишем лениво
+        self._view_dirty = False
+        self._view_saved_at = 0.0
 
         # Tk-root — только таймеры/event loop, всегда withdrawn
         self.root = tk.Tk()
@@ -564,12 +940,15 @@ class MinimapBackend:
             hud = {}
             self.cfg.data["hud"] = hud
         hud.setdefault("enabled", True)
-        hud.setdefault("width", 240)
+        hud.setdefault("width", HUD_DEFAULT_WIDTH)
         hud.setdefault("style", "panel")
         if hud.get("style") not in ("panel", "clean"):
             hud["style"] = "panel"
         hud.setdefault("x", None)
         hud.setdefault("y", None)
+        # ширина HUD — только геометрия (редактор/overlay_geom), без слайдера
+        hud["width"] = max(HUD_MIN_WIDTH, min(
+            HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
         stats = hud.get("stats")
         if not isinstance(stats, dict):
             stats = {}
@@ -587,12 +966,16 @@ class MinimapBackend:
         return [spec for spec in self.STATS if stats.get(spec[0])]
 
     def _panel_height(self) -> int:
+        """Высота панели статов под картой (2x2), как у Electron (CSS px)."""
         if not self.ui.get("show_stats", True):
             return 0
         if self.ui.get("position") != "panel":
             return 0
         count = len(self._selected_stats())
-        return count * 22 + 10 if count else 0
+        if not count:
+            return 0
+        rows = (count + 1) // 2
+        return PANEL_HEIGHTS.get(rows, 18 + int(round(26.5 * rows)))
 
     def _win_height(self, size: Optional[int] = None) -> int:
         side = self.size if size is None else int(size)
@@ -657,27 +1040,59 @@ class MinimapBackend:
         except Exception:
             return ImageFont.load_default(size=px)
 
+    # цвета превью = фон карточки/плашки лаунчера и оверлея
+    PREVIEW_BG = (11, 10, 18)
+    PREVIEW_STRIP_BG = (13, 10, 24)
+    PREVIEW_STRIP_LINE = (58, 42, 85)
+    PREVIEW_PANEL_BG = (23, 18, 34)
+    PREVIEW_PANEL_LINE = (88, 64, 126)
+    PREVIEW_BAR_BG = (44, 34, 57)
+    PREVIEW_TEXT = (215, 226, 238)
+    PREVIEW_TEXT_DIM = (150, 138, 178)
+
+    def _preview_stats_height(self) -> int:
+        """Высота области статов превью в единицах карты (до масштаба)."""
+        if not self.ui.get("show_stats", True):
+            return 0
+        stats = self._selected_stats()
+        if not stats:
+            return 0
+        if self.ui.get("position") == "panel":
+            return self._panel_height()    # 2x2-панель под картой (71 px/4 стата)
+        return CAPTION_H                   # полоса caption под картой
+
+    def _preview_value_text(self, key: str) -> str:
+        value = self._stat_value(key)
+        return "—" if value is None else f"{int(round(value * 100))}%"
+
     def _preview_image(self, width: int = 340) -> Optional["Image.Image"]:
-        """Полный предпросмотр миникарты для карточки лаунчера."""
+        """Превью для лаунчера: карта в текущем view + статы снизу.
+
+        Без чёрных полос: высота картинки ровно «карта + статы», фон везде
+        цвета карточки (#0b0a12), никаких пустых полей и рамок.
+        """
         if self._img is None:
             return None
-        s = self.size
-        win_h = self._win_height()
-        out_w = max(120, int(width))
-        out_h = max(100, int(round(win_h * out_w / s)))
-        left, top, z = 0.0, 0.0, 1.0
+        s = max(1, self.size)
+        out_w = max(160, int(width))
+        k = out_w / s
+        stats = self._selected_stats()
+        stats_h = (max(0, int(round(self._preview_stats_height() * k)))
+                   if stats else 0)
+        side = out_w
+        image = Image.new("RGB", (out_w, side + stats_h), self.PREVIEW_BG)
+
+        left, top, z = self._view()
         iw, ih = self._img.size
         box = (int(left * iw), int(top * ih),
                int((left + 1.0 / z) * iw), int((top + 1.0 / z) * ih))
-        image = Image.new("RGB", (out_w, out_h), (11, 15, 20))
-        image.paste(self._img.crop(box).resize((out_w, out_w), Image.LANCZOS)
+        image.paste(self._img.crop(box).resize((side, side), Image.LANCZOS)
                     .convert("RGB"), (0, 0))
         draw = ImageDraw.Draw(image)
-        k = out_w / s
 
         def to_px(frac: Tuple[float, float]) -> Tuple[float, float]:
-            return ((frac[0] - left) / z * out_w,
-                    (frac[1] - top) / z * out_w)
+            return ((frac[0] - left) / z * side,
+                    (frac[1] - top) / z * side)
 
         icon_scale = self._icon_scale()
         for item in self.friends:
@@ -686,81 +1101,107 @@ class MinimapBackend:
                 continue
             x, y = to_px(frac)
             r = max(2.0, 3.2 * k * icon_scale)
-            if -10 <= x <= out_w + 10 and -10 <= y <= out_w + 10:
+            if -10 <= x <= side + 10 and -10 <= y <= side + 10:
                 draw.ellipse([x - r, y - r, x + r, y + r],
                              fill="#8ef07a", outline="#07120a")
         pos = self.self_frac or self._marker()
         if pos:
             x, y = to_px(pos)
             r = max(3.5, 5.5 * k * icon_scale)
-            if -10 <= x <= out_w + 10 and -10 <= y <= out_w + 10:
+            if -10 <= x <= side + 10 and -10 <= y <= side + 10:
                 draw.ellipse([x - r, y - r, x + r, y + r],
                              fill="#00e5ff", outline="#ffffff")
 
-        small = self._pil_font(max(6, int(7.5 * k)))
-        show_stats = bool(self.ui.get("show_stats", True))
-        panel = show_stats and self.ui.get("position") == "panel"
-        stats = self._selected_stats()
-
-        def value_of(key: str) -> Optional[float]:
-            return self._stat_value(key)
-
-        if panel:
-            panel_h = max(22, int(self._panel_height() * k))
-            draw.rectangle([0, out_w, out_w, out_w + panel_h], fill=(16, 22, 29))
-            row_h = panel_h / max(1, len(stats))
-            for i, (key, label, color) in enumerate(stats):
-                y = out_w + i * row_h + row_h * 0.18
-                pad = max(6, int(8 * k))
-                draw.text((pad, y), label, font=small, fill=(159, 179, 198))
-                bx = max(34, int(40 * k))
-                right = out_w - max(24, int(36 * k))
-                bw = max(16.0, right - bx)
-                bar_y = y + max(8, int(10 * k))
-                draw.rectangle([bx, bar_y, bx + bw, bar_y + max(3, int(4 * k))],
-                               fill=(27, 37, 48))
-                pct = "—"
-                value = value_of(key)
-                if value is not None:
-                    pct = f"{int(round(value * 100))}%"
-                    if value:
-                        draw.rectangle([bx, bar_y, bx + bw * value,
-                                        bar_y + max(3, int(4 * k))],
-                                       fill=color)
-                draw.text((out_w - pad, y), pct, font=small,
-                          fill=(215, 226, 238), anchor="ra")
-            draw.text((out_w - max(4, int(6 * k)), out_w - max(3, int(4 * k))),
-                      "F9", font=small, fill=(95, 114, 133), anchor="rs")
-        elif show_stats:
-            cap_h = max(18, int(26 * k))
-            draw.rectangle([0, out_w, out_w, out_w + cap_h], fill=(16, 22, 29))
-            if stats:
-                area = max(40.0, out_w - max(20, int(24 * k)))
-                item_w = area / len(stats)
-                for i, (key, label, color) in enumerate(stats):
-                    x = max(4, int(5 * k)) + i * item_w
-                    pct = "—"
-                    value = value_of(key)
-                    if value is not None:
-                        pct = f"{int(round(value * 100))}%"
-                    ty = out_w + max(4, int(5 * k))
-                    draw.text((x, ty), label, font=small, fill=(159, 179, 198))
-                    draw.text((x + item_w - max(4, int(5 * k)), ty), pct,
-                              font=small, fill=(215, 226, 238), anchor="ra")
-                    bx = x + max(12, int(14 * k))
-                    by = ty + max(8, int(10 * k))
-                    bw = max(4.0, x + item_w - max(4, int(5 * k)) -
-                             max(16, int(20 * k)) - bx)
-                    draw.rectangle([bx, by, bx + bw, by + max(3, int(4 * k))],
-                                   fill=(27, 37, 48))
-                    if value:
-                        draw.rectangle([bx, by, bx + bw * value,
-                                        by + max(3, int(4 * k))], fill=color)
-            draw.text((out_w - max(6, int(8 * k)), out_w + max(4, int(5 * k))),
-                      "F9", font=small, fill=(95, 114, 133))
-        border = (55, 214, 122) if self._edit_mode else (27, 37, 48)
-        draw.rectangle([0, 0, out_w - 1, out_h - 1], outline=border)
+        if stats_h > 0 and stats:
+            if self.ui.get("position") == "panel":
+                self._draw_preview_panel(draw, out_w, side, stats_h, stats, k)
+            else:
+                self._draw_preview_caption(draw, out_w, side, stats_h, stats, k)
         return image
+
+    def _draw_preview_caption(self, draw, w: int, top: int, h: int,
+                              stats: List[Tuple[str, str, str]], k: float) -> None:
+        """Caption-полоса под картой: точка у начала, подпись, %, бар."""
+        draw.rectangle([0, top, w - 1, top + h - 1], fill=self.PREVIEW_STRIP_BG)
+        draw.line([(0, top), (w - 1, top)], fill=self.PREVIEW_STRIP_LINE,
+                  width=1)
+        font = self._pil_font(max(6, int(round(9 * k))))
+        pad = max(3, int(round(5 * k)))
+        item_w = (w - 2 * pad) / max(1, len(stats))
+        bar_h = max(2, int(round(3 * k)))
+        bar_r = max(1, bar_h // 2)
+        dot_r = max(2, int(round(3.5 * k)))
+        numbers = str(self.ui.get("style", "bars")) == "numbers"
+        for index, (key, short, color) in enumerate(stats):
+            x0 = pad + index * item_w
+            x1 = x0 + item_w - pad
+            cy = top + max(3, int(round(6 * k))) + dot_r
+            draw.ellipse([x0, cy - dot_r, x0 + 2 * dot_r, cy + dot_r],
+                         fill=color)
+            draw.text((x0 + 2 * dot_r + max(2, int(round(3 * k))), cy), short,
+                      font=font, fill=self.PREVIEW_TEXT_DIM, anchor="lm")
+            draw.text((x1, cy), self._preview_value_text(key), font=font,
+                      fill=self.PREVIEW_TEXT, anchor="rm")
+            if numbers:
+                continue
+            by = top + h - bar_h - max(1, int(round(2 * k)))
+            draw.rounded_rectangle([x0, by, x1, by + bar_h],
+                                   radius=bar_r, fill=self.PREVIEW_BAR_BG)
+            value = self._stat_value(key)
+            if value:
+                filled = max(float(bar_h), (x1 - x0) * value)
+                draw.rounded_rectangle([x0, by, x0 + filled, by + bar_h],
+                                       radius=bar_r, fill=color)
+
+    def _draw_preview_panel(self, draw, w: int, top: int, h: int,
+                            stats: List[Tuple[str, str, str]], k: float) -> None:
+        """Панель 2x2 под картой: точка, подпись, %, скруглённый бар."""
+        # панель занимает всю область статов (без пустых полей снизу/по бокам)
+        radius = max(6, int(round(10 * k)))
+        draw.rounded_rectangle([0, top, w - 1, top + h - 1], radius=radius,
+                               fill=self.PREVIEW_PANEL_BG,
+                               outline=self.PREVIEW_PANEL_LINE)
+        draw.line([(0, top), (w - 1, top)], fill=self.PREVIEW_PANEL_LINE,
+                  width=1)
+        inner_x = max(6, int(round(10 * k)))
+        inner_y = max(5, int(round(9 * k)))
+        gap = max(4, int(round(7 * k)))
+        ix0 = inner_x
+        iy0 = top + inner_y
+        ix1 = w - inner_x
+        iy1 = top + h - inner_y
+        cols = 2
+        rows = max(1, (len(stats) + cols - 1) // cols)
+        cell_w = (ix1 - ix0 - gap * (cols - 1)) / cols
+        cell_h = (iy1 - iy0 - gap * (rows - 1)) / max(1, rows)
+        font = self._pil_font(max(6, int(round(8.5 * k))))
+        bar_h = max(2, int(round(4 * k)))
+        bar_r = max(1, bar_h // 2)
+        dot_r = max(2, int(round(3.5 * k)))
+        numbers = str(self.ui.get("style", "bars")) == "numbers"
+        for index, (key, short, color) in enumerate(stats):
+            col = index % cols
+            row = index // cols
+            x0 = ix0 + col * (cell_w + gap)
+            x1 = x0 + cell_w
+            y0 = iy0 + row * (cell_h + gap)
+            cy = y0 + dot_r
+            draw.ellipse([x0, cy - dot_r, x0 + 2 * dot_r, cy + dot_r],
+                         fill=color)
+            draw.text((x0 + 2 * dot_r + gap // 2, cy), short, font=font,
+                      fill=self.PREVIEW_TEXT_DIM, anchor="lm")
+            draw.text((x1, cy), self._preview_value_text(key), font=font,
+                      fill=self.PREVIEW_TEXT, anchor="rm")
+            if numbers:
+                continue
+            by = y0 + cell_h - bar_h
+            draw.rounded_rectangle([x0, by, x1, by + bar_h],
+                                   radius=bar_r, fill=self.PREVIEW_BAR_BG)
+            value = self._stat_value(key)
+            if value:
+                filled = max(float(bar_h), (x1 - x0) * value)
+                draw.rounded_rectangle([x0, by, x0 + filled, by + bar_h],
+                                       radius=bar_r, fill=color)
 
     def _write_launcher_preview(self) -> None:
         try:
@@ -868,7 +1309,8 @@ class MinimapBackend:
 
     def _hud_pos(self) -> Tuple[int, int]:
         hud = self._hud_cfg()
-        width = max(180, min(360, _as_int(hud.get("width"), 240)))
+        width = max(HUD_MIN_WIDTH, min(
+            HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
         height = self._hud_height()
         x, y = hud.get("x"), hud.get("y")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
@@ -888,60 +1330,100 @@ class MinimapBackend:
             hx, hy = self._hud_pos()
             hud["x"] = int(hx)
             hud["y"] = int(hy)
-            hud["width"] = max(180, min(360, _as_int(hud.get("width"), 240)))
+            hud["width"] = max(HUD_MIN_WIDTH, min(
+                HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
         except Exception:
             pass
 
+    def _ensure_geometry(self) -> None:
+        """Явная геометрия в config: карта x/y/size, HUD x/y/width."""
+        try:
+            changed = False
+            x, y = self._map_pos()
+            if self.cfg.data.get("x") != x or self.cfg.data.get("y") != y:
+                self.cfg.data["x"] = int(x)
+                self.cfg.data["y"] = int(y)
+                changed = True
+            size = max(MAP_MIN_SIZE, min(
+                MAP_MAX_SIZE, _as_int(self.cfg.data.get("size"), self.size)))
+            if size != self.size:
+                self.size = size
+                changed = True
+            if self.cfg.data.get("size") != self.size:
+                self.cfg.data["size"] = int(self.size)
+                changed = True
+            hud = self._hud_cfg()
+            hx, hy = self._hud_pos()
+            if hud.get("x") != hx or hud.get("y") != hy:
+                hud["x"] = int(hx)
+                hud["y"] = int(hy)
+                changed = True
+            if changed:
+                self.cfg.save()
+                self._dbg("geometry initialized")
+        except Exception as exc:
+            self._dbg(f"ensure geometry: {exc}")
+
     def _apply_geom(self, data: object) -> None:
-        """Применить drag/resize от Electron (overlay_geom.json)."""
+        """Применить drag/resize от Electron/редактора (overlay_geom.json).
+
+        Значения из редактора — истина: кладём их в config как есть (только
+        границы экрана), чтобы state отзеркаливал ровно то, что Electron
+        поставил окнам: без snap-back и осцилляции.
+        """
         if not isinstance(data, dict):
             return
         changed = False
         map_part = data.get("map")
         if isinstance(map_part, dict):
             x, y = self._map_pos()
-            side = max(180, min(900, _as_int(map_part.get("size"), self.size)))
+            side = max(MAP_MIN_SIZE, min(
+                MAP_MAX_SIZE, _as_int(map_part.get("size"), self.size)))
             nx = _as_int(map_part.get("x"), x)
             ny = _as_int(map_part.get("y"), y)
-            initial_map = not isinstance(self.cfg.data.get("x"),
-                                         (int, float)) or not isinstance(
-                self.cfg.data.get("y"), (int, float))
-            # Electron пишет (0,0) до первого setBounds; не затираем
-            # вычисленную позицию по умолчанию.
-            if initial_map and nx == 0 and ny == 0:
+            # Electron до первого setBounds может писать (0,0) — не позиция
+            if (nx, ny) == (0, 0) and (x, y) != (0, 0):
                 pass
-            elif (nx, ny, side) != (x, y, self.size):
-                self.size = side
+            else:
                 nx, ny = self._clamp_map(nx, ny, side)
-                self.cfg.data["x"] = nx
-                self.cfg.data["y"] = ny
-                self.cfg.data["size"] = side
-                changed = True
+                if (nx, ny, side) != (x, y, self.size):
+                    self.size = side
+                    self.cfg.data["x"] = nx
+                    self.cfg.data["y"] = ny
+                    self.cfg.data["size"] = side
+                    changed = True
         hud_part = data.get("hud")
         if isinstance(hud_part, dict):
             hud = self._hud_cfg()
             hx, hy = self._hud_pos()
-            width = max(180, min(360, _as_int(hud_part.get("width"),
-                                              _as_int(hud.get("width"), 240))))
+            width = max(HUD_MIN_WIDTH, min(
+                HUD_MAX_WIDTH, _as_int(hud_part.get("width"),
+                                       _as_int(hud.get("width"),
+                                               HUD_DEFAULT_WIDTH))))
             nx = _as_int(hud_part.get("x"), hx)
             ny = _as_int(hud_part.get("y"), hy)
-            initial_hud = not isinstance(hud.get("x"), (int, float)) or not isinstance(
-                hud.get("y"), (int, float))
-            if initial_hud and nx == 0 and ny == 0:
+            if (nx, ny) == (0, 0) and (hx, hy) != (0, 0):
                 pass
-            elif (nx, ny, width) != (hx, hy, _as_int(hud.get("width"), 240)):
+            else:
                 nx, ny = self._clamp_hud(nx, ny, width)
-                hud["x"] = nx
-                hud["y"] = ny
-                hud["width"] = width
-                changed = True
-        if changed:
-            self._dbg("geom applied")
-            self.cfg.save()
-            self._write_launcher_state()
-            self.render()
+                if (nx, ny, width) != (hx, hy, _as_int(
+                        hud.get("width"), HUD_DEFAULT_WIDTH)):
+                    hud["x"] = nx
+                    hud["y"] = ny
+                    hud["width"] = width
+                    changed = True
+        self._geom_applied_at = time.time()
+        if not changed:
+            return
+        self._dbg("geom applied")
+        self.cfg.save()
+        self._write_launcher_state()
+        self.render()
 
     def _read_overlay_geom(self) -> None:
+        now = time.time()
+        if now - self._geom_applied_at < 0.05:
+            return
         for path in self._geom_candidates:
             try:
                 stat = os.stat(path)
@@ -949,6 +1431,10 @@ class MinimapBackend:
                 continue
             key = (stat.st_mtime_ns, stat.st_size)
             if self._geom_keys.get(path) == key:
+                continue
+            # Electron пишет с дебаунсом ~80 мс: ждём, пока файл «устоится»
+            age = now - stat.st_mtime
+            if 0.0 <= age < 0.08:
                 continue
             try:
                 with open(path, "r", encoding="utf-8-sig") as fh:
@@ -1051,6 +1537,10 @@ class MinimapBackend:
         elif not self.ui.get("game_only"):
             visible = True
             self._hide_at = None
+        elif self._editor_open:
+            # редактор геометрии должен видеть свои окна
+            visible = True
+            self._hide_at = None
         elif self._game_active():
             visible = True
             self._hide_at = None
@@ -1072,12 +1562,17 @@ class MinimapBackend:
         map_path = self._map_path()
         payload = {
             "launcher_visible": bool(self._launcher_visible),
+            "editor": {"open": bool(self._editor_open)},
             "map": {
                 "visible": bool(self._map_visible),
                 "x": int(map_x),
                 "y": int(map_y),
                 "size": int(self.size),
                 "caption": CAPTION_H,
+                # информационно: Electron меряет область статов сам (2x2-панель
+                # ниже карты или caption-полоса)
+                "stats_height": int(self._win_height() - self.size),
+                "panel_height": int(self._panel_height()),
                 "map_file": os.path.abspath(map_path) if map_path else "",
                 "left": round(left, 6),
                 "top": round(top, 6),
@@ -1094,7 +1589,9 @@ class MinimapBackend:
                 "visible": bool(self._hud_visible),
                 "x": int(hud_x),
                 "y": int(hud_y),
-                "width": max(180, min(360, _as_int(hud.get("width"), 240))),
+                "width": max(HUD_MIN_WIDTH, min(
+                    HUD_MAX_WIDTH, _as_int(hud.get("width"),
+                                           HUD_DEFAULT_WIDTH))),
                 "style": str(hud.get("style", "panel")),
                 "values": {key: self._stat_value(key)
                            for key, _label, _color in self.STATS},
@@ -1115,7 +1612,13 @@ class MinimapBackend:
 
     def _set_launcher_visible(self, value: bool) -> None:
         value = bool(value)
+        if value and self._editor_open:
+            # лаунчер поверх редактора не нужен: сначала закрываем редактор
+            self._editor_open = False
         if value == self._launcher_visible:
+            self._update_visibility()
+            self.render()
+            self._write_launcher_state()
             return
         self._launcher_visible = value
         if not value and self._edit_mode:
@@ -1123,6 +1626,29 @@ class MinimapBackend:
         self._update_visibility()
         self.render()
         self._write_launcher_state()
+
+    def _set_editor_open(self, value: bool) -> None:
+        """GUI-редактор геометрии (overlay_state.editor.open)."""
+        value = bool(value)
+        if value == self._editor_open:
+            return
+        self._editor_open = value
+        if value:
+            # редактору нужна видимая карта, лаунчер только мешает
+            if not self.map_started:
+                self.map_started = True
+            self._launcher_before_editor = bool(self._launcher_visible)
+            self._launcher_visible = False
+            self._hide_at = None
+        elif getattr(self, "_launcher_before_editor", False):
+            # редактор открывали из лаунчера — возвращаем его после «Готово»
+            self._launcher_visible = True
+            self._launcher_before_editor = False
+        self._update_visibility()
+        self.render()
+        self._write_launcher_state()
+        self._write_launcher_preview()
+        self._dbg(f"editor {'opened' if value else 'closed'}")
 
     def open_settings(self, splash: bool = False) -> None:
         """Показать лаунчер (Tk-лаунчера больше нет — его рисует Electron)."""
@@ -1177,25 +1703,46 @@ class MinimapBackend:
 
     @staticmethod
     def _existing_host_window() -> bool:
-        """Уже запущенный Electron-оверлей (single-instance lock)?"""
+        """Уже запущенный Electron-оверлей (single-instance lock)?
+
+        Заголовок «GenomaMap» может принадлежать и чужому окну (например,
+        проводнику с папкой проекта), поэтому перебираем ВСЕ окна с нашими
+        заголовками и проверяем владельца: процесс electron.exe / GenomaMap*.exe.
+        """
         try:
             user32 = ctypes.windll.user32
-            for title in ("GenomaMap Overlay Map", "GenomaMap Overlay HUD",
-                          "GenomaMap"):
-                if user32.FindWindowW(None, title):
+            titles = ("GenomaMap Overlay Map", "GenomaMap Overlay HUD",
+                      "GenomaMap Editor", "GenomaMap")
+            found: List[int] = []
+            callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+            def collect(hwnd: int, _lparam: int) -> bool:
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if buf.value in titles:
+                    found.append(int(hwnd))
+                return True
+
+            user32.EnumWindows(callback_type(collect), 0)
+            for hwnd in found:
+                pid = wt.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                exe = process_exe_name(int(pid.value)).lower()
+                if exe in ("electron.exe", "genomamaplauncher.exe") or \
+                        exe.startswith("genomamap"):
                     return True
         except Exception:
             pass
         return False
-
     def _start_host(self, splash: bool = False) -> bool:
         """Запустить Electron как постоянный UI-хост (splash/лаунчер/оверлей)."""
         if self.backend_only:
             return False
         if self._host_running():
             return True
-        if not self.cfg.data.get("launcher_gl", True):
-            return False
         command = self._host_command(splash)
         if command is None:
             sys.stderr.write("Electron-хост не найден (electron/ или launcher/)\n")
@@ -1212,6 +1759,7 @@ class MinimapBackend:
             self._host_proc = subprocess.Popen(
                 args, cwd=cwd, close_fds=True, env=env,
                 startupinfo=startupinfo)
+            self._host_pid = int(self._host_proc.pid)
             self._host_started_at = time.time()
             self._host_attempts += 1
             self._dbg("electron host spawned: " + " ".join(args))
@@ -1221,21 +1769,45 @@ class MinimapBackend:
             self._host_proc = None
             return False
 
+    @staticmethod
+    def _kill_host_tree(pid: int) -> bool:
+        """taskkill /T по pid, только если это всё ещё наш Electron."""
+        if not pid:
+            return False
+        exe = process_exe_name(int(pid)).lower()
+        if exe not in ("electron.exe", "genomamaplauncher.exe") and \
+                not exe.startswith("genomamap"):
+            return False
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(int(pid))],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=0x08000000, timeout=10)
+            return True
+        except Exception:
+            return False
+
     def _stop_host(self) -> None:
+        """Погасить дерево Electron-хоста (и его рендереры), если он наш."""
         proc = self._host_proc
+        pid = int(getattr(self, "_host_pid", 0) or 0)
+        if proc is not None and proc.pid:
+            pid = int(proc.pid)
         self._host_proc = None
-        if proc is None:
+        self._host_pid = 0
+        if not pid:
             return
         try:
-            if proc.poll() is None:
-                # /T — чтобы не остались orphan-рендереры Electron
+            alive = proc.poll() is None if proc is not None else bool(
+                process_exe_name(pid))
+            if not alive:
+                return
+            # /T — чтобы не остались orphan-рендереры Electron
+            if not self._kill_host_tree(pid) and proc is not None:
                 try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        creationflags=0x08000000, timeout=10)
-                except Exception:
                     proc.terminate()
+                except Exception:
+                    pass
+            if proc is not None:
                 try:
                     proc.wait(timeout=3.0)
                 except Exception:
@@ -1250,8 +1822,6 @@ class MinimapBackend:
     def _service_host(self) -> None:
         """Держим хост живым: лаунчер мог быть закрыт, но процесс остаётся."""
         if self.backend_only or self._quitting:
-            return
-        if not self.cfg.data.get("launcher_gl", True):
             return
         now = time.time()
         proc = self._host_proc
@@ -1387,6 +1957,10 @@ class MinimapBackend:
                 self._toggle_map_from_launcher()
             elif name == "edit":
                 self._toggle_edit_mode()
+            elif name == "edit_gui":
+                self._set_editor_open(not self._editor_open)
+            elif name == "set_editor_open":
+                self._set_editor_open(bool(args.get("value")))
             elif name in ("login", "steam_login"):
                 # вход только через Electron (Steam-окно в главном процессе)
                 self._dbg("login: handled by Electron")
@@ -1402,6 +1976,18 @@ class MinimapBackend:
             elif name in ("quit", "exit"):
                 self.quit()
                 return
+            elif name == "set_view":
+                # F9 view mode из оверлея: полный (left, top, zoom) — истина
+                self.set_view(_as_float(args.get("left"), 0.0),
+                              _as_float(args.get("top"), 0.0),
+                              _as_float(args.get("zoom"), self.zoom))
+            elif name == "pan_map":
+                self.pan_map(_as_float(args.get("dx"), 0.0),
+                             _as_float(args.get("dy"), 0.0))
+            elif name == "zoom_map":
+                self.zoom_map(_as_float(args.get("delta"), 0.0),
+                              _opt_float(args.get("sx")),
+                              _opt_float(args.get("sy")))
             elif name == "set_game_only":
                 ui["game_only"] = bool(args.get("value"))
                 self._apply_ui()
@@ -1428,9 +2014,8 @@ class MinimapBackend:
                 self._hud_cfg()["enabled"] = bool(args.get("value"))
                 self._apply_hud()
             elif name == "set_hud_width":
-                self._hud_cfg()["width"] = max(180, min(360, _as_int(
-                    args.get("value"), 240)))
-                self._apply_hud()
+                # ширина HUD теперь задаётся только редактором/overlay_geom
+                self._dbg("set_hud_width ignored: width is geometry-driven")
             elif name == "set_hud_style":
                 style = str(args.get("value") or "panel")
                 self._hud_cfg()["style"] = style if style in ("panel", "clean") \
@@ -1472,6 +2057,7 @@ class MinimapBackend:
         payload = {
             "map_started": self.map_started,
             "edit_mode": self._edit_mode,
+            "editor_open": bool(self._editor_open),
             "game_only": bool(self.ui.get("game_only")),
             "hide_delay": float(self.ui.get("hide_delay", 1.5)),
             "stats": dict(self.ui.get("stats") or {}),
@@ -1480,7 +2066,7 @@ class MinimapBackend:
             "show_stats": bool(self.ui.get("show_stats", True)),
             "hud": {
                 "enabled": bool(hud.get("enabled")),
-                "width": int(hud.get("width", 240)),
+                # ширины здесь нет: HUD.width — только геометрия в overlay_state
                 "style": str(hud.get("style", "panel")),
                 "stats": dict(hud.get("stats") or {}),
             },
@@ -1500,7 +2086,8 @@ class MinimapBackend:
 
     def _apply_ui(self) -> None:
         self.ui = self._ui_cfg()
-        self.size = max(180, min(900, _as_int(self.cfg.data.get("size"), self.size)))
+        self.size = max(MAP_MIN_SIZE, min(
+            MAP_MAX_SIZE, _as_int(self.cfg.data.get("size"), self.size)))
         self.cfg.save()
         self._update_visibility()
         self.render()
@@ -1508,7 +2095,8 @@ class MinimapBackend:
 
     def _apply_hud(self) -> None:
         hud = self._hud_cfg()
-        hud["width"] = max(180, min(360, _as_int(hud.get("width"), 240)))
+        hud["width"] = max(HUD_MIN_WIDTH, min(
+            HUD_MAX_WIDTH, _as_int(hud.get("width"), HUD_DEFAULT_WIDTH)))
         self.cfg.save()
         self._update_visibility()
         self.render()
@@ -1571,7 +2159,7 @@ class MinimapBackend:
             self._start_map()
 
     def resize(self, delta: int) -> None:
-        new = max(180, min(900, self.size + delta))
+        new = max(MAP_MIN_SIZE, min(MAP_MAX_SIZE, self.size + delta))
         if new == self.size:
             return
         self.size = new
@@ -1592,6 +2180,101 @@ class MinimapBackend:
         self.cfg.data["zoom"] = new
         self.cfg.save()
         self.render()
+
+    def pan_map(self, dx: float, dy: float) -> None:
+        """Сдвиг вида карты в пикселях экрана (F9 view mode, drag мышью)."""
+        try:
+            dx = float(dx)
+            dy = float(dy)
+        except (TypeError, ValueError):
+            return
+        left, top, z = self._view()
+        if z <= 1.001 or (abs(dx) < 1e-6 and abs(dy) < 1e-6):
+            return  # на весь экран панорамировать нечего
+        span = 1.0 / z
+        size = max(1, self.size)
+        next_left = min(max(left - dx / (z * size), 0.0), 1.0 - span)
+        next_top = min(max(top - dy / (z * size), 0.0), 1.0 - span)
+        if abs(next_left - left) < 1e-6 and abs(next_top - top) < 1e-6:
+            return
+        self.pan = (next_left, next_top)
+        self.follow = False
+        self._mark_view_dirty()
+        self.render()
+
+    def zoom_map(self, delta: float, sx: Optional[float] = None,
+                 sy: Optional[float] = None) -> None:
+        """Колесо мыши в F9 view mode; при наличии координат — зум в точку."""
+        try:
+            delta = float(delta)
+        except (TypeError, ValueError):
+            return
+        if abs(delta) < 1e-6:
+            return
+        left, top, z = self._view()
+        new_z = max(ZOOM_MIN, min(self.MAX_ZOOM, z * (self.ZOOM_STEP ** delta)))
+        if abs(new_z - z) < 1e-6:
+            return
+        if new_z <= 1.001:
+            self.zoom = new_z
+            self.pan = None
+        else:
+            span = 1.0 / new_z
+            size = max(1, self.size)
+            if sx is not None and sy is not None:
+                px = min(max(float(sx), 0.0), float(size))
+                py = min(max(float(sy), 0.0), float(size))
+            else:
+                px = py = size / 2.0
+            fx = left + px / (z * size)
+            fy = top + py / (z * size)
+            next_left = min(max(fx - px / size * span, 0.0), 1.0 - span)
+            next_top = min(max(fy - py / size * span, 0.0), 1.0 - span)
+            self.zoom = new_z
+            self.pan = (next_left, next_top)
+        self.follow = False
+        self._mark_view_dirty()
+        self.render()
+
+    def set_view(self, left: float, top: float, zoom: float) -> None:
+        """F9 view mode: полный (left, top, zoom) от Electron — истина.
+
+        Идемпотентно: одинаковый триплет не трогает config/state (Electron
+        шлёт его до ~60 раз/с). Окно карты (x/y/size) не двигается.
+        """
+        try:
+            z = max(1.0, min(self.MAX_ZOOM, float(zoom)))
+            span = 1.0 / z
+            left = min(max(float(left), 0.0), 1.0 - span)
+            top = min(max(float(top), 0.0), 1.0 - span)
+        except (TypeError, ValueError):
+            return
+        current_left, current_top, current_zoom = self._view()
+        if (abs(z - current_zoom) < 1e-6
+                and abs(left - current_left) < 1e-6
+                and abs(top - current_top) < 1e-6):
+            return
+        self.zoom = z
+        self.pan = None if z <= 1.001 else (left, top)
+        self.follow = False
+        self._mark_view_dirty()
+        self.render()
+
+    def _mark_view_dirty(self) -> None:
+        """Запомнить вид и отложить сохранение config (drag/wheel ~60 Гц)."""
+        self._view_dirty = True
+        self.cfg.data["zoom"] = round(float(self.zoom), 6)
+        self.cfg.data["follow"] = bool(self.follow)
+
+    def _save_view_if_needed(self, force: bool = False) -> None:
+        if not self._view_dirty:
+            return
+        now = time.time()
+        if not force and now - self._view_saved_at < 0.7:
+            return
+        self._view_dirty = False
+        self._view_saved_at = now
+        self.cfg.save()
 
     def zoom_at(self, direction: float, sx: float, sy: float) -> None:
         """Зум в точку под курсором: она остаётся на месте."""
@@ -1908,6 +2591,7 @@ class MinimapBackend:
             self._read_overlay_geom()
             self._apply_live_updates()
             self._update_visibility()
+            self._save_view_if_needed()
             now = time.time()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
@@ -1944,14 +2628,25 @@ class MinimapBackend:
             "toggle_grid": self.toggle_grid,
             "quit": self.quit,
         }
+        # «Показать/скрыть», лаунчер и выход работают всегда. Зум/фоллоу/сетка/
+        # большая карта/режим правки — когда оверлей виден (или открыт лаунчер/
+        # редактор), а не только когда фокус в окне игры: детект игры может
+        # не сработать, а зум должен работать и вне игры.
+        always = {"settings", "quit", "toggle_visible"}
+        contextual = {"toggle_interactive", "zoom_in", "zoom_out", "follow",
+                      "big_map", "toggle_grid", "calibrate"}
+        overlay_visible = bool(self._map_visible or self._launcher_visible
+                               or self._editor_open)
         for action, name in (self.cfg.data.get("hotkeys") or {}).items():
             vk = vk_for_name(name)
             if vk is None:
                 continue
             down = key_down(vk)
             if down and not self._prev.get(vk) and action in actions:
-                if (action in ("settings", "toggle_interactive")
-                        or self._game_foreground()):
+                allowed = action in always or (
+                    action in contextual
+                    and (overlay_visible or self._game_foreground()))
+                if allowed:
                     try:
                         actions[action]()
                     except Exception as exc:
@@ -1969,6 +2664,10 @@ class MinimapBackend:
             return
         self._quitting = True
         self._live_stop.set()
+        # редактор и режим правки закрываются вместе с приложением
+        self._editor_open = False
+        self._edit_mode = False
+        self._save_view_if_needed(force=True)
         self._persist_geometry()
         self.cfg.save()
         # финальное состояние: Electron прячет оверлеи
@@ -1978,18 +2677,38 @@ class MinimapBackend:
         self._write_overlay_state()
         self._write_launcher_state()
         self._stop_host()
+        # добить остатки прошлых backend-процессов (кроме себя/родителя)
+        try:
+            ended = cleanup_stale_processes()
+        except Exception:
+            ended = []
+        if ended:
+            self._dbg(f"quit: terminated stale backends {ended}")
         try:
             self.root.quit()
         except Exception:
             pass
 
     def _shutdown(self) -> None:
+        already = self._quitting
         self._quitting = True
         try:
             self._live_stop.set()
         except Exception:
             pass
+        if not already:
+            # выход без quit() (Ctrl+C/ошибка): тоже гасим хост и хвосты
+            try:
+                self._save_view_if_needed(force=True)
+                self._persist_geometry()
+                self.cfg.save()
+            except Exception:
+                pass
         self._stop_host()
+        try:
+            cleanup_stale_processes()
+        except Exception:
+            pass
         try:
             self.root.destroy()
         except Exception:
@@ -2119,6 +2838,15 @@ def main() -> int:
         prepare_data_dir(base)
     paths = _resolve_paths(base, opts)
     mutex_name = _mutex_name(base)
+
+    # прошлые backend-процессы (например, после падения Electron) не должны
+    # остаться вторым писателем state-файлов
+    try:
+        stale_pids = cleanup_stale_processes()
+    except Exception:
+        stale_pids = []
+    if stale_pids:
+        sys.stderr.write(f"закрыты старые backend-процессы: {stale_pids}\n")
 
     # один экземпляр: второй запуск просто показывает лаунчер первого
     try:

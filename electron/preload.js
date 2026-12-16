@@ -15,9 +15,14 @@
  *
  * Overlay windows (electron/overlay/*) use the same bridge plus window.genoma.overlay:
  *   overlay.onState(cb)  -> unsubscribe()  overlay map/HUD payloads from main
- *   overlay.dragBegin/DragUpdate/DragEnd(screenX, screenY)  move the window
- *   overlay.resizeBegin/ResizeUpdate/ResizeEnd(screenX, screenY) resize the map
  *   overlay.setHudHeight(px)  content height of the HUD panel (window follows)
+ *   overlay.setMapExtra(px)   measured stats area below the square map
+ *
+ * Full-screen GUI editor (electron/overlay/editor.*) uses window.genoma.editor:
+ *   editor.onState(cb)       -> unsubscribe()  editor payload (panels, origin, work area)
+ *   editor.requestState()    -> ask main to push the current editor payload
+ *   editor.setBounds(panel, rect) -> move/resize the real map/HUD window live
+ *   editor.close()           -> ask the host to close the editor (set_editor_open false)
  */
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -66,6 +71,10 @@ contextBridge.exposeInMainWorld('genoma', {
     return ipcRenderer.invoke('genoma:quit');
   },
 
+  minimize() {
+    ipcRenderer.send('genoma:minimize');
+  },
+
   steamLogin() {
     return ipcRenderer.invoke('genoma:steam-login');
   },
@@ -75,32 +84,32 @@ contextBridge.exposeInMainWorld('genoma', {
       return subscribe('overlay:state', callback);
     },
 
-    dragBegin(x, y) {
-      ipcRenderer.send('overlay:drag-begin', { x, y });
-    },
-
-    dragUpdate(x, y) {
-      ipcRenderer.send('overlay:drag-update', { x, y });
-    },
-
-    dragEnd() {
-      ipcRenderer.send('overlay:drag-end');
-    },
-
-    resizeBegin(x, y) {
-      ipcRenderer.send('overlay:resize-begin', { x, y });
-    },
-
-    resizeUpdate(x, y) {
-      ipcRenderer.send('overlay:resize-update', { x, y });
-    },
-
-    resizeEnd() {
-      ipcRenderer.send('overlay:resize-end');
-    },
-
     setHudHeight(height) {
       ipcRenderer.send('overlay:hud-height', Number(height) || 0);
+    },
+
+    setMapExtra(height) {
+      ipcRenderer.send('overlay:map-extra', Number(height) || 0);
+    }
+  },
+
+  editor: {
+    onState(callback) {
+      return subscribe('editor:state', callback);
+    },
+
+    requestState() {
+      ipcRenderer.send('editor:request-state');
+    },
+
+    setBounds(panel, rect) {
+      const payload = Object.assign({}, rect && typeof rect === 'object' ? rect : {});
+      payload.panel = typeof panel === 'string' ? panel : '';
+      ipcRenderer.send('editor:set-bounds', payload);
+    },
+
+    close() {
+      ipcRenderer.send('editor:close');
     }
   },
 

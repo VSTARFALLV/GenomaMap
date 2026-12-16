@@ -1,8 +1,7 @@
 /*
  * GenomaMap overlay — HUD panel window.
  * Transparent window; the panel plate or the bare "clean" rows are the only
- * painted pixels. Mirrors the launcher HUD preview (dots, names, percentages,
- * rounded bars).
+ * painted pixels. No top title: just the stats.
  */
 
 :root {
@@ -30,7 +29,7 @@ body {
 }
 
 .hud-root {
-  padding: 10px 12px 12px;
+  padding: 9px 13px 10px;
   border-radius: 12px;
   background: linear-gradient(170deg, rgba(25, 19, 38, 0.97), rgba(11, 9, 17, 0.97));
   border: 1px solid rgba(88, 64, 126, 0.75);
@@ -39,42 +38,13 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
+/* Clean style has no plate; the padding leaves room for the dot glow so the
+ * halo is not clipped by the transparent window edge. */
 .hud-root.clean {
-  padding: 0;
+  padding: 9px 11px;
   background: none;
   border: 0;
   box-shadow: none;
-}
-
-.hud-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 14px;
-}
-
-.hud-title {
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: 1.2px;
-  color: var(--muted);
-}
-
-.hud-count {
-  font-size: 8px;
-  color: var(--faint);
-}
-
-.hud-line {
-  height: 2px;
-  border-radius: 1px;
-  background: rgba(126, 88, 186, 0.4);
-  margin: 2px 0 6px;
-}
-
-.hud-root.clean .hud-head,
-.hud-root.clean .hud-line {
-  display: none;
 }
 
 .hud-rows {
@@ -84,6 +54,10 @@ body {
 .hud-row {
   display: block;
   margin-top: 9px;
+}
+
+.hud-row:first-child {
+  margin-top: 0;
 }
 
 .hud-root.clean .hud-row {
@@ -149,13 +123,4 @@ body {
   font-size: 9.5px;
   color: var(--faint);
   white-space: nowrap;
-}
-
-/* The whole panel is a drag handle while the launcher is visible. */
-body.draggable .hud-root {
-  cursor: grab;
-}
-
-body.draggable.dragging .hud-root {
-  cursor: grabbing;
 }

@@ -32,7 +32,7 @@
  *                      [--splash <html>] [--log <txt>] [--no-splash]
  */
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, globalShortcut } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
@@ -91,6 +91,8 @@ const OVERLAY_LAUNCHER_SUPPRESS_MS = 3000;
 const BACKEND_START_GRACE_MS = 15000; // backend boot + first state write
 const RENDERER_MAP = path.join(__dirname, 'overlay', 'map.html');
 const RENDERER_HUD = path.join(__dirname, 'overlay', 'hud.html');
+const RENDERER_EDITOR = path.join(__dirname, 'overlay', 'editor.html');
+const EDITOR_TITLE = 'GenomaMap Editor';
 
 // --------------------------------------------------------------- arg parsing
 function parseArgs(argv) {
@@ -282,7 +284,13 @@ let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
 let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
 let geomTimer = null;
 let lastGeomJson = null;
-let dragSession = null;
+let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
+
+// full-screen GUI editor (draggable/resizable panel boxes over the real windows)
+let editorWin = null;
+let editorReady = false;
+let editorDestroying = false;
+let editorSuppressReopen = false; // user closed it: wait for an explicit edit_gui
 
 // Python backend (packaged single-exe mode)
 let backendProc = null;
@@ -824,6 +832,11 @@ function fadeInLauncher() {
 
 function showLauncher() {
   if (launcherShown) return;
+  // The GUI editor owns the screen while it is open; the launcher waits.
+  if (editorWin && !editorWin.isDestroyed()) {
+    launcherPendingShow = true;
+    return;
+  }
   if (overlayArmed && overlayState && overlayState.launcher_visible === false) {
     // The host wants the overlay without the launcher right now.
     launcherPendingShow = false;
@@ -1192,6 +1205,16 @@ function hudEstimateHeight(hud) {
     : 34 + OVERLAY_HUD_ROW_PX * rows + 8;
 }
 
+// Height of the area below the square map: the compact caption strip (24 px)
+// or the measured 2x2 stats panel. The map window is always square + this.
+function mapExtraTarget(map) {
+  const caption = clampNumber(numberOr(map && map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80);
+  if (map && map.position === 'panel') {
+    return Math.round(clampNumber(mapPanelExtra, 40, 320));
+  }
+  return Math.round(caption);
+}
+
 // ------------------------------------------------------------------- windows
 function overlayWebPreferences() {
   return {
@@ -1205,16 +1228,17 @@ function overlayWebPreferences() {
 }
 
 function createMapWindow(map) {
+  const extra = mapExtraTarget(map);
   const target = new BrowserWindow({
     width: map.size,
-    height: map.size + map.caption,
+    height: map.size + extra,
     x: map.x,
     y: map.y,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
     resizable: false,
-    movable: true,
+    movable: false,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -1231,7 +1255,7 @@ function createMapWindow(map) {
   mapWin = target;
   mapReady = false;
   mapIgnoreMouse = null;
-  mapGeom = { x: map.x, y: map.y, size: map.size, caption: map.caption };
+  mapGeom = { x: map.x, y: map.y, size: map.size, caption: extra };
 
   try {
     target.setMenuBarVisibility(false);
@@ -1270,6 +1294,7 @@ function createMapWindow(map) {
       caption: Math.max(0, bounds.height - bounds.width)
     };
     scheduleGeomWrite();
+    sendEditorState();
   };
   target.on('move', trackBounds);
   target.on('resize', trackBounds);
@@ -1278,6 +1303,7 @@ function createMapWindow(map) {
     mapWin = null;
     mapReady = false;
     mapIgnoreMouse = null;
+    sendEditorState();
   });
 
   const contents = target.webContents;
@@ -1364,6 +1390,7 @@ function createHudWindow(hud) {
     const bounds = target.getBounds();
     hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
     scheduleGeomWrite();
+    sendEditorState();
   };
   target.on('move', trackBounds);
   target.on('resize', trackBounds);
@@ -1372,6 +1399,7 @@ function createHudWindow(hud) {
     hudWin = null;
     hudReady = false;
     hudIgnoreMouse = null;
+    sendEditorState();
   });
 
   const contents = target.webContents;
@@ -1413,6 +1441,7 @@ function setOverlayWindowVisible(target, visible, key) {
       target.hide();
       log(`overlay ${key} hidden`);
     }
+    sendEditorState();
   } catch (err) {
     log(`overlay ${key} visibility failed`, err && err.message ? err.message : String(err));
   }
@@ -1421,15 +1450,17 @@ function setOverlayWindowVisible(target, visible, key) {
 function applyMapBounds(map) {
   const target = mapWin;
   if (!target || target.isDestroyed()) return;
-  if (dragSession || Date.now() < overlayGeomLockUntil) return;
+  if (Date.now() < overlayGeomLockUntil) return;
   const bounds = target.getBounds();
-  const want = { x: map.x, y: map.y, width: map.size, height: map.size + map.caption };
+  const extra = mapExtraTarget(map);
+  const want = { x: map.x, y: map.y, width: map.size, height: map.size + extra };
   if (bounds.x === want.x && bounds.y === want.y
     && bounds.width === want.width && bounds.height === want.height) return;
   try {
     target.setBounds(want);
-    mapGeom = { x: want.x, y: want.y, size: want.width, caption: want.height - want.width };
+    mapGeom = { x: want.x, y: want.y, size: want.width, caption: extra };
     scheduleGeomWrite();
+    sendEditorState();
   } catch (err) {
     log('overlay map setBounds failed', err && err.message ? err.message : String(err));
   }
@@ -1438,7 +1469,7 @@ function applyMapBounds(map) {
 function applyHudBounds(hud) {
   const target = hudWin;
   if (!target || target.isDestroyed()) return;
-  if (dragSession || Date.now() < overlayGeomLockUntil) return;
+  if (Date.now() < overlayGeomLockUntil) return;
   const bounds = target.getBounds();
   const height = Math.max(40, hudGeom.height || hud.height || 120);
   if (bounds.x === hud.x && bounds.y === hud.y && bounds.width === hud.width) return;
@@ -1469,12 +1500,13 @@ function setOverlayIgnoreMouse(target, ignore, key) {
 
 function applyOverlayMouse() {
   const map = overlayMapPayload(overlayState);
-  const launcherVisible = overlayState ? overlayState.launcher_visible !== false : true;
+  const editorOpen = Boolean(editorWin && !editorWin.isDestroyed());
   if (mapWin && !mapWin.isDestroyed()) {
-    setOverlayIgnoreMouse(mapWin, !map.edit, 'map');
+    setOverlayIgnoreMouse(mapWin, editorOpen || !map.edit, 'map');
   }
   if (hudWin && !hudWin.isDestroyed()) {
-    setOverlayIgnoreMouse(hudWin, !(launcherVisible && !map.edit), 'hud');
+    // HUD никогда не ловит мышь вне GUI-редактора; позицию меняет только редактор.
+    setOverlayIgnoreMouse(hudWin, true, 'hud');
   }
 }
 
@@ -1500,6 +1532,17 @@ function sendOverlayState() {
 
 function applyOverlayLauncher(visible) {
   if (!win || win.isDestroyed()) return;
+  // While the GUI editor is open it owns the screen: keep the launcher hidden
+  // even if the host still reports launcher_visible=true for a moment.
+  if (editorWin && !editorWin.isDestroyed()) {
+    if (win.isVisible()) {
+      win.hide();
+      log('launcher hidden by editor');
+    }
+    launcherShown = false;
+    launcherPendingShow = false;
+    return;
+  }
   if (!visible) {
     launcherLocalHideUntil = 0;
     if (win.isVisible()) {
@@ -1563,9 +1606,316 @@ function applyOverlayState(state) {
 
   applyOverlayMouse();
   applyOverlayLauncher(state.launcher_visible !== false);
+  applyEditorState();
   sendOverlayState();
   scheduleGeomWrite();
 }
+
+// ---------------------------------------------------------------- gui editor
+// A full-screen transparent window shown when the host sets editor.open. It
+// dims the desktop except for the live map/HUD windows, draws boxes and
+// handles around them and drives the real windows through editor:set-bounds.
+// Future panels (e.g. a kill feed) plug in by adding a window plus a panel
+// descriptor in editorPayload().
+
+function editorWorkArea() {
+  try {
+    return screen.getPrimaryDisplay().workArea;
+  } catch (err) {
+    return { x: 0, y: 0, width: 1920, height: 1080 };
+  }
+}
+
+function editorRequestedOpen() {
+  return Boolean(overlayState && overlayState.editor && overlayState.editor.open === true);
+}
+
+function editorPayload() {
+  const area = editorWorkArea();
+  const origin = editorWin && !editorWin.isDestroyed()
+    ? editorWin.getBounds()
+    : { x: area.x, y: area.y };
+  const panels = [];
+  if (mapWin && !mapWin.isDestroyed() && mapWin.isVisible()) {
+    const rect = mapWin.getBounds();
+    panels.push({
+      id: 'map',
+      label: 'КАРТА',
+      square: true,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      minWidth: OVERLAY_MIN_SIZE,
+      maxWidth: OVERLAY_MAX_SIZE,
+      caption: Math.max(0, rect.height - rect.width),
+      handles: ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'],
+      badge: rect.width + ' px'
+    });
+  }
+  if (hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) {
+    const rect = hudWin.getBounds();
+    panels.push({
+      id: 'hud',
+      label: 'HUD',
+      square: false,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      minWidth: OVERLAY_MIN_HUD_WIDTH,
+      maxWidth: OVERLAY_MAX_HUD_WIDTH,
+      caption: 0,
+      handles: ['w', 'e', 'n', 's'],
+      badge: rect.width + ' px'
+    });
+  }
+  return {
+    open: true,
+    origin: { x: origin.x, y: origin.y },
+    workArea: { x: area.x, y: area.y, width: area.width, height: area.height },
+    panels
+  };
+}
+
+function sendEditorState() {
+  if (!editorReady || !editorWin || editorWin.isDestroyed()) return;
+  overlaySend(editorWin, 'editor:state', editorPayload());
+}
+
+function createEditorWindow() {
+  const area = editorWorkArea();
+  const target = new BrowserWindow({
+    x: area.x,
+    y: area.y,
+    width: area.width,
+    height: area.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: true,
+    show: false,
+    title: EDITOR_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  editorWin = target;
+  editorReady = false;
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setMinimumSize(1, 1);
+  } catch (err) {
+    log('editor topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(EDITOR_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (editorWin !== target || target.isDestroyed()) return;
+    editorReady = true;
+    try {
+      target.show();
+      target.focus();
+      app.focus({ steal: true });
+    } catch (err) {
+      try {
+        target.showInactive();
+      } catch (showErr) {
+        /* ignore */
+      }
+    }
+    sendEditorState();
+    log('editor shown', editorPayload().panels.map((panel) => `${panel.id}:${panel.width}x${panel.height}`));
+    try {
+      globalShortcut.register('Escape', () => requestEditorClose());
+    } catch (err) {
+      log('editor escape shortcut failed', err && err.message ? err.message : String(err));
+    }
+  });
+  target.on('close', (event) => {
+    if (shuttingDown || editorDestroying) return;
+    event.preventDefault();
+    requestEditorClose();
+  });
+  target.on('closed', () => {
+    if (editorWin !== target) return;
+    editorWin = null;
+    editorReady = false;
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => sendEditorState());
+  contents.on('before-input-event', (_event, input) => {
+    if (input && input.type === 'keyDown' && input.key === 'Escape') {
+      requestEditorClose();
+    }
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('editor did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('editor render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (editorWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_EDITOR).catch((err) => {
+    log('editor load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
+function destroyEditorWindow() {
+  const target = editorWin;
+  editorWin = null;
+  editorReady = false;
+  if (!target || target.isDestroyed()) return;
+  try {
+    globalShortcut.unregister('Escape');
+  } catch (err) {
+    /* ignore */
+  }
+  editorDestroying = true;
+  try {
+    target.destroy();
+  } catch (err) {
+    log('editor destroy failed', err && err.message ? err.message : String(err));
+  }
+  editorDestroying = false;
+}
+
+function requestEditorClose() {
+  if (!editorWin || editorWin.isDestroyed()) return;
+  // Never let a stale state echo resurrect the editor: it only reopens on an
+  // explicit edit_gui from the launcher (or after the host writes open=false
+  // and then true again).
+  editorSuppressReopen = true;
+  log('editor close requested by user');
+  destroyEditorWindow();
+  deliverCommand({ cmd: 'set_editor_open', args: { value: false } }).catch(() => {});
+  applyOverlayMouse();
+  applyOverlayLauncher(!overlayState || overlayState.launcher_visible !== false);
+}
+
+function applyEditorState() {
+  if (!editorRequestedOpen()) {
+    if (editorWin && !editorWin.isDestroyed()) {
+      log('editor closed by state');
+      destroyEditorWindow();
+      applyOverlayMouse();
+      applyOverlayLauncher(!overlayState || overlayState.launcher_visible !== false);
+    }
+    return;
+  }
+  // After a user close the editor only comes back through an explicit launcher
+  // command (genoma:send edit_gui/set_editor_open true clears the flag), so a
+  // stale `editor.open=true` echo can never resurrect it.
+  if (editorSuppressReopen) return;
+  if (!editorWin || editorWin.isDestroyed()) {
+    createEditorWindow();
+  } else if (!editorWin.isVisible()) {
+    try {
+      editorWin.show();
+      editorWin.focus();
+    } catch (err) {
+      /* ignore */
+    }
+    sendEditorState();
+  } else {
+    sendEditorState();
+  }
+  // The editor owns input while it is open; the launcher would only be in the way.
+  if (win && !win.isDestroyed() && win.isVisible()) {
+    win.hide();
+    launcherShown = false;
+    launcherPendingShow = false;
+    log('launcher hidden by editor');
+  }
+}
+
+function applyEditorPanelBounds(panel, raw) {
+  const area = editorWorkArea();
+  const caption = mapGeom.caption || OVERLAY_DEFAULT_CAPTION;
+  if (panel === 'map') {
+    if (!mapWin || mapWin.isDestroyed()) return null;
+    const size = Math.round(clampNumber(raw.width, OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
+    const height = size + caption;
+    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - size)));
+    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    try {
+      mapWin.setBounds({ x, y, width: size, height });
+    } catch (err) {
+      log('editor map setBounds failed', err && err.message ? err.message : String(err));
+      return null;
+    }
+    mapGeom = { x, y, size, caption };
+    return { x, y, width: size, height };
+  }
+  if (panel === 'hud') {
+    if (!hudWin || hudWin.isDestroyed()) return null;
+    const width = Math.round(clampNumber(raw.width, OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH));
+    const height = Math.max(40, hudGeom.height || 120);
+    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - width)));
+    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    try {
+      hudWin.setBounds({ x, y, width, height });
+    } catch (err) {
+      log('editor hud setBounds failed', err && err.message ? err.message : String(err));
+      return null;
+    }
+    hudGeom = { x, y, width, height };
+    return { x, y, width, height };
+  }
+  return null;
+}
+
+function editorSenderOk(event) {
+  return Boolean(editorWin && !editorWin.isDestroyed()
+    && event && event.sender === editorWin.webContents);
+}
+
+ipcMain.on('editor:set-bounds', (event, raw) => {
+  if (!editorSenderOk(event)) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const applied = applyEditorPanelBounds(String(data.panel || ''), data);
+  if (!applied) return;
+  overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
+  scheduleGeomWrite();
+  sendEditorState();
+  if (data.final === true) log('editor commit', { panel: data.panel, bounds: applied });
+});
+
+ipcMain.on('editor:close', (event) => {
+  if (!editorSenderOk(event)) return;
+  requestEditorClose();
+});
+
+ipcMain.on('editor:request-state', (event) => {
+  if (!editorSenderOk(event)) return;
+  sendEditorState();
+});
 
 // -------------------------------------------------------------- geometry file
 function refreshGeomFromWindows() {
@@ -1694,123 +2044,17 @@ function pollOverlayState(force) {
   }
 }
 
-// ------------------------------------------------------------ drag and resize
-function overlayTargetFor(event) {
-  const sender = event && event.sender;
-  if (!sender) return null;
-  if (mapWin && !mapWin.isDestroyed() && mapWin.webContents === sender) return { win: mapWin, key: 'map' };
-  if (hudWin && !hudWin.isDestroyed() && hudWin.webContents === sender) return { win: hudWin, key: 'hud' };
-  return null;
-}
-
-function overlayPoint(raw) {
-  return {
-    x: numberOr(raw && raw.x, 0),
-    y: numberOr(raw && raw.y, 0)
-  };
-}
-
-function overlayMapEditable() {
-  return Boolean(overlayState && overlayState.map && overlayState.map.edit === true);
-}
-
-function overlayLauncherVisible() {
-  return !overlayState || overlayState.launcher_visible !== false;
-}
-
-ipcMain.on('overlay:drag-begin', (event, rawPoint) => {
-  const target = overlayTargetFor(event);
-  if (!target) return;
-  if (target.key === 'map' && !overlayMapEditable()) return;
-  if (target.key === 'hud' && (!overlayLauncherVisible() || overlayMapEditable())) return;
-  const point = overlayPoint(rawPoint);
-  const bounds = target.win.getBounds();
-  dragSession = {
-    kind: 'move',
-    key: target.key,
-    win: target.win,
-    cursorX: point.x,
-    cursorY: point.y,
-    x: bounds.x,
-    y: bounds.y
-  };
-  log(`overlay ${target.key} drag begin`, { x: bounds.x, y: bounds.y });
-});
-
-ipcMain.on('overlay:drag-update', (event, rawPoint) => {
-  if (!dragSession || dragSession.kind !== 'move') return;
-  const target = overlayTargetFor(event);
-  if (!target || target.win !== dragSession.win || target.win.isDestroyed()) return;
-  const point = overlayPoint(rawPoint);
-  const nextX = Math.round(dragSession.x + point.x - dragSession.cursorX);
-  const nextY = Math.round(dragSession.y + point.y - dragSession.cursorY);
-  try {
-    target.win.setPosition(nextX, nextY);
-    overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
-    scheduleGeomWrite();
-  } catch (err) {
-    log(`overlay ${target.key} drag failed`, err && err.message ? err.message : String(err));
-  }
-});
-
-ipcMain.on('overlay:drag-end', () => {
-  if (!dragSession) return;
-  const key = dragSession.key;
-  dragSession = null;
-  scheduleGeomWrite();
-  log(`overlay ${key} drag end`);
-});
-
-ipcMain.on('overlay:resize-begin', (event, rawPoint) => {
-  const target = overlayTargetFor(event);
-  if (!target || target.key !== 'map' || !overlayMapEditable()) return;
-  const point = overlayPoint(rawPoint);
-  const bounds = target.win.getBounds();
-  dragSession = {
-    kind: 'resize',
-    key: 'map',
-    win: target.win,
-    cursorX: point.x,
-    cursorY: point.y,
-    size: bounds.width,
-    caption: Math.max(0, bounds.height - bounds.width)
-  };
-  log('overlay map resize begin', { size: bounds.width });
-});
-
-ipcMain.on('overlay:resize-update', (event, rawPoint) => {
-  if (!dragSession || dragSession.kind !== 'resize') return;
-  const target = overlayTargetFor(event);
-  if (!target || target.win !== dragSession.win || target.win.isDestroyed()) return;
-  const point = overlayPoint(rawPoint);
-  const delta = Math.max(point.x - dragSession.cursorX, point.y - dragSession.cursorY);
-  const size = Math.round(clampNumber(dragSession.size + delta, OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
-  const bounds = target.win.getBounds();
-  if (bounds.width === size) return;
-  try {
-    target.win.setSize(size, size + dragSession.caption);
-    overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
-    scheduleGeomWrite();
-  } catch (err) {
-    log('overlay map resize failed', err && err.message ? err.message : String(err));
-  }
-});
-
-ipcMain.on('overlay:resize-end', () => {
-  if (!dragSession || dragSession.kind !== 'resize') return;
-  dragSession = null;
-  scheduleGeomWrite();
-  log('overlay map resize end');
-});
-
+// ------------------------------------------------------- overlay layout IPC
+// The HUD reports its measured content height; the map reports the measured
+// height of the area below its square (compact caption strip or 2x2 stats
+// panel). The map window height follows that measurement.
 ipcMain.on('overlay:hud-height', (event, rawHeight) => {
-  const target = overlayTargetFor(event);
-  if (!target || target.key !== 'hud' || target.win.isDestroyed()) return;
+  if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return;
   const height = Math.round(clampNumber(rawHeight, 40, 800));
-  const bounds = target.win.getBounds();
+  const bounds = hudWin.getBounds();
   if (Math.abs(bounds.height - height) < 1) return;
   try {
-    target.win.setSize(bounds.width, height);
+    hudWin.setSize(bounds.width, height);
     hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height };
     scheduleGeomWrite();
     log('overlay hud sized', { width: bounds.width, height });
@@ -1819,7 +2063,22 @@ ipcMain.on('overlay:hud-height', (event, rawHeight) => {
   }
 });
 
+ipcMain.on('overlay:map-extra', (event, rawHeight) => {
+  if (!mapWin || mapWin.isDestroyed() || event.sender !== mapWin.webContents) return;
+  const extra = Math.round(clampNumber(rawHeight, 0, 320));
+  if (Math.abs(extra - mapPanelExtra) < 1) return;
+  mapPanelExtra = extra;
+  const map = overlayMapPayload(overlayState);
+  if (map.position !== 'panel') return; // caption mode is fixed at `caption`
+  applyMapBounds(map);
+  overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
+  scheduleGeomWrite();
+  sendEditorState();
+  log('overlay map stats area', { extra });
+});
+
 function closeOverlayWindows() {
+  destroyEditorWindow();
   const targets = [['map', mapWin], ['hud', hudWin]];
   for (const [key, target] of targets) {
     if (!target || target.isDestroyed()) continue;
@@ -2003,6 +2262,36 @@ function checkStaleState() {
 }
 
 // --------------------------------------------------------------- app control
+// Last-resort shutdown: kill the backend tree, destroy every window and exit
+// the process even if a window/renderer is holding app.quit() up.
+function hardExit() {
+  try {
+    terminateBackend();
+  } catch (err) {
+    /* ignore */
+  }
+  try {
+    closeOverlayWindows();
+  } catch (err) {
+    /* ignore */
+  }
+  try {
+    disposeSplash();
+  } catch (err) {
+    /* ignore */
+  }
+  try {
+    if (win && !win.isDestroyed()) win.destroy();
+  } catch (err) {
+    /* ignore */
+  }
+  try {
+    app.exit(0);
+  } catch (err) {
+    process.exit(0);
+  }
+}
+
 function quitApp() {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -2012,6 +2301,7 @@ function quitApp() {
   disposeSplash();
   closeOverlayWindows();
   stopBackend(true);
+  setTimeout(hardExit, 1800);
   try {
     app.quit();
   } catch (err) {
@@ -2044,13 +2334,32 @@ function requestClose() {
       app.exit(0);
     }
   }, 500);
+  setTimeout(hardExit, 1800);
 }
 
 // ---------------------------------------------------------------- IPC wiring
 ipcMain.handle('genoma:send', async (_event, cmd, args) => {
   const name = normalizeCommand(cmd);
   if (!name) return { ok: false, error: 'empty command' };
+  // An explicit editor request from the launcher is the only thing that may
+  // reopen the editor after the user closed it.
+  if (name === 'edit_gui'
+    || (name === 'set_editor_open' && args && args.value !== false && args.value !== 0)) {
+    editorSuppressReopen = false;
+    // The host state may still say open=true (stale) or may only flip on the
+    // next poll; honour the explicit request right away.
+    applyEditorState();
+  }
   return deliverCommand({ cmd: name, args: normalizeArgs(args) });
+});
+
+ipcMain.on('genoma:minimize', () => {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.minimize();
+  } catch (err) {
+    log('minimize failed', err && err.message ? err.message : String(err));
+  }
 });
 
 ipcMain.on('genoma:close', () => {

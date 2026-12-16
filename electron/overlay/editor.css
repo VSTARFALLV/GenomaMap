@@ -1,0 +1,319 @@
+/*
+ * GenomaMap overlay — full-screen GUI editor.
+ * Transparent window: the dim layer is cut out around the live map/HUD windows
+ * (so they stay visible), boxes and handles are drawn above them.
+ */
+
+:root {
+  --accent: #a855f7;
+  --accent-hi: #d282ff;
+  --accent-soft: #e0b3ff;
+  --cyan: #40d8f0;
+  --text: #f0ecfa;
+  --soft: #bcb0d4;
+  --dim: #8a7aa4;
+  --faint: #6a5c80;
+  --card: rgba(25, 19, 38, 0.98);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ backdrop */
+
+.dim-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.dim {
+  position: absolute;
+  background-color: rgba(4, 2, 9, 0.46);
+  background-image:
+    repeating-linear-gradient(to right,
+      rgba(168, 85, 247, 0.055) 0,
+      rgba(168, 85, 247, 0.055) 1px,
+      transparent 1px,
+      transparent 32px),
+    repeating-linear-gradient(to bottom,
+      rgba(168, 85, 247, 0.055) 0,
+      rgba(168, 85, 247, 0.055) 1px,
+      transparent 1px,
+      transparent 32px);
+}
+
+/* ---------------------------------------------------------------- panel boxes */
+
+.boxes {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.panel-box {
+  position: absolute;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 2px rgba(168, 85, 247, 0.9),
+    0 0 0 6px rgba(168, 85, 247, 0.09),
+    0 16px 40px rgba(0, 0, 0, 0.45);
+  cursor: move;
+  touch-action: none;
+}
+
+.panel-box[data-panel-id="hud"] {
+  box-shadow:
+    0 0 0 2px rgba(64, 216, 240, 0.85),
+    0 0 0 6px rgba(64, 216, 240, 0.08),
+    0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.panel-box:hover {
+  box-shadow:
+    0 0 0 2px var(--accent-hi),
+    0 0 0 6px rgba(210, 130, 255, 0.16),
+    0 0 24px rgba(168, 85, 247, 0.45);
+}
+
+.panel-box[data-panel-id="hud"]:hover {
+  box-shadow:
+    0 0 0 2px #7ceafb,
+    0 0 0 6px rgba(64, 216, 240, 0.14),
+    0 0 24px rgba(64, 216, 240, 0.4);
+}
+
+.panel-box.active {
+  box-shadow:
+    0 0 0 2px var(--accent-soft),
+    0 0 0 6px rgba(224, 179, 255, 0.18),
+    0 0 28px rgba(210, 130, 255, 0.55);
+}
+
+.panel-chip {
+  position: absolute;
+  top: -30px;
+  left: -2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: linear-gradient(160deg, rgba(46, 28, 72, 0.97), rgba(24, 15, 38, 0.97));
+  border: 1px solid rgba(168, 85, 247, 0.8);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  color: #e9dcff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.panel-box[data-panel-id="hud"] .panel-chip {
+  border-color: rgba(64, 216, 240, 0.8);
+  color: #d8f8ff;
+}
+
+.chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-hi);
+  box-shadow: 0 0 8px var(--accent-hi);
+}
+
+.panel-box[data-panel-id="hud"] .chip-dot {
+  background: var(--cyan);
+  box-shadow: 0 0 8px var(--cyan);
+}
+
+.chip-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #bda8e0;
+}
+
+.panel-box[data-panel-id="hud"] .chip-badge {
+  color: #9fd8e4;
+}
+
+/* ------------------------------------------------------------------- handles */
+
+.handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--accent-hi);
+  border: 1px solid rgba(18, 10, 30, 0.95);
+  box-shadow:
+    0 0 0 2px rgba(168, 85, 247, 0.25),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  touch-action: none;
+}
+
+.panel-box[data-panel-id="hud"] .handle {
+  background: #7ceafb;
+  box-shadow:
+    0 0 0 2px rgba(64, 216, 240, 0.25),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.handle:hover {
+  background: #ffffff;
+}
+
+.handle[data-handle="n"] { left: 50%; top: 0; cursor: ns-resize; }
+.handle[data-handle="s"] { left: 50%; top: 100%; cursor: ns-resize; }
+.handle[data-handle="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+.handle[data-handle="w"] { left: 0; top: 50%; cursor: ew-resize; }
+.handle[data-handle="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+.handle[data-handle="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+.handle[data-handle="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.handle[data-handle="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+
+/* -------------------------------------------------------------------- chrome */
+
+.chrome {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  pointer-events: none;
+}
+
+.chrome-card {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 380px;
+  padding: 12px 14px 13px;
+  border-radius: 14px;
+  background: linear-gradient(170deg, var(--card), rgba(11, 9, 17, 0.98));
+  border: 1px solid rgba(88, 64, 126, 0.85);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.chrome-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.chrome-mark {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.9);
+}
+
+.chrome-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #f0e6ff;
+}
+
+.chrome-hint {
+  font-size: 10px;
+  color: #a795c4;
+  line-height: 1.3;
+}
+
+.chrome-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 3px;
+}
+
+.chrome-esc {
+  font-size: 9px;
+  color: #7f6f99;
+  letter-spacing: 0.04em;
+}
+
+.done-btn {
+  height: 30px;
+  padding: 0 18px;
+  border-radius: 9px;
+  border: 1px solid rgba(168, 85, 247, 0.9);
+  background: linear-gradient(160deg, #b45cf5, #7a35d8);
+  color: #ffffff;
+  font: 600 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(120, 60, 220, 0.35);
+  transition: filter 0.12s ease, transform 0.12s ease;
+}
+
+.done-btn:hover {
+  filter: brightness(1.12);
+}
+
+.done-btn:active {
+  transform: translateY(1px);
+}
+
+/* -------------------------------------------------------------------- status */
+
+.status {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: none;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(12, 9, 20, 0.92);
+  border: 1px solid rgba(88, 64, 126, 0.75);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  font-size: 10px;
+  color: #cfc2e6;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.status.show {
+  display: block;
+}
+
+.status b {
+  color: #ffffff;
+  font-weight: 600;
+}

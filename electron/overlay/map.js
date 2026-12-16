@@ -2,14 +2,19 @@
  * GenomaMap overlay — minimap renderer.
  *
  * Receives `overlay:state` payloads from the main process, draws the cropped
- * map (left/top/zoom), markers, tooltip, grid, edit frame and the stats strip.
- * Dragging (edit mode) and the bottom-right resize handle talk to the main
- * process so the window geometry is written to overlay_geom.json.
+ * map (left/top/zoom), markers, tooltip, grid and the stats area below the
+ * map (compact caption strip or 2x2 panel).
+ *
+ * F9 view mode (`map.edit`): the map window becomes interactive; dragging pans
+ * the view and the wheel zooms. The OS window never moves — window geometry is
+ * owned by the GUI editor. View changes are sent to the Python host as
+ * {cmd:"set_view", args:{left, top, zoom}} (authoritative full triple).
  */
 (() => {
   'use strict';
 
   const api = window.genoma && window.genoma.overlay ? window.genoma.overlay : null;
+  const host = window.genoma && typeof window.genoma.send === 'function' ? window.genoma : null;
 
   const STAT_FALLBACK = {
     health: { label: 'Здоровье', short: 'HP', color: '#ff6c84', soft: '#ffb0bd' },
@@ -17,6 +22,11 @@
     thirst: { label: 'Вода', short: 'W', color: '#56d6f0', soft: '#a8ecf7' },
     hunger: { label: 'Еда', short: 'F', color: '#fabe5c', soft: '#ffe0a8' }
   };
+
+  const ZOOM_STEP = 1.3;
+  const ZOOM_MIN = 1;
+  const ZOOM_MAX = 20;
+  const VIEW_LOCK_MS = 800;
 
   const DEMO = {
     visible: true,
@@ -32,7 +42,6 @@
     grid: true,
     markers: [
       { fx: 0.34, fy: 0.42, name: 'Aurora', dino: 'Ceratosaurus', grow: 80, self: false },
-      { fx: 0.62, fy: 0.35, name: 'Rex', dino: 'Tyrannosaurus', grow: 100, self: false },
       { fx: 0.5, fy: 0.56, name: 'Вы', dino: 'Omniraptor', grow: 78, self: true }
     ],
     stats: [
@@ -54,10 +63,9 @@
     markers: document.getElementById('markers'),
     tooltip: document.getElementById('tooltip'),
     empty: document.getElementById('empty'),
+    slot: document.getElementById('stats-slot'),
     panel: document.getElementById('panel'),
-    strip: document.getElementById('strip'),
-    frame: document.getElementById('edit-frame'),
-    handle: document.getElementById('resize-handle')
+    strip: document.getElementById('strip')
   };
 
   let state = normalize(DEMO);
@@ -66,7 +74,15 @@
   let markerNodes = new Map();
   let gridBuilt = false;
   let stripKey = '';
-  const drag = { active: false, kind: 'move' };
+  let lastExtra = -1;
+  let extraTimer = 0;
+
+  // view-mode interaction state
+  const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
+  let viewLockUntil = 0;
+  let sentView = null;
+  let sendFrame = 0;
+  let pendingView = null;
 
   /* ---------------------------------------------------------------- helpers */
 
@@ -77,12 +93,6 @@
   function pct(value) {
     if (value === null || value === undefined) return '—';
     return Math.round(clamp(Number(value) || 0, 0, 1) * 100) + '%';
-  }
-
-  function statColor(key, stats) {
-    const hit = (stats || []).find((stat) => stat && stat.key === key);
-    if (hit && hit.color) return hit.color;
-    return (STAT_FALLBACK[key] || {}).color || '#a855f7';
   }
 
   function softColor(color) {
@@ -106,7 +116,7 @@
       map_src: typeof source.map_src === 'string' ? source.map_src : '',
       left: clamp(Number(source.left) || 0, 0, 1),
       top: clamp(Number(source.top) || 0, 0, 1),
-      zoom: clamp(Number(source.zoom) || 1, 1, 20),
+      zoom: clamp(Number(source.zoom) || 1, ZOOM_MIN, ZOOM_MAX),
       edit: source.edit === true,
       grid: source.grid !== false,
       markers: Array.isArray(source.markers) ? source.markers : [],
@@ -114,6 +124,27 @@
       show_stats: source.show_stats !== false,
       position: source.position === 'panel' ? 'panel' : 'caption',
       style: source.style === 'numbers' ? 'numbers' : 'bars'
+    };
+  }
+
+  function viewOf(value) {
+    return { left: value.left, top: value.top, zoom: value.zoom };
+  }
+
+  function sameView(a, b) {
+    return Boolean(a && b)
+      && Math.abs(a.left - b.left) < 0.002
+      && Math.abs(a.top - b.top) < 0.002
+      && Math.abs(a.zoom - b.zoom) < 0.01;
+  }
+
+  function clampView(left, top, zoom) {
+    const z = clamp(zoom, ZOOM_MIN, ZOOM_MAX);
+    const span = 1 / z;
+    return {
+      left: clamp(left, 0, Math.max(0, 1 - span)),
+      top: clamp(top, 0, Math.max(0, 1 - span)),
+      zoom: z
     };
   }
 
@@ -127,8 +158,8 @@
     const size = viewSize();
     const zoom = state.zoom;
     const span = 1 / zoom;
-    const left = clamp(state.left, 0, 1 - span);
-    const top = clamp(state.top, 0, 1 - span);
+    const left = clamp(state.left, 0, Math.max(0, 1 - span));
+    const top = clamp(state.top, 0, Math.max(0, 1 - span));
     const scaled = size * zoom;
     el.img.style.width = scaled + 'px';
     el.img.style.height = scaled + 'px';
@@ -276,14 +307,13 @@
       ? (stat.short || fallback.short || stat.key || '?')
       : (stat.label || fallback.label || stat.short || stat.key || '?');
     const width = value === null ? 0 : clamp(value, 0, 1) * 100;
-    const bar = `<span class="stat-bar"><span style="width:${width.toFixed(1)}%"></span></span>`;
-    const dot = `<span class="stat-dot"></span>`;
-    const pctText = `<span class="stat-pct">${pct(value)}</span>`;
     const style = `--sc:${escapeHtml(color)};--sc-soft:${escapeHtml(soft)}`;
-    if (compact) {
-      return `<div class="stat-item" style="${style}">${dot}<span class="stat-label">${escapeHtml(label)}</span>${pctText}${bar}</div>`;
-    }
-    return `<div class="stat-item" style="${style}"><div class="stat-top">${dot}<span class="stat-label">${escapeHtml(label)}</span>${pctText}</div>${bar}</div>`;
+    return `<div class="stat-item" style="${style}">`
+      + `<div class="stat-line"><span class="stat-label">${escapeHtml(label)}</span>`
+      + `<span class="stat-pct">${pct(value)}</span></div>`
+      + `<div class="stat-barline"><span class="stat-dot"></span>`
+      + `<span class="stat-bar"><span style="width:${width.toFixed(1)}%"></span></span></div>`
+      + '</div>';
   }
 
   function renderStats() {
@@ -301,13 +331,132 @@
       el.strip.innerHTML = stats.map((stat) => statItemHtml(stat, true)).join('');
       el.panel.innerHTML = '';
     }
+    scheduleExtraMeasure();
   }
 
-  /* -------------------------------------------------------------------- edit */
+  /* ------------------------------------------------------- window height sync */
+  // The map window is `size x (size + extra)`; `extra` is measured here so the
+  // stats area is never clipped and never overlaps the square.
 
-  function renderEdit() {
-    el.root.classList.toggle('edit', state.edit);
-    el.view.style.cursor = state.edit ? 'move' : 'default';
+  function measureExtra() {
+    const rect = el.slot.getBoundingClientRect();
+    const styles = window.getComputedStyle(el.slot);
+    const margin = parseFloat(styles.marginTop) || 0;
+    const extra = Math.max(0, Math.round(rect.height + margin));
+    if (extra === lastExtra) return;
+    lastExtra = extra;
+    if (api && api.setMapExtra) api.setMapExtra(extra);
+  }
+
+  function scheduleExtraMeasure() {
+    if (extraTimer) return;
+    extraTimer = requestAnimationFrame(() => {
+      extraTimer = 0;
+      measureExtra();
+    });
+  }
+
+  /* -------------------------------------------------------------------- view */
+
+  function queueViewSend() {
+    pendingView = viewOf(state);
+    if (sendFrame) return;
+    sendFrame = requestAnimationFrame(() => {
+      sendFrame = 0;
+      const value = pendingView;
+      pendingView = null;
+      if (!value || !host) return;
+      sentView = value;
+      viewLockUntil = Date.now() + VIEW_LOCK_MS;
+      host.send('set_view', value).catch(() => {});
+    });
+  }
+
+  function flushViewSend() {
+    if (!host) return;
+    const value = viewOf(state);
+    if (sentView && sameView(value, sentView)) return;
+    sentView = value;
+    viewLockUntil = Date.now() + VIEW_LOCK_MS;
+    if (sendFrame) {
+      cancelAnimationFrame(sendFrame);
+      sendFrame = 0;
+      pendingView = null;
+    }
+    host.send('set_view', value).catch(() => {});
+  }
+
+  function renderMapOnly() {
+    const view = viewTransform();
+    renderMarkers(view);
+    hideTooltip();
+  }
+
+  /* ------------------------------------------------- view-mode pan and zoom */
+
+  function onPanDown(event) {
+    if (!state.edit || event.button !== 0) return;
+    if (event.target && event.target.closest && event.target.closest('.marker')) return;
+    event.preventDefault();
+    pan.active = true;
+    pan.startX = event.clientX;
+    pan.startY = event.clientY;
+    pan.left = state.left;
+    pan.top = state.top;
+    el.view.classList.add('panning');
+    window.addEventListener('mousemove', onPanMove);
+    window.addEventListener('mouseup', onPanUp);
+  }
+
+  function onPanMove(event) {
+    if (!pan.active) return;
+    const size = viewSize();
+    const zoom = state.zoom;
+    const span = 1 / zoom;
+    const next = clampView(
+      pan.left - (event.clientX - pan.startX) / (zoom * size),
+      pan.top - (event.clientY - pan.startY) / (zoom * size),
+      zoom
+    );
+    state.left = next.left;
+    state.top = next.top;
+    renderMapOnly();
+    queueViewSend();
+  }
+
+  function onPanUp() {
+    if (!pan.active) return;
+    pan.active = false;
+    el.view.classList.remove('panning');
+    window.removeEventListener('mousemove', onPanMove);
+    window.removeEventListener('mouseup', onPanUp);
+    flushViewSend();
+  }
+
+  function onWheel(event) {
+    if (!state.edit) return;
+    event.preventDefault();
+    const direction = event.deltaY < 0 ? 1 : -1;
+    const factor = direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+    const nextZoom = clamp(state.zoom * factor, ZOOM_MIN, ZOOM_MAX);
+    if (Math.abs(nextZoom - state.zoom) < 0.0005) return;
+    const rect = el.view.getBoundingClientRect();
+    const size = viewSize();
+    const px = clamp(event.clientX - rect.left, 0, size);
+    const py = clamp(event.clientY - rect.top, 0, size);
+    const fx = state.left + px / (state.zoom * size);
+    const fy = state.top + py / (state.zoom * size);
+    const span = 1 / nextZoom;
+    const next = clampView(
+      fx - px / (nextZoom * size),
+      fy - py / (nextZoom * size),
+      nextZoom
+    );
+    state.zoom = next.zoom;
+    state.left = next.left;
+    state.top = next.top;
+    renderMapOnly();
+    queueViewSend();
   }
 
   /* ------------------------------------------------------------------ render */
@@ -319,73 +468,38 @@
     root.classList.toggle('numbers', state.style === 'numbers');
     root.classList.toggle('caption-mode', state.position !== 'panel');
     root.classList.toggle('panel-mode', state.position === 'panel');
+    root.classList.toggle('view-mode', state.edit === true);
     const hasStats = state.show_stats && state.stats.length > 0;
     root.classList.toggle('show-stats', hasStats);
 
     renderStats();
-    renderEdit();
 
     setMapSource(state.map_src || '');
     if (mapLoaded) root.classList.add('map-ready');
 
-    const view = viewTransform();
-    renderMarkers(view);
-    hideTooltip();
-  }
-
-  /* ------------------------------------------------------- window interaction */
-
-  function screenPoint(event) {
-    return { x: Math.round(event.screenX), y: Math.round(event.screenY) };
-  }
-
-  function onHandleDown(event) {
-    if (!state.edit || event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    drag.active = true;
-    drag.kind = 'resize';
-    if (api) api.resizeBegin(event.screenX, event.screenY);
-    window.addEventListener('mousemove', onWindowMove);
-    window.addEventListener('mouseup', onWindowUp);
-  }
-
-  function onViewDown(event) {
-    if (!state.edit || event.button !== 0) return;
-    if (event.target && event.target.closest && event.target.closest('#resize-handle')) return;
-    if (event.target && event.target.closest && event.target.closest('.marker')) return;
-    event.preventDefault();
-    drag.active = true;
-    drag.kind = 'move';
-    if (api) api.dragBegin(event.screenX, event.screenY);
-    window.addEventListener('mousemove', onWindowMove);
-    window.addEventListener('mouseup', onWindowUp);
-  }
-
-  function onWindowMove(event) {
-    if (!drag.active) return;
-    const point = screenPoint(event);
-    if (!api) return;
-    if (drag.kind === 'resize') api.resizeUpdate(point.x, point.y);
-    else api.dragUpdate(point.x, point.y);
-  }
-
-  function onWindowUp() {
-    if (!drag.active) return;
-    drag.active = false;
-    if (api) {
-      if (drag.kind === 'resize') api.resizeEnd();
-      else api.dragEnd();
-    }
-    window.removeEventListener('mousemove', onWindowMove);
-    window.removeEventListener('mouseup', onWindowUp);
+    renderMapOnly();
+    scheduleExtraMeasure();
   }
 
   /* -------------------------------------------------------------------- boot */
 
   function apply(payload) {
-    state = normalize(payload);
-    if (!mapSrc || mapSrc !== state.map_src) mapLoaded = false;
+    const next = normalize(payload);
+    const now = Date.now();
+    if (viewLockUntil > now && sentView && !sameView(viewOf(next), sentView)) {
+      // The host has not applied our view yet: keep the local view instead of
+      // snapping back to a stale echo.
+      next.left = state.left;
+      next.top = state.top;
+      next.zoom = state.zoom;
+    }
+    if (sameView(viewOf(next), sentView)) {
+      viewLockUntil = 0;
+      sentView = null;
+    }
+    const modeChanged = next.position !== state.position || next.style !== state.style;
+    state = next;
+    if (modeChanged) stripKey = '';
     render();
   }
 
@@ -397,15 +511,15 @@
 
   bindMarkerHover();
   buildGrid();
-  el.handle.addEventListener('mousedown', onHandleDown);
-  el.view.addEventListener('mousedown', onViewDown);
+  el.view.addEventListener('mousedown', onPanDown);
+  el.view.addEventListener('wheel', onWheel, { passive: false });
   el.root.addEventListener('contextmenu', (event) => event.preventDefault());
   el.root.addEventListener('dragstart', (event) => event.preventDefault());
   new ResizeObserver(() => {
-    const view = viewTransform();
-    renderMarkers(view);
-    hideTooltip();
+    renderMapOnly();
+    scheduleExtraMeasure();
   }).observe(el.view);
+  new ResizeObserver(() => scheduleExtraMeasure()).observe(el.slot);
 
   render();
 })();

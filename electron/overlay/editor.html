@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>GenomaMap Editor</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <div id="stage" class="stage">
+    <div id="dim-layer" class="dim-layer" aria-hidden="true"></div>
+    <div id="boxes" class="boxes"></div>
+    <div class="chrome">
+      <div class="chrome-card">
+        <div class="chrome-head">
+          <span class="chrome-mark"></span>
+          <span class="chrome-title">Редактор GUI</span>
+        </div>
+        <div class="chrome-hint">Перетащите карту/HUD за края или ручки</div>
+        <div class="chrome-actions">
+          <span class="chrome-esc">Esc — закрыть</span>
+          <button id="done" class="done-btn" type="button">Готово</button>
+        </div>
+      </div>
+    </div>
+    <div id="status" class="status" aria-live="polite"></div>
+  </div>
+  <script src="editor.js"></script>
+</body>
+</html>

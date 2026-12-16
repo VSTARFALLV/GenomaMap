@@ -1,7 +1,7 @@
 /*
  * GenomaMap overlay — minimap window.
- * The window itself is transparent; only the map plate, the stats strip and
- * (in edit mode) the frame/handle are painted. Colors mirror the launcher UI.
+ * The window itself is transparent; only the map plate and the stats area
+ * below it are painted. Colors mirror the launcher UI.
  */
 
 :root {
@@ -15,8 +15,6 @@
   --accent: #a855f7;
   --accent-hi: #d282ff;
   --cyan: #40d8f0;
-  --strip-bg: #0d0a18;
-  --strip-line: #3a2a55;
 }
 
 * {
@@ -46,16 +44,22 @@ body {
 }
 
 /* ------------------------------------------------------------------ map plate */
+
 .map-view {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
   border-radius: 10px;
-  background: rgba(8, 6, 14, 0.55);
-  box-shadow:
-    0 0 0 1px rgba(146, 102, 208, 0.34),
-    0 10px 26px rgba(0, 0, 0, 0.55);
+  background: transparent;
+}
+
+.map-view.panning {
+  cursor: grabbing;
+}
+
+.view-mode .map-view {
+  cursor: grab;
 }
 
 .map-img {
@@ -77,16 +81,8 @@ body {
   opacity: 1;
 }
 
-.map-view::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: inset 0 0 40px rgba(6, 4, 12, 0.45);
-}
-
 /* --------------------------------------------------------------------- grid */
+
 .grid {
   position: absolute;
   inset: 0;
@@ -132,6 +128,7 @@ body {
 }
 
 /* ------------------------------------------------------------------ markers */
+
 .markers {
   position: absolute;
   inset: 0;
@@ -177,6 +174,7 @@ body {
 }
 
 /* ------------------------------------------------------------------ tooltip */
+
 .tooltip {
   position: absolute;
   left: 0;
@@ -215,6 +213,7 @@ body {
 }
 
 /* ---------------------------------------------------------------- empty state */
+
 .empty {
   position: absolute;
   inset: 0;
@@ -233,23 +232,7 @@ body {
   display: flex;
 }
 
-/* ----------------------------------------------------------------- edit mode */
-.edit-frame {
-  position: absolute;
-  inset: 0;
-  border: 2px solid rgba(168, 85, 247, 0.9);
-  border-radius: 10px;
-  box-shadow:
-    inset 0 0 0 1px rgba(10, 7, 16, 0.55),
-    0 0 18px rgba(168, 85, 247, 0.35);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.edit .edit-frame {
-  opacity: 1;
-}
+/* ----------------------------------------------------------- view mode chip */
 
 .edit-chip {
   position: absolute;
@@ -260,9 +243,9 @@ body {
   border-radius: 10px;
   display: none;
   align-items: center;
-  background: rgba(20, 12, 34, 0.92);
-  border: 1px solid rgba(168, 85, 247, 0.8);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  background: rgba(20, 12, 34, 0.9);
+  border: 1px solid rgba(168, 85, 247, 0.75);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
   color: #e6d8ff;
   font-size: 9px;
   font-weight: 600;
@@ -270,69 +253,37 @@ body {
   pointer-events: none;
 }
 
-.edit .edit-chip {
+.view-mode .edit-chip {
   display: flex;
-}
-
-.resize-handle {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 22px;
-  height: 22px;
-  display: none;
-  cursor: nwse-resize;
-  border-radius: 6px;
-  border: 1px solid rgba(168, 85, 247, 0.85);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-  background-image:
-    linear-gradient(135deg,
-      transparent 0 40%,
-      rgba(210, 130, 255, 0.9) 40% 48%,
-      transparent 48% 60%,
-      rgba(210, 130, 255, 0.65) 60% 68%,
-      transparent 68%),
-    linear-gradient(135deg, rgba(20, 12, 34, 0.96), rgba(40, 24, 66, 0.96));
-}
-
-.edit .resize-handle {
-  display: block;
-}
-
-.edit .map-view {
-  cursor: move;
-}
-
-.edit .marker,
-.edit .resize-handle {
-  cursor: pointer;
-}
-
-.edit .resize-handle {
-  cursor: nwse-resize;
 }
 
 /* ------------------------------------------------------------- stats: shared */
+
+.stats-slot {
+  flex: 0 0 auto;
+  position: relative;
+  margin-top: 6px;
+}
+
+/* Caption mode: the strip sits flush under the map (window height = size + 24). */
+.caption-mode .stats-slot {
+  margin-top: 0;
+}
+
 .stat-item {
   --sc: #a855f7;
   --sc-soft: #d282ff;
-  position: relative;
   display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
   min-width: 0;
-  height: 100%;
-  padding: 0 2px;
 }
 
-.stat-dot {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--sc);
-  box-shadow: 0 0 6px var(--sc);
+.stat-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1;
 }
 
 .stat-label {
@@ -342,7 +293,7 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  line-height: 1;
+  letter-spacing: 0.03em;
 }
 
 .stat-pct {
@@ -354,12 +305,27 @@ body {
   line-height: 1;
 }
 
+.stat-barline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+/* The coloured dot sits exactly at the start of the bar. */
+.stat-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sc);
+  box-shadow: 0 0 6px var(--sc);
+}
+
 .stat-bar {
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  bottom: 3px;
-  height: 3px;
+  position: relative;
+  flex: 1 1 auto;
+  height: 4px;
   border-radius: 2px;
   background: rgba(44, 34, 57, 0.92);
   overflow: hidden;
@@ -372,96 +338,101 @@ body {
   background: linear-gradient(90deg, var(--sc-soft), var(--sc));
 }
 
-.numbers .stat-bar,
-.numbers .stats-panel .stat-bar {
+.numbers .stat-bar {
   display: none;
 }
 
+.numbers .stat-barline {
+  margin-top: 3px;
+}
+
 /* ------------------------------------------------------- stats: caption strip */
+/* Caption mode: compact two-line item, no plate under the map. */
+
 .stats-strip {
-  position: relative;
-  flex: 0 0 var(--caption);
+  display: none;
   height: var(--caption);
+  padding: 1px 2px 0;
+  gap: 4px;
+}
+
+.caption-mode.show-stats .stats-strip {
   display: flex;
-  align-items: stretch;
-  gap: 2px;
-  padding: 0 4px;
-  background: var(--strip-bg);
-  border-top: 1px solid var(--strip-line);
-  border-radius: 0 0 10px 10px;
-  opacity: 0;
-  transition: opacity 0.15s ease;
 }
 
-.show-stats.caption-mode .stats-strip {
-  opacity: 1;
+.stats-strip .stat-item {
+  flex: 1 1 0;
+  height: 100%;
+  padding: 0 2px;
 }
 
-/* Panel mode draws its own plate over the map; the caption band stays clear. */
-.show-stats.panel-mode .stats-strip {
-  opacity: 0;
-  background: transparent;
-  border-top-color: transparent;
+.stats-strip .stat-label {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.stats-strip .stat-pct {
+  font-size: 8px;
+}
+
+.stats-strip .stat-dot {
+  width: 5px;
+  height: 5px;
+  flex-basis: 5px;
+}
+
+.stats-strip .stat-bar {
+  height: 3px;
 }
 
 /* --------------------------------------------------------- stats: panel mode */
+/* Panel mode: 2 columns x 2 rows, below the map (never overlapping it). */
+
 .stats-panel {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
+  display: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 12px;
   padding: 8px 10px 9px;
   border-radius: 10px;
-  background: linear-gradient(170deg, rgba(25, 19, 38, 0.95), rgba(11, 9, 17, 0.95));
-  border: 1px solid rgba(88, 64, 126, 0.75);
-  box-shadow:
-    0 10px 24px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
+  background: linear-gradient(170deg, rgba(25, 19, 38, 0.94), rgba(11, 9, 17, 0.94));
+  border: 1px solid rgba(88, 64, 126, 0.55);
 }
 
-.show-stats.panel-mode .stats-panel {
-  opacity: 1;
-}
-
-.stats-panel .stat-item {
-  display: block;
-  height: auto;
-  padding: 0;
-  margin-top: 7px;
-}
-
-.stats-panel .stat-item:first-child {
-  margin-top: 0;
-}
-
-.stats-panel .stat-top {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.panel-mode.show-stats .stats-panel {
+  display: grid;
 }
 
 .stats-panel .stat-label {
-  flex: 1;
-  font-size: 10.5px;
-  font-weight: 400;
+  font-size: 10px;
+  font-weight: 500;
   color: var(--soft);
 }
 
 .stats-panel .stat-pct {
-  margin-left: 0;
-  font-size: 10px;
+  font-size: 9.5px;
+}
+
+.stats-panel .stat-dot {
+  width: 7px;
+  height: 7px;
+  flex-basis: 7px;
 }
 
 .stats-panel .stat-bar {
-  position: relative;
-  left: auto;
-  right: auto;
-  bottom: auto;
-  display: block;
-  margin-top: 4px;
-  height: 6px;
+  height: 5px;
   border-radius: 3px;
+}
+
+.stats-panel .stat-bar span {
+  border-radius: 3px;
+}
+
+/* Caption mode never shows the panel plate; panel mode never shows the strip. */
+.panel-mode .stats-strip {
+  display: none;
+}
+
+.caption-mode .stats-panel {
+  display: none;
 }

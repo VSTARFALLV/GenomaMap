@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=1200, height=670">
   <title>GenomaMap</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -70,6 +71,9 @@
     <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="m9 5 7 7-7 7"/>
     </symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24">
+      <path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
   </defs>
 </svg>
 
@@ -107,6 +111,7 @@
       </div>
       <div class="tip-line"><span id="tip-settings">F10</span> — открыть лаунчер</div>
       <div class="tip-line"><span id="tip-quit">F12</span> — выйти из приложения</div>
+      <div class="tip-line"><span id="tip-view">F9</span> — режим просмотра</div>
       <div class="tip-note">Клавиши меняются в «Биндах»</div>
     </button>
 
@@ -143,6 +148,9 @@
           <span id="chip-server-text">Статус: онлайн</span>
         </div>
       </div>
+      <button class="icon-btn minimize-btn" data-action="minimize" title="Свернуть">
+        <svg class="close-ic"><use href="#i-minus"/></svg>
+      </button>
       <button class="icon-btn close-btn" data-action="close" title="Закрыть">
         <svg class="close-ic"><use href="#i-cross"/></svg>
       </button>
@@ -164,9 +172,10 @@
                   <svg class="btn-ic" id="cta-map-icon"><use href="#i-play"/></svg>
                   <span id="cta-map-label">Запустить карту</span>
                 </button>
-                <button class="btn secondary" data-action="edit">
+                <button class="btn secondary" data-action="edit_gui"
+                        title="Открыть полноэкранный редактор GUI">
                   <svg class="btn-ic"><use href="#i-edit"/></svg>
-                  <span id="cta-edit-label">Двигать карту</span>
+                  <span>Редактировать GUI</span>
                 </button>
               </div>
               <div class="radar" aria-hidden="true">
@@ -242,7 +251,7 @@
             <div class="card-title sub">ГОРЯЧИЕ КЛАВИШИ</div>
             <div class="hotkey-list" id="hotkey-list">
               <div class="hotkey-row"><span class="key-pill" data-key="toggle_visible">F8</span><span>Показать / скрыть</span></div>
-              <div class="hotkey-row"><span class="key-pill" data-key="toggle_interactive">F9</span><span>Режим правки</span></div>
+              <div class="hotkey-row"><span class="key-pill" data-key="toggle_interactive">F9</span><span>Режим просмотра</span></div>
               <div class="hotkey-row"><span class="key-pill" data-key="big_map">M</span><span>Большая карта</span></div>
               <div class="hotkey-row"><span class="key-pill" data-key="settings">F10</span><span>Открыть лаунчер</span></div>
             </div>
@@ -292,10 +301,10 @@
             <div class="card-title sub">ПРИМЕР НА КАРТЕ</div>
             <div class="demo-map" id="demo-map">
               <div class="demo-map-art"></div>
-              <div class="demo-strip" id="demo-strip"></div>
               <div class="demo-hidden" id="demo-hidden">Статы скрыты</div>
             </div>
-            <div class="demo-panel" id="demo-panel"></div>
+            <div class="demo-stats" id="demo-strip"></div>
+            <div class="demo-stats panel" id="demo-panel"></div>
             <div class="demo-notes" id="demo-notes"></div>
           </div>
         </div>
@@ -321,14 +330,7 @@
                 <button data-action="set_hud_style" data-value="panel">Панель</button>
                 <button data-action="set_hud_style" data-value="clean">Без фона</button>
               </div>
-              <div class="section-label tight">Ширина панели</div>
-              <div class="slider-row hud-width-row">
-                <div class="slider-wrap">
-                  <input type="range" id="hud-width-range" min="180" max="360" step="10" value="240" data-slider="hud_width">
-                  <div class="slider-ticks"><span>180 px</span><span>360 px</span></div>
-                </div>
-                <div class="value-pill"><span id="hud-width-value">240 px</span></div>
-              </div>
+              <div class="hud-note">Ширина панели настраивается в редакторе GUI.</div>
             </div>
 
             <div class="card hud-tiles-card">
@@ -338,7 +340,8 @@
 
             <div class="card hud-hint-card">
               <div class="card-title accent-cyan sub">ПОДСКАЗКА</div>
-              <div class="hint-line">Плашку можно перетащить мышью; позиции строк запоминаются.</div>
+              <div class="hint-line">Плашку можно перетащить мышью.</div>
+              <div class="hint-line">Ширина и позиции строк — в редакторе GUI.</div>
             </div>
           </div>
 
@@ -352,7 +355,7 @@
             <div class="hud-caption" id="hud-caption">Ширина: 240 px · строк: 2</div>
             <div class="hud-hints">
               <div>Панель перетаскивается мышью.</div>
-              <div>Позиции строк запоминаются.</div>
+              <div>Ширина и стиль — в редакторе GUI.</div>
             </div>
           </div>
         </div>
@@ -376,6 +379,7 @@
             <div class="card-title accent-pink">КАК ЭТО РАБОТАЕТ</div>
             <div class="help-line">1. Нажмите на клавишу справа от действия — она подсветится.</div>
             <div class="help-line">2. Нажмите нужную клавишу на клавиатуре. Изменения применяются сразу.</div>
+            <div class="help-line">F9 — режим просмотра: карта двигается, клики проходят в игру.</div>
             <div class="capture-hint" id="capture-hint">Кликните по клавише справа, затем нажмите новую</div>
             <div class="capture-banner" id="capture-banner">
               <span class="capture-dot"></span>

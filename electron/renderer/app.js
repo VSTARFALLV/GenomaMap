@@ -13,7 +13,7 @@
 
   const BIND_LEFT = [
     ["toggle_visible", "Показать / скрыть"],
-    ["toggle_interactive", "Режим правки"],
+    ["toggle_interactive", "Режим просмотра"],
     ["big_map", "Большая карта"],
     ["zoom_in", "Приблизить"],
     ["zoom_out", "Отдалить"],
@@ -102,7 +102,7 @@
       if (out.hud.style !== "clean") out.hud.style = "panel";
     }
     out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
-    out.hud.width = Math.max(180, Math.min(360, Math.round(Number(out.hud.width) || 240)));
+    out.hud.width = Math.max(160, Math.min(520, Math.round(Number(out.hud.width) || 240)));
     if (out.style !== "numbers") out.style = "bars";
     if (out.position !== "panel") out.position = "caption";
     out.map_started = !!out.map_started;
@@ -228,8 +228,11 @@
   }
 
   function bindRow(key, label) {
+    const hint = key === "toggle_interactive"
+      ? ' title="F9 — режим просмотра: карта двигается, клики проходят в игру"'
+      : "";
     return `<div class="bind-row">
-      <span>${label}</span>
+      <span${hint}>${label}</span>
       <span class="key-pill" data-action="bind" data-key="${key}"></span>
     </div>`;
   }
@@ -272,6 +275,7 @@
   function renderSidebar() {
     $("#tip-settings").textContent = keyLabel(state.hotkeys.settings);
     $("#tip-quit").textContent = keyLabel(state.hotkeys.quit);
+    $("#tip-view").textContent = keyLabel(state.hotkeys.toggle_interactive);
   }
 
   function setSwitch(el, on) {
@@ -317,8 +321,6 @@
     $("#cta-map-label").textContent = started ? "Закрыть миникарту" : "Запустить карту";
     const use = $("#cta-map-icon use");
     if (use) use.setAttribute("href", started ? "#i-stop" : "#i-play");
-    $("#cta-edit-label").textContent = state.edit_mode ? "Готово" : "Двигать карту";
-
     setSwitch($("#switch-game-only"), state.game_only);
 
     const delay = Math.max(0, Math.min(5, Number(state.hide_delay) || 0));
@@ -396,18 +398,16 @@
     }).join("");
   }
 
-  function demoRow(item, index, compact) {
+  function demoCell(item) {
     const pct = Math.round(item.sample * 100);
-    if (state.style === "numbers") {
-      return `<div class="demo-row" style="--sc:${item.color}">
-        <span class="short">${item.short}</span>
-        <span class="pct">${pct}%</span>
-      </div>`;
-    }
-    return `<div class="demo-row" style="--sc:${item.color}">
-      <span class="short">${item.short}</span>
-      <span class="bar"><span style="width:${pct}%;background:linear-gradient(90deg, ${item.soft}, ${item.color})"></span></span>
-      <span class="pct">${pct}%</span>
+    const fill = state.style === "numbers" ? 0 : pct;
+    return `<div class="demo-cell" style="--sc:${item.color};--sc-soft:${item.soft}">
+      <span class="demo-name">${item.short}</span>
+      <span class="demo-track">
+        <span class="demo-fill" style="width:${fill}%"></span>
+        <span class="demo-start"></span>
+      </span>
+      <span class="demo-pct">${pct}%</span>
     </div>`;
   }
 
@@ -435,25 +435,25 @@
       return;
     }
     hidden.style.display = "none";
+    const cells = chosen.slice(0, 4).map((item) => demoCell(item)).join("");
     if (state.position === "caption") {
-      strip.style.display = "block";
+      strip.style.display = "grid";
+      strip.classList.remove("panel");
       panel.style.display = "none";
-      strip.innerHTML = `<div class="demo-grid">${chosen.slice(0, 4).map((item, i) => demoRow(item, i, true)).join("")}</div>`;
-      notes.innerHTML = "<div>Статы рисуются прямо под картой</div><div>Формат: полоски или цифры</div><div>Включается в левой панели</div><div>Настройки применяются сразу</div>";
+      strip.innerHTML = cells;
+      notes.innerHTML = "<div>Статы рисуются прямо под картой</div><div>Формат: полоски или цифры</div><div>Включается в левой панели</div>";
     } else {
       strip.style.display = "none";
-      panel.style.display = "block";
-      panel.innerHTML = chosen.slice(0, 4).map((item, i) => demoRow(item, i, false)).join("");
-      notes.innerHTML = "<div>Панель появляется отдельным блоком</div>";
+      panel.style.display = "grid";
+      panel.classList.add("panel");
+      panel.innerHTML = cells;
+      notes.innerHTML = "<div>Панель появляется отдельным блоком</div><div>Настройки применяются сразу</div>";
     }
   }
 
   function renderHud() {
     setSwitch($("#switch-hud-enabled"), state.hud.enabled);
     setSeg($("#seg-hud-style"), state.hud.style);
-    const width = Math.max(180, Math.min(360, Math.round(state.hud.width || 240)));
-    setRange($("#hud-width-range"), width);
-    $("#hud-width-value").textContent = width + " px";
     $$("#hud-tiles .tile").forEach((tile) => {
       const key = tile.dataset.key;
       const on = !!state.hud.stats[key];
@@ -469,8 +469,8 @@
     const mock = $("#hud-mock");
     const hud = state.hud;
     const clean = hud.style === "clean";
-    const width = Math.max(180, Math.min(360, Math.round(hud.width || 240)));
-    const panelWidth = Math.round(160 + ((width - 180) / 180) * 80);
+    const width = Math.max(160, Math.min(520, Math.round(hud.width || 240)));
+    const panelWidth = Math.round(150 + ((width - 160) / 360) * 90);
     const rows = STATS.filter((item) => hud.stats[item.key]);
     const selected = rows.length ? rows.slice(0, 4) : [];
     mock.className = "hud-mock " + (clean ? "clean" : "panel");
@@ -488,12 +488,9 @@
       </div>`;
     }).join("") || `<div class="hud-mock-row"><span class="hud-mock-pct">Нет выбранных статов</span></div>`;
     if (clean) {
-      mock.innerHTML = `<div style="width:${panelWidth}px">${rowsHtml}</div>`;
+      mock.innerHTML = `<div style="width:${panelWidth - 8}px">${rowsHtml}</div>`;
     } else {
-      mock.innerHTML = `
-        <div class="hud-mock-head"><span>HUD</span><span>${selected.length}</span></div>
-        <div class="hud-mock-line"></div>
-        ${rowsHtml}`;
+      mock.innerHTML = rowsHtml;
     }
     $("#hud-caption").textContent = `Ширина: ${width} px · строк: ${rows.length}`;
   }
@@ -599,9 +596,23 @@
       case "close":
         if (api && api.close) api.close();
         break;
+      case "minimize":
+        if (api && typeof api.minimize === "function") {
+          try { api.minimize(); } catch (err) { /* ignore */ }
+        }
+        break;
       case "quit":
         send("quit", {});
-        if (api && api.close) api.close();
+        if (api) {
+          if (typeof api.quit === "function") {
+            try {
+              const result = api.quit();
+              if (result && typeof result.catch === "function") result.catch(() => {});
+            } catch (err) { /* ignore */ }
+          } else if (typeof api.close === "function") {
+            api.close();
+          }
+        }
         break;
       case "login":
         startSteamLogin();
@@ -614,8 +625,8 @@
         send("toggle_map", {});
         break;
       }
-      case "edit":
-        optimistic("edit_mode", !state.edit_mode, "edit", {});
+      case "edit_gui":
+        send("edit_gui", {});
         break;
       case "set_game_only": {
         const value = !state.game_only;
@@ -681,14 +692,6 @@
       $("#delay-value").textContent = value.toFixed(1) + " с";
       pendingPatch("hide_delay", value);
       return { cmd: "set_delay", args: { value } };
-    }
-    if (kind === "hud_width") {
-      const value = Math.max(180, Math.min(360, Math.round(Number(input.value) / 10) * 10));
-      setRange(input, value);
-      $("#hud-width-value").textContent = value + " px";
-      pendingPatch("hud.width", value);
-      renderHudMock();
-      return { cmd: "set_hud_width", args: { value } };
     }
     return null;
   }
