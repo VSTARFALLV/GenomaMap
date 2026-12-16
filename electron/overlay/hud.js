@@ -43,6 +43,20 @@
     return Math.round(clamp(Number(value) || 0, 0, 1) * 100) + '%';
   }
 
+  function normalizeColor(value) {
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim())
+      ? value.trim().toLowerCase()
+      : null;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const value = normalizeColor(hex) || '#a855f7';
+    const r = parseInt(value.slice(1, 3), 16);
+    const g = parseInt(value.slice(3, 5), 16);
+    const b = parseInt(value.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
   function normalize(raw) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const rawValues = source.values && typeof source.values === 'object' ? source.values : {};
@@ -67,7 +81,8 @@
       stats,
       rows,
       launcher_visible: source.launcher_visible !== false,
-      edit: source.edit === true
+      edit: source.edit === true,
+      color: normalizeColor(source.color) || '#a855f7'
     };
   }
 
@@ -96,6 +111,10 @@
   function render() {
     root.classList.toggle('clean', state.style === 'clean');
     root.classList.toggle('panel', state.style !== 'clean');
+    root.style.setProperty('--accent', state.color);
+    root.style.setProperty('--accent-border', hexToRgba(state.color, 0.55));
+    root.style.setProperty('--accent-glow', hexToRgba(state.color, 0.20));
+    root.style.setProperty('--accent-track', hexToRgba(state.color, 0.16));
     if (!state.rows.length) {
       rowsEl.innerHTML = '<div class="hud-empty">Нет выбранных статов</div>';
     } else {

@@ -106,6 +106,20 @@
     return '#d282ff';
   }
 
+  function normalizePanelColor(value) {
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim())
+      ? value.trim().toLowerCase()
+      : null;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const value = normalizePanelColor(hex) || '#a855f7';
+    const r = parseInt(value.slice(1, 3), 16);
+    const g = parseInt(value.slice(3, 5), 16);
+    const b = parseInt(value.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
   function normalize(raw) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const stats = Array.isArray(source.stats) ? source.stats : [];
@@ -125,7 +139,8 @@
       stats,
       show_stats: source.show_stats !== false,
       position: source.position === 'panel' ? 'panel' : 'caption',
-      style: source.style === 'numbers' ? 'numbers' : 'bars'
+      style: source.style === 'numbers' ? 'numbers' : 'bars',
+      stats_color: normalizePanelColor(source.stats_color) || '#a855f7'
     };
   }
 
@@ -472,6 +487,9 @@
     root.classList.toggle('panel-mode', state.position === 'panel');
     root.classList.toggle('view-mode', state.edit === true);
     root.classList.toggle('big-map', state.big_map === true);
+    root.style.setProperty('--stats-accent', state.stats_color);
+    root.style.setProperty('--stats-border', hexToRgba(state.stats_color, 0.55));
+    root.style.setProperty('--stats-glow', hexToRgba(state.stats_color, 0.18));
     const hasStats = state.show_stats && state.stats.length > 0;
     root.classList.toggle('show-stats', hasStats);
     const extra = hasStats

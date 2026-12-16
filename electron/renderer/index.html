@@ -217,7 +217,21 @@
                   <input type="range" id="delay-range" min="0" max="5" step="0.1" value="1.5" data-slider="delay">
                   <div class="slider-ticks"><span>0 с</span><span>5 с</span></div>
                 </div>
-                <div class="value-pill"><span id="delay-value">1.5 с</span></div>
+                <div class="value-pill editable" data-edit-field="delay" title="Кликните, чтобы ввести значение">
+                  <span class="edit-text" id="delay-value">1.5 с</span>
+                  <input class="edit-input" id="delay-input" type="number" min="0" max="5" step="0.1" value="1.5">
+                </div>
+              </div>
+              <div class="color-row" data-color-target="map_stats">
+                <span class="color-label">Цвет панели статов</span>
+                <div class="swatches">
+                  <button class="swatch" data-color="#a855f7" style="--sw:#a855f7" title="Фиолетовый"></button>
+                  <button class="swatch" data-color="#ff4d67" style="--sw:#ff4d67" title="Красный"></button>
+                  <button class="swatch" data-color="#38d6f0" style="--sw:#38d6f0" title="Циан"></button>
+                  <button class="swatch" data-color="#4ade80" style="--sw:#4ade80" title="Зелёный"></button>
+                  <button class="swatch" data-color="#f6c453" style="--sw:#f6c453" title="Золотой"></button>
+                </div>
+                <input class="hex-input" data-color-input="map_stats" maxlength="7" spellcheck="false" value="#a855f7" title="Свой цвет (#rrggbb)">
               </div>
             </div>
 
@@ -362,6 +376,17 @@
               <div>Панель перетаскивается мышью.</div>
               <div>Ширина и стиль — в редакторе GUI.</div>
             </div>
+            <div class="color-row" data-color-target="hud">
+              <span class="color-label">Цвет панели</span>
+              <div class="swatches">
+                <button class="swatch" data-color="#a855f7" style="--sw:#a855f7" title="Фиолетовый"></button>
+                <button class="swatch" data-color="#ff4d67" style="--sw:#ff4d67" title="Красный"></button>
+                <button class="swatch" data-color="#38d6f0" style="--sw:#38d6f0" title="Циан"></button>
+                <button class="swatch" data-color="#4ade80" style="--sw:#4ade80" title="Зелёный"></button>
+                <button class="swatch" data-color="#f6c453" style="--sw:#f6c453" title="Золотой"></button>
+              </div>
+              <input class="hex-input" data-color-input="hud" maxlength="7" spellcheck="false" value="#a855f7" title="Свой цвет (#rrggbb)">
+            </div>
           </div>
         </div>
       </section>
@@ -407,6 +432,12 @@
                 </div>
                 <span class="switch" id="switch-kf-growth"><span class="knob"></span></span>
               </div>
+              <div class="row kf-compact-row" data-action="set_killfeed_hide_suicides">
+                <div class="row-text">
+                  <div class="row-label">Убирать самоубийства</div>
+                </div>
+                <span class="switch" id="switch-kf-suicides"><span class="knob"></span></span>
+              </div>
             </div>
 
             <div class="card kf-params-card">
@@ -414,14 +445,20 @@
               <div class="kf-slider">
                 <div class="kf-slider-head">
                   <span>Длительность показа</span>
-                  <span class="value-pill compact" id="kf-duration-value">8 с</span>
+                  <div class="value-pill compact editable" data-edit-field="killfeed_duration" title="Кликните, чтобы ввести значение">
+                    <span class="edit-text" id="kf-duration-value">8 с</span>
+                    <input class="edit-input" type="number" min="3" max="30" step="1" value="8">
+                  </div>
                 </div>
-                <input type="range" id="kf-duration-range" min="3" max="15" step="1" value="8" data-slider="killfeed_duration">
+                <input type="range" id="kf-duration-range" min="3" max="30" step="1" value="8" data-slider="killfeed_duration">
               </div>
               <div class="kf-slider">
                 <div class="kf-slider-head">
                   <span>Количество в списке</span>
-                  <span class="value-pill compact" id="kf-max-value">5</span>
+                  <div class="value-pill compact editable" data-edit-field="killfeed_max" title="Кликните, чтобы ввести значение">
+                    <span class="edit-text" id="kf-max-value">5</span>
+                    <input class="edit-input" type="number" min="1" max="8" step="1" value="5">
+                  </div>
                 </div>
                 <input type="range" id="kf-max-range" min="1" max="8" step="1" value="5" data-slider="killfeed_max">
               </div>
@@ -440,6 +477,17 @@
             <div class="kf-notes">
               <div>Позиция и размер — в редакторе GUI.</div>
               <div>Красная лента: убийства, союзники, рост.</div>
+            </div>
+            <div class="color-row" data-color-target="killfeed">
+              <span class="color-label">Цвет ленты</span>
+              <div class="swatches">
+                <button class="swatch" data-color="#a855f7" style="--sw:#a855f7" title="Фиолетовый"></button>
+                <button class="swatch" data-color="#ff4d67" style="--sw:#ff4d67" title="Красный"></button>
+                <button class="swatch" data-color="#38d6f0" style="--sw:#38d6f0" title="Циан"></button>
+                <button class="swatch" data-color="#4ade80" style="--sw:#4ade80" title="Зелёный"></button>
+                <button class="swatch" data-color="#f6c453" style="--sw:#f6c453" title="Золотой"></button>
+              </div>
+              <input class="hex-input" data-color-input="killfeed" maxlength="7" spellcheck="false" value="#ff4d67" title="Свой цвет (#rrggbb)">
             </div>
           </div>
         </div>

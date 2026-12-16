@@ -44,6 +44,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -347,7 +348,7 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -359,11 +360,18 @@ KF_MIN_WIDTH = 220
 KF_MAX_WIDTH = 600
 KF_DEFAULT_WIDTH = 320
 KF_MIN_DURATION = 3.0
-KF_MAX_DURATION = 15.0
+KF_MAX_DURATION = 30.0
 KF_MIN_MAX = 1
 KF_MAX_MAX = 8
 KF_SCOPES = ("all", "friends", "me")
 KF_STYLES = ("panel", "clean")
+COLOR_TARGETS = ("hud", "map_stats", "killfeed")
+DEFAULT_COLORS = {
+    "hud": "#a855f7",
+    "map_stats": "#a855f7",
+    "killfeed": "#ff4d5e",
+}
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 DEFAULTS: dict = {
     "config_version": CONFIG_VERSION,
@@ -435,10 +443,13 @@ DEFAULTS: dict = {
         "style": "panel",        # panel | clean
         "show_dino": True,
         "show_growth": True,
+        "hide_suicides": False,  # не показывать убийства себя собой
         "scope": "all",          # all | friends | me
-        "duration": 8.0,         # сколько секунд висит одна запись (3..15)
+        "duration": 8.0,         # сколько секунд висит одна запись (3..30)
         "max": 5,                # максимум записей в окне (1..8)
     },
+    # акцентные цвета панелей (валидируются как #rrggbb)
+    "colors": dict(DEFAULT_COLORS),
     "markers": {},           # "gateway.png": {"fx": 0.5, "fy": 0.5, "wx":.., "wy":..}
 }
 
@@ -466,6 +477,16 @@ def _opt_float(value: object) -> Optional[float]:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_color(value: object, default: str) -> str:
+    """Цвет панели: #rrggbb (можно без решётки), иначе default."""
+    text = str(value or "").strip()
+    if text and not text.startswith("#"):
+        text = "#" + text
+    if COLOR_RE.match(text):
+        return text.lower()
+    return default
 
 
 def _migrate_config(raw: dict) -> dict:
@@ -607,6 +628,7 @@ def _migrate_config(raw: dict) -> dict:
     killfeed["style"] = style if style in KF_STYLES else "panel"
     killfeed["show_dino"] = bool(raw_kf.get("show_dino", True))
     killfeed["show_growth"] = bool(raw_kf.get("show_growth", True))
+    killfeed["hide_suicides"] = bool(raw_kf.get("hide_suicides", False))
     scope = str(raw_kf.get("scope") or "all").lower()
     killfeed["scope"] = scope if scope in KF_SCOPES else "all"
     killfeed["duration"] = round(max(
@@ -615,6 +637,26 @@ def _migrate_config(raw: dict) -> dict:
     killfeed["max"] = max(KF_MIN_MAX, min(
         KF_MAX_MAX, _as_int(raw_kf.get("max"), 5)))
     data["killfeed"] = killfeed
+
+    # --- цвета панелей (v5): hud / map_stats / killfeed ---
+    raw_colors = raw.get("colors")
+    if not isinstance(raw_colors, dict):
+        raw_colors = {}
+    colors: dict = {}
+    legacy_keys = {
+        "hud": ("hud_color",),
+        "map_stats": ("map_stats_color", "stats_color"),
+        "killfeed": ("killfeed_color",),
+    }
+    for target, default in DEFAULT_COLORS.items():
+        value = raw_colors.get(target)
+        if value is None:
+            for key in legacy_keys.get(target, ()):
+                if str(raw.get(key) or "").strip():
+                    value = raw.get(key)
+                    break
+        colors[target] = _normalize_color(value, default)
+    data["colors"] = colors
 
     data["config_version"] = CONFIG_VERSION
     return data
@@ -757,7 +799,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.4.0-beta.1"
+APP_VERSION = "2.5.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1394,6 +1436,7 @@ class MinimapBackend:
         kf["style"] = style if style in KF_STYLES else "panel"
         kf["show_dino"] = bool(kf.get("show_dino", True))
         kf["show_growth"] = bool(kf.get("show_growth", True))
+        kf["hide_suicides"] = bool(kf.get("hide_suicides", False))
         scope = str(kf.get("scope") or "all").lower()
         kf["scope"] = scope if scope in KF_SCOPES else "all"
         kf["duration"] = round(max(
@@ -1433,6 +1476,19 @@ class MinimapBackend:
             x = right - width - 24
             y = bottom - height - 24
         return self._clamp_killfeed(_as_int(x, 0), _as_int(y, 0), width, height)
+
+    def _colors_cfg(self) -> dict:
+        """Акцентные цвета панелей: hud / map_stats / killfeed (#rrggbb)."""
+        colors = self.cfg.data.get("colors")
+        if not isinstance(colors, dict):
+            colors = {}
+            self.cfg.data["colors"] = colors
+        out: dict = {}
+        for target, default in DEFAULT_COLORS.items():
+            value = _normalize_color(colors.get(target), default)
+            colors[target] = value
+            out[target] = value
+        return out
 
     def _persist_geometry(self) -> None:
         try:
@@ -1772,6 +1828,9 @@ class MinimapBackend:
                 continue
             killer_id = str(raw.get("_killer_id") or "")
             victim_id = str(raw.get("_victim_id") or "")
+            if (kf.get("hide_suicides") and killer_id and victim_id
+                    and killer_id == victim_id):
+                continue  # убийство себя собой (только если оба id известны)
             is_self = bool(self_id) and self_id in (killer_id, victim_id)
             is_friend = bool(friend_ids) and (
                 killer_id in friend_ids or victim_id in friend_ids)
@@ -1893,6 +1952,7 @@ class MinimapBackend:
                 "show_growth": bool(kf.get("show_growth", True)),
                 "entries": self._killfeed_entries_state(),
             },
+            "colors": self._colors_cfg(),
             "game_only": bool(self.ui.get("game_only")),
             "game_active": bool(self._game_active()),
             "server_online": bool(self._server_online),
@@ -2348,6 +2408,28 @@ class MinimapBackend:
                 self._killfeed_cfg()["max"] = max(KF_MIN_MAX, min(
                     KF_MAX_MAX, _as_int(args.get("value"), 5)))
                 self._apply_killfeed()
+            elif name == "set_killfeed_hide_suicides":
+                self._killfeed_cfg()["hide_suicides"] = bool(args.get("value"))
+                self._apply_killfeed()
+            elif name == "set_color":
+                target = str(args.get("target") or "").strip().lower()
+                value = _normalize_color(args.get("value"), "")
+                if target in COLOR_TARGETS and value:
+                    self.cfg.data.setdefault("colors", {})[target] = value
+                    self._apply_colors()
+                else:
+                    self._dbg(f"set_color ignored: {target}={args.get('value')!r}")
+            elif name in ("set_hud_color", "set_map_stats_color",
+                          "set_killfeed_color"):
+                target = {"set_hud_color": "hud",
+                          "set_map_stats_color": "map_stats",
+                          "set_killfeed_color": "killfeed"}[name]
+                value = _normalize_color(args.get("value"), "")
+                if value:
+                    self.cfg.data.setdefault("colors", {})[target] = value
+                    self._apply_colors()
+                else:
+                    self._dbg(f"{name} ignored: {args.get('value')!r}")
             elif name == "set_hotkey":
                 key = str(args.get("key") or "")
                 if key:
@@ -2399,6 +2481,7 @@ class MinimapBackend:
                 "style": str(kf.get("style", "panel")),
                 "show_dino": bool(kf.get("show_dino", True)),
                 "show_growth": bool(kf.get("show_growth", True)),
+                "hide_suicides": bool(kf.get("hide_suicides", False)),
                 "scope": str(kf.get("scope", "all")),
                 "duration": float(kf.get("duration", 8.0)),
                 "max": max(KF_MIN_MAX, min(
@@ -2406,6 +2489,7 @@ class MinimapBackend:
                 "width": max(KF_MIN_WIDTH, min(
                     KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH))),
             },
+            "colors": self._colors_cfg(),
             "logged_in": bool(str(
                 (self.cfg.data.get("live") or {}).get("cookie") or ""
             ).strip()),
@@ -2446,6 +2530,13 @@ class MinimapBackend:
         self.cfg.save()
         if kf.get("enabled"):
             self._service_killfeed()
+        self.render()
+        self._write_launcher_state()
+
+    def _apply_colors(self) -> None:
+        """Сохранить цвета панелей и синхронизировать state."""
+        self._colors_cfg()
+        self.cfg.save()
         self.render()
         self._write_launcher_state()
 

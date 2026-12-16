@@ -43,7 +43,7 @@
   };
 
   let state = normalize(DEMO);
-  let measureFrame = 0;
+  let measureToken = 0;
 
   function clamp(value, lo, hi) {
     return Math.min(hi, Math.max(lo, value));
@@ -57,6 +57,31 @@
     if (value === null || value === undefined) return null;
     const number = Number(value);
     return Number.isFinite(number) ? Math.round(clamp(number, 0, 100)) : null;
+  }
+
+  function normalizeColor(value) {
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim())
+      ? value.trim().toLowerCase()
+      : null;
+  }
+
+  function hexToRgba(hex, alpha) {
+    const value = normalizeColor(hex) || '#ff4d5e';
+    const r = parseInt(value.slice(1, 3), 16);
+    const g = parseInt(value.slice(3, 5), 16);
+    const b = parseInt(value.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function mixHex(hex, target, amount) {
+    const value = normalizeColor(hex) || '#ff4d5e';
+    const other = normalizeColor(target) || '#ffffff';
+    const mix = (channel) => {
+      const a = parseInt(value.slice(1 + channel * 2, 3 + channel * 2), 16);
+      const b = parseInt(other.slice(1 + channel * 2, 3 + channel * 2), 16);
+      return Math.round(a + (b - a) * amount).toString(16).padStart(2, '0');
+    };
+    return '#' + mix(0) + mix(1) + mix(2);
   }
 
   function normalize(raw) {
@@ -82,7 +107,9 @@
       style: String(source.style) === 'clean' ? 'clean' : 'panel',
       show_dino: source.show_dino !== false,
       show_growth: source.show_growth === true,
-      entries
+      entries,
+      color: normalizeColor(source.color) || '#ff4d5e',
+      editor_open: source.editor_open === true
     };
   }
 
@@ -150,21 +177,40 @@
   function render() {
     el.root.classList.toggle('clean', state.style === 'clean');
     el.root.classList.toggle('panel', state.style !== 'clean');
-    el.rows.innerHTML = state.entries.map(rowHtml).join('');
+    el.root.classList.toggle('feed-empty-mode', state.entries.length === 0);
+    el.root.style.setProperty('--accent', state.color);
+    el.root.style.setProperty('--accent-soft', mixHex(state.color, '#ffffff', 0.35));
+    el.root.style.setProperty('--accent-dim', mixHex(state.color, '#000000', 0.35));
+    el.root.style.setProperty('--accent-border', hexToRgba(state.color, 0.55));
+    el.root.style.setProperty('--accent-glow', hexToRgba(state.color, 0.22));
+    el.root.style.setProperty('--accent-faint', hexToRgba(state.color, 0.12));
+    if (!state.entries.length) {
+      el.rows.innerHTML = state.editor_open
+        ? '<div class="feed-empty">НЕТ УБИЙСТВ</div>'
+        : '';
+    } else {
+      el.rows.innerHTML = state.entries.map(rowHtml).join('');
+    }
     scheduleMeasure();
   }
 
   function scheduleMeasure() {
-    if (measureFrame) return;
-    measureFrame = requestAnimationFrame(() => {
-      measureFrame = 0;
-      if (!api) return;
-      if (!state.entries.length) {
-        api.setKillfeedSize(0, 0);
-        return;
-      }
-      const height = Math.ceil(el.root.getBoundingClientRect().height);
-      if (height > 0) api.setKillfeedSize(height, state.entries.length);
+    const token = ++measureToken;
+    const fontsReady = document.fonts && document.fonts.ready
+      ? document.fonts.ready
+      : Promise.resolve();
+    Promise.resolve(fontsReady).then(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (token !== measureToken) return; // a newer render superseded this one
+        if (!api) return;
+        if (!state.entries.length && !state.editor_open) {
+          api.setKillfeedSize(0, 0);
+          return;
+        }
+        // +2 px safety: fonts/layout can still shift a hair after fonts.ready.
+        const height = Math.ceil(el.root.getBoundingClientRect().height) + 2;
+        if (height > 0) api.setKillfeedSize(height, state.entries.length);
+      }));
     });
   }
 

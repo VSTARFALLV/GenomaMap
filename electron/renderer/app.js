@@ -41,6 +41,7 @@
     { killer: "StarFall", victim: "Carno", dino: "Carno", growth: 5, own: true, friend: true },
     { killer: "Ally", victim: "Stego", dino: "Stego", growth: 15, own: false, friend: true },
     { killer: "Enemy", victim: "Ptera", dino: "Ptera", growth: 3, own: false, friend: false },
+    { killer: "StarFall", victim: "StarFall", dino: "Rex", growth: 0, own: true, friend: true, suicide: true },
   ];
 
   const MOCK_STATE = {
@@ -58,7 +59,12 @@
     },
     killfeed: {
       enabled: true, style: "panel", show_dino: true, show_growth: true,
-      scope: "all", duration: 8, max: 5, width: 320,
+      hide_suicides: true, scope: "all", duration: 8, max: 5, width: 320,
+    },
+    colors: {
+      hud: "#a855f7",
+      map_stats: "#a855f7",
+      killfeed: "#ff4d67",
     },
     server_online: true,
     game_active: true,
@@ -105,6 +111,7 @@
       if (key === "stats" || key === "hotkeys") continue;
       if (key === "hud") continue;
       if (key === "killfeed") continue;
+      if (key === "colors") continue;
       if (src[key] !== undefined && src[key] !== null) out[key] = src[key];
     }
     if (src.stats) Object.assign(out.stats, src.stats);
@@ -119,12 +126,22 @@
     if (src.killfeed) {
       out.killfeed = Object.assign({}, base.killfeed, src.killfeed);
     }
+    if (src.colors) {
+      out.colors = Object.assign({}, base.colors, src.colors);
+    }
+    for (const target of ["hud", "map_stats", "killfeed"]) {
+      const value = String(out.colors[target] || "").trim().toLowerCase();
+      out.colors[target] = /^#[0-9a-f]{6}$/.test(value)
+        ? value
+        : base.colors[target];
+    }
     if (!["panel", "clean"].includes(out.killfeed.style)) out.killfeed.style = "panel";
     if (!["all", "friends", "me"].includes(out.killfeed.scope)) out.killfeed.scope = "all";
     out.killfeed.enabled = !!out.killfeed.enabled;
     out.killfeed.show_dino = !!out.killfeed.show_dino;
     out.killfeed.show_growth = !!out.killfeed.show_growth;
-    out.killfeed.duration = Math.max(3, Math.min(15, Math.round(Number(out.killfeed.duration) || 8)));
+    out.killfeed.hide_suicides = !!out.killfeed.hide_suicides;
+    out.killfeed.duration = Math.max(3, Math.min(30, Math.round(Number(out.killfeed.duration) || 8)));
     out.killfeed.max = Math.max(1, Math.min(8, Math.round(Number(out.killfeed.max) || 5)));
     out.killfeed.width = Math.max(180, Math.min(640, Math.round(Number(out.killfeed.width) || 320)));
     out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
@@ -443,6 +460,8 @@
   }
 
   function renderDemo() {
+    const sideCard = $(".stats-side-card");
+    if (sideCard) sideCard.style.setProperty("--mc", state.colors.map_stats);
     const mapping = [["18%", "24%"], ["68%", "30%"], ["34%", "76%"]];
     const art = $(".demo-map-art");
     if (art && !art.dataset.built) {
@@ -506,6 +525,7 @@
     const selected = rows.length ? rows.slice(0, 4) : [];
     mock.className = "hud-mock " + (clean ? "clean" : "panel");
     mock.style.setProperty("--pw", panelWidth + "px");
+    mock.style.setProperty("--hc", state.colors.hud);
     mock.style.opacity = hud.enabled ? "1" : "0.42";
     const rowsHtml = selected.map((item) => {
       const pct = Math.round(item.sample * 100);
@@ -547,6 +567,7 @@
     setSeg($("#seg-kf-scope"), kf.scope);
     setSwitch($("#switch-kf-dino"), kf.show_dino);
     setSwitch($("#switch-kf-growth"), kf.show_growth);
+    setSwitch($("#switch-kf-suicides"), kf.hide_suicides);
     setRange($("#kf-duration-range"), kf.duration);
     $("#kf-duration-value").textContent = kf.duration + " с";
     setRange($("#kf-max-range"), kf.max);
@@ -560,12 +581,14 @@
     const backdrop = $(".kf-backdrop");
     if (!demo || !backdrop) return;
     const entries = KILLFEED_ENTRIES.filter((item) => {
+      if (kf.hide_suicides && item.suicide) return false;
       if (kf.scope === "me") return item.own;
       if (kf.scope === "friends") return item.own || item.friend;
       return true;
     }).slice(0, kf.max);
 
     demo.className = "kf-demo" + (kf.style === "clean" ? " clean" : "");
+    demo.style.setProperty("--kc", state.colors.killfeed);
     backdrop.classList.toggle("off", !kf.enabled);
     demo.innerHTML = entries.length
       ? entries.map((item) => `<div class="kf-row">
@@ -589,6 +612,19 @@
     renderHud();
     renderKillfeed();
     renderBinds();
+    renderColorRows();
+  }
+
+  function renderColorRows() {
+    $$(".color-row").forEach((row) => {
+      const target = row.dataset.colorTarget;
+      const color = String(state.colors[target] || "").toLowerCase();
+      row.querySelectorAll(".swatch").forEach((swatch) => {
+        swatch.classList.toggle("active", swatch.dataset.color.toLowerCase() === color);
+      });
+      const input = row.querySelector(".hex-input");
+      if (input && document.activeElement !== input) input.value = color;
+    });
   }
 
   function setPage(next) {
@@ -751,6 +787,11 @@
         optimistic("killfeed.show_growth", value, "set_killfeed_show_growth", { value });
         break;
       }
+      case "set_killfeed_hide_suicides": {
+        const value = !state.killfeed.hide_suicides;
+        optimistic("killfeed.hide_suicides", value, "set_killfeed_hide_suicides", { value });
+        break;
+      }
       case "set_killfeed_scope": {
         const value = el.dataset.value;
         optimistic("killfeed.scope", value, "set_killfeed_scope", { value });
@@ -840,6 +881,104 @@
     setPreview(fallbackPreview());
   }
 
+  /* ------------------------------------------------ editable values / colors */
+
+  const EDITABLE_FIELDS = {
+    delay: {
+      path: "hide_delay", cmd: "set_delay", min: 0, max: 5, step: 0.1,
+      slider: "#delay-range", text: "#delay-value",
+      fmt: (value) => value.toFixed(1) + " с",
+    },
+    killfeed_duration: {
+      path: "killfeed.duration", cmd: "set_killfeed_duration", min: 3, max: 30,
+      step: 1, slider: "#kf-duration-range", text: "#kf-duration-value",
+      fmt: (value) => value + " с", preview: true,
+    },
+    killfeed_max: {
+      path: "killfeed.max", cmd: "set_killfeed_max", min: 1, max: 8,
+      step: 1, slider: "#kf-max-range", text: "#kf-max-value",
+      fmt: (value) => String(value), preview: true,
+    },
+  };
+
+  function normalizeHex(raw) {
+    let value = String(raw == null ? "" : raw).trim().toLowerCase();
+    if (!value.startsWith("#")) value = "#" + value;
+    return /^#[0-9a-f]{6}$/.test(value) ? value : null;
+  }
+
+  function applyColor(target, raw) {
+    const color = normalizeHex(raw);
+    if (!color || !target) return false;
+    if (state.colors[target] === color) {
+      renderColorRows();
+      return true;
+    }
+    pendingPatch("colors." + target, color);
+    render();
+    send("set_color", { target, value: color });
+    return true;
+  }
+
+  function startEditValue(pill) {
+    const field = pill.dataset.editField;
+    const config = EDITABLE_FIELDS[field];
+    const input = pill.querySelector(".edit-input");
+    if (!config || !input) return;
+    const current = Number(getPath(config.path));
+    input.min = String(config.min);
+    input.max = String(config.max);
+    input.step = String(config.step);
+    input.value = String(current);
+    pill.classList.add("editing");
+    try {
+      input.focus();
+      input.select();
+    } catch (err) { /* ignore */ }
+  }
+
+  function commitEditValue(pill, cancel) {
+    if (!pill) return;
+    const field = pill.dataset.editField;
+    const config = EDITABLE_FIELDS[field];
+    const input = pill.querySelector(".edit-input");
+    if (cancel && config && input) {
+      /* restore before hiding the focused input: hiding fires blur -> focusout */
+      input.value = String(getPath(config.path));
+      pill.classList.remove("editing");
+      return;
+    }
+    pill.classList.remove("editing");
+    if (!config || !input) return;
+    let value = Number(String(input.value).replace(",", "."));
+    if (!Number.isFinite(value)) value = Number(getPath(config.path));
+    value = config.step < 1 ? Math.round(value * 10) / 10 : Math.round(value);
+    value = Math.max(config.min, Math.min(config.max, value));
+    if (value === Number(getPath(config.path))) {
+      render();
+      return;
+    }
+    pendingPatch(config.path, value);
+    if (config.slider) setRange($(config.slider), value);
+    if (config.text) $(config.text).textContent = config.fmt(value);
+    if (config.preview) renderKillfeedPreview();
+    send(config.cmd, { value });
+    render();
+  }
+
+  function commitHex(input) {
+    if (!input) return;
+    const target = input.dataset.colorInput;
+    const color = normalizeHex(input.value);
+    if (!color) {
+      input.value = state.colors[target] || "";
+      input.classList.add("invalid");
+      setTimeout(() => input.classList.remove("invalid"), 700);
+      return;
+    }
+    if (!applyColor(target, color)) input.value = state.colors[target] || "";
+  }
+
   /* ------------------------------------------------ events */
 
   document.addEventListener("click", (event) => {
@@ -857,6 +996,10 @@
   });
 
   document.addEventListener("keydown", (event) => {
+    if (event.target.closest && (event.target.closest(".edit-input")
+        || event.target.closest(".hex-input"))) {
+      return;
+    }
     if (capturing) {
       event.preventDefault();
       if (event.key === "Escape") {
@@ -879,6 +1022,67 @@
     if (event.key === "Escape") {
       if (api && api.close) api.close();
     }
+  });
+
+  document.addEventListener("click", (event) => {
+    const pill = event.target.closest(".value-pill.editable");
+    if (pill && !event.target.closest(".edit-input")) {
+      event.preventDefault();
+      startEditValue(pill);
+      return;
+    }
+    const swatch = event.target.closest(".swatch");
+    if (swatch) {
+      const row = swatch.closest(".color-row");
+      if (row) applyColor(row.dataset.colorTarget, swatch.dataset.color);
+      return;
+    }
+    const hex = event.target.closest(".hex-input");
+    if (hex) {
+      hex.focus();
+      hex.select();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const input = event.target.closest && event.target.closest(".edit-input");
+    if (input) {
+      const pill = input.closest(".value-pill.editable");
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitEditValue(pill, false);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        commitEditValue(pill, true);
+      }
+      return;
+    }
+    const hex = event.target.closest && event.target.closest(".hex-input");
+    if (hex) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitHex(hex);
+        hex.blur();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        hex.value = state.colors[hex.dataset.colorInput] || "";
+        hex.blur();
+      }
+    }
+  });
+
+  document.addEventListener("focusout", (event) => {
+    const input = event.target;
+    if (input.classList && input.classList.contains("edit-input")) {
+      commitEditValue(input.closest(".value-pill.editable"), false);
+    } else if (input.classList && input.classList.contains("hex-input")) {
+      commitHex(input);
+    }
+  });
+
+  document.addEventListener("change", (event) => {
+    const hex = event.target;
+    if (hex.classList && hex.classList.contains("hex-input")) commitHex(hex);
   });
 
   function browserKeyToHotkey(event) {

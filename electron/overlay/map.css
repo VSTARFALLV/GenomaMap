@@ -420,7 +420,10 @@ body {
   padding: 8px 10px 9px;
   border-radius: 10px;
   background: linear-gradient(170deg, rgba(25, 19, 38, 0.94), rgba(11, 9, 17, 0.94));
-  border: 1px solid rgba(88, 64, 126, 0.55);
+  border: 1px solid var(--stats-border, rgba(168, 85, 247, 0.45));
+  box-shadow:
+    0 0 14px var(--stats-glow, transparent),
+    0 8px 20px rgba(0, 0, 0, 0.45);
 }
 
 .panel-mode.show-stats .stats-panel {

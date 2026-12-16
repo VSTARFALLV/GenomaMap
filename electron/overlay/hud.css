@@ -32,8 +32,9 @@ body {
   padding: 9px 13px 10px;
   border-radius: 12px;
   background: linear-gradient(170deg, rgba(25, 19, 38, 0.97), rgba(11, 9, 17, 0.97));
-  border: 1px solid rgba(88, 64, 126, 0.75);
+  border: 1px solid var(--accent-border, rgba(168, 85, 247, 0.45));
   box-shadow:
+    0 0 16px var(--accent-glow, transparent),
     0 10px 24px rgba(0, 0, 0, 0.5),
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
@@ -107,7 +108,7 @@ body {
   height: 6px;
   margin-top: 4px;
   border-radius: 3px;
-  background: var(--track);
+  background: var(--accent-track, var(--track));
   overflow: hidden;
 }
 
