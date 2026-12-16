@@ -32,9 +32,10 @@
  *                      [--splash <html>] [--log <txt>] [--no-splash]
  */
 
-const { app, BrowserWindow, ipcMain, screen, session, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, globalShortcut, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
+const https = require('https');
 const net = require('net');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -2809,6 +2810,143 @@ ipcMain.on('genoma:minimize', () => {
     win.minimize();
   } catch (err) {
     log('minimize failed', err && err.message ? err.message : String(err));
+  }
+});
+
+// ------------------------------------------------------------ update check
+// Only stable GitHub releases are considered. Prereleases are deliberately
+// ignored so beta builds do not downgrade themselves to an older stable tag.
+let updateCache = null;
+let updateCacheAt = 0;
+
+function versionParts(value) {
+  const match = String(value || '').trim().replace(/^v/i, '')
+    .match(/(\d+)\.(\d+)\.(\d+)/);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+function versionGreater(a, b) {
+  const left = versionParts(a);
+  const right = versionParts(b);
+  if (!left || !right) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] > right[i];
+  }
+  return false;
+}
+
+function githubJson(url) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(url, {
+      headers: {
+        'User-Agent': 'GenomaMap',
+        Accept: 'application/vnd.github+json'
+      },
+      timeout: 8000
+    }, (response) => {
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+        response.resume();
+        githubJson(response.headers.location).then(resolve, reject);
+        return;
+      }
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error('github http ' + response.statusCode));
+        return;
+      }
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk) => { body += chunk; });
+      response.on('end', () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('github timeout')));
+    request.on('error', reject);
+  });
+}
+
+async function checkRelease() {
+  const now = Date.now();
+  if (updateCache && now - updateCacheAt < 10 * 60 * 1000) return updateCache;
+  const current = app.getVersion();
+  const fallback = {
+    ok: false,
+    current,
+    latest: '',
+    update: false,
+    url: 'https://github.com/VSTARFALLV/GenomaMap/releases',
+    beta: String(current).includes('-'),
+    error: 'network'
+  };
+  try {
+    const list = await githubJson(
+      'https://api.github.com/repos/VSTARFALLV/GenomaMap/releases?per_page=30'
+    );
+    const stable = (Array.isArray(list) ? list : [])
+      .filter((item) => item && item.tag_name && !item.prerelease && !item.draft)
+      .sort((a, b) => {
+        const left = versionParts(a.tag_name) || [0, 0, 0];
+        const right = versionParts(b.tag_name) || [0, 0, 0];
+        for (let i = 0; i < 3; i += 1) {
+          if (left[i] !== right[i]) return right[i] - left[i];
+        }
+        return 0;
+      });
+    const latest = stable[0] || null;
+    if (!latest) {
+      updateCache = fallback;
+      updateCacheAt = now;
+      return updateCache;
+    }
+    updateCache = {
+      ok: true,
+      current,
+      latest: String(latest.tag_name).replace(/^v/i, ''),
+      update: versionGreater(latest.tag_name, current),
+      url: latest.html_url || 'https://github.com/VSTARFALLV/GenomaMap/releases',
+      beta: String(current).includes('-'),
+      error: ''
+    };
+    updateCacheAt = now;
+    return updateCache;
+  } catch (err) {
+    updateCache = fallback;
+    updateCacheAt = now;
+    return updateCache;
+  }
+}
+
+ipcMain.handle('genoma:check-update', async () => {
+  try {
+    return await checkRelease();
+  } catch (err) {
+    return {
+      ok: false,
+      current: app.getVersion(),
+      latest: '',
+      update: false,
+      url: 'https://github.com/VSTARFALLV/GenomaMap/releases',
+      beta: String(app.getVersion()).includes('-'),
+      error: err && err.message ? err.message : String(err)
+    };
+  }
+});
+
+ipcMain.handle('genoma:open-external', async (_event, url) => {
+  const target = typeof url === 'string' ? url : '';
+  if (!/^https:\/\/github\.com\/VSTARFALLV\/GenomaMap(\/|$)/i.test(target)) {
+    return { ok: false };
+  }
+  try {
+    await shell.openExternal(target);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
   }
 });
 

@@ -130,6 +130,11 @@
 
     <div class="sidebar-footer">
       <div class="made-by">made by StarFall</div>
+      <button class="update-badge checking" id="update-badge" data-action="update"
+              title="Проверить обновления">
+        <span class="update-dot"></span>
+        <span id="update-text">Проверка…</span>
+      </button>
     </div>
   </aside>
 
@@ -222,17 +227,6 @@
                   <input class="edit-input" id="delay-input" type="number" min="0" max="5" step="0.1" value="1.5">
                 </div>
               </div>
-              <div class="color-row" data-color-target="map_stats">
-                <span class="color-label">Цвет панели статов</span>
-                <div class="swatches">
-                  <button class="swatch" data-color="#a855f7" style="--sw:#a855f7" title="Фиолетовый"></button>
-                  <button class="swatch" data-color="#ff4d67" style="--sw:#ff4d67" title="Красный"></button>
-                  <button class="swatch" data-color="#38d6f0" style="--sw:#38d6f0" title="Циан"></button>
-                  <button class="swatch" data-color="#4ade80" style="--sw:#4ade80" title="Зелёный"></button>
-                  <button class="swatch" data-color="#f6c453" style="--sw:#f6c453" title="Золотой"></button>
-                </div>
-                <input class="hex-input" data-color-input="map_stats" maxlength="7" spellcheck="false" value="#a855f7" title="Свой цвет (#rrggbb)">
-              </div>
             </div>
 
             <div class="card account-card">
@@ -308,6 +302,17 @@
                   <div class="row-desc">Полоски или цифры под картой</div>
                 </div>
                 <span class="switch" id="switch-show-stats"><span class="knob"></span></span>
+              </div>
+              <div class="color-row" data-color-target="map_stats">
+                <span class="color-label">Цвет панели статов</span>
+                <div class="swatches">
+                  <button class="swatch" data-color="#a855f7" style="--sw:#a855f7" title="Фиолетовый"></button>
+                  <button class="swatch" data-color="#ff4d67" style="--sw:#ff4d67" title="Красный"></button>
+                  <button class="swatch" data-color="#38d6f0" style="--sw:#38d6f0" title="Циан"></button>
+                  <button class="swatch" data-color="#4ade80" style="--sw:#4ade80" title="Зелёный"></button>
+                  <button class="swatch" data-color="#f6c453" style="--sw:#f6c453" title="Золотой"></button>
+                </div>
+                <input class="hex-input" data-color-input="map_stats" maxlength="7" spellcheck="false" value="#a855f7" title="Свой цвет (#rrggbb)">
               </div>
             </div>
           </div>
@@ -432,9 +437,10 @@
                 </div>
                 <span class="switch" id="switch-kf-growth"><span class="knob"></span></span>
               </div>
-              <div class="row kf-compact-row" data-action="set_killfeed_hide_suicides">
+              <div class="row kf-toggle-row" data-action="set_killfeed_hide_suicides">
                 <div class="row-text">
                   <div class="row-label">Убирать самоубийства</div>
+                  <div class="row-desc">Самоубийства не попадают в ленту</div>
                 </div>
                 <span class="switch" id="switch-kf-suicides"><span class="knob"></span></span>
               </div>

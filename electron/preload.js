@@ -75,6 +75,14 @@ contextBridge.exposeInMainWorld('genoma', {
     ipcRenderer.send('genoma:minimize');
   },
 
+  checkUpdate() {
+    return ipcRenderer.invoke('genoma:check-update');
+  },
+
+  openExternal(url) {
+    return ipcRenderer.invoke('genoma:open-external', typeof url === 'string' ? url : '');
+  },
+
   steamLogin() {
     return ipcRenderer.invoke('genoma:steam-login');
   },

@@ -94,6 +94,7 @@
   let loginPending = false;
   let loginPendingTimer = null;
   let previewUrl = null;
+  let updateInfo = { phase: "idle", latest: "", url: "", current: "", error: "" };
   const pending = new Map();
   const sendTimers = new Map();
 
@@ -318,6 +319,120 @@
     $("#tip-settings").textContent = keyLabel(state.hotkeys.settings);
     $("#tip-quit").textContent = keyLabel(state.hotkeys.quit);
     $("#tip-view").textContent = keyLabel(state.hotkeys.toggle_interactive);
+    renderUpdateBadge();
+  }
+
+  function updateVersionLabel(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    return /^v/i.test(text) ? text : "v" + text;
+  }
+
+  function renderUpdateBadge() {
+    const badge = $("#update-badge");
+    const text = $("#update-text");
+    if (!badge || !text) return;
+    const latest = updateVersionLabel(updateInfo.latest);
+    let label = "Проверка…";
+    let tone = "checking";
+    let title = "Проверка обновлений…";
+    if (updateInfo.phase === "available") {
+      label = "Доступно обновление " + (latest || "");
+      tone = "available";
+      title = updateInfo.url
+        ? "Открыть релиз " + updateInfo.url
+        : "Доступно обновление";
+    } else if (updateInfo.phase === "none") {
+      label = "Обновлений нет";
+      tone = "none";
+      title = updateInfo.current
+        ? "Установлена версия " + updateVersionLabel(updateInfo.current) + ". Проверить снова"
+        : "Проверить снова";
+    } else if (updateInfo.phase === "beta") {
+      label = "Бета-версия";
+      tone = "beta";
+      title = "Установлена бета-версия. Проверить стабильные релизы";
+    } else if (updateInfo.phase === "error") {
+      label = "Не удалось проверить";
+      tone = "error";
+      title = "Повторить проверку обновлений";
+    }
+    badge.className = "update-badge " + tone;
+    badge.title = title;
+    text.textContent = label;
+  }
+
+  async function checkForUpdate() {
+    if (updateInfo.phase === "checking") return;
+    updateInfo = { phase: "checking", latest: "", url: "", current: "", error: "" };
+    renderUpdateBadge();
+    const bridge = window.genoma;
+    if (!bridge || typeof bridge.checkUpdate !== "function") {
+      updateInfo.phase = "error";
+      renderUpdateBadge();
+      return;
+    }
+    try {
+      const result = await Promise.race([
+        Promise.resolve(bridge.checkUpdate()),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 9000)),
+      ]);
+      if (!result || result.ok !== true) {
+        throw new Error(result && result.error ? result.error : "bad response");
+      }
+      const latest = String(result.latest || "");
+      if (result.update === true) {
+        updateInfo = {
+          phase: "available",
+          latest,
+          url: String(result.url || ""),
+          current: String(result.current || ""),
+          error: "",
+        };
+      } else if (result.beta === true || /beta/i.test(String(result.current || ""))) {
+        updateInfo = {
+          phase: "beta",
+          latest,
+          url: String(result.url || ""),
+          current: String(result.current || ""),
+          error: "",
+        };
+      } else {
+        updateInfo = {
+          phase: "none",
+          latest,
+          url: String(result.url || ""),
+          current: String(result.current || ""),
+          error: "",
+        };
+      }
+    } catch (err) {
+      updateInfo = {
+        phase: "error",
+        latest: "",
+        url: "",
+        current: "",
+        error: err && err.message ? err.message : "check failed",
+      };
+    }
+    renderUpdateBadge();
+  }
+
+  function handleUpdateClick() {
+    if (updateInfo.phase !== "checking") {
+      const target = updateInfo.url
+        || "https://github.com/VSTARFALLV/GenomaMap/releases";
+      const bridge = window.genoma;
+      if (bridge && typeof bridge.openExternal === "function") {
+        try {
+          const result = bridge.openExternal(target);
+          if (result && typeof result.catch === "function") result.catch(() => {});
+          return;
+        } catch (err) { /* fall through */ }
+      }
+      try { window.open(target, "_blank"); } catch (err) { /* ignore */ }
+      return;
+    }
   }
 
   function setSwitch(el, on) {
@@ -737,6 +852,9 @@
       case "edit_gui":
         send("edit_gui", {});
         break;
+      case "update":
+        handleUpdateClick();
+        break;
       case "set_game_only": {
         const value = !state.game_only;
         optimistic("game_only", value, "set_game_only", { value });
@@ -1100,6 +1218,8 @@
   buildTiles($("#hud-tiles"), "set_hud_stat");
   buildBinds();
   render();
+  renderUpdateBadge();
+  checkForUpdate();
 
   if (api) {
     if (typeof api.onState === "function") {

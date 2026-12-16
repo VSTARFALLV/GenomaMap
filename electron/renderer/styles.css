@@ -294,6 +294,54 @@ button {
   color: transparent;
 }
 
+.update-badge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 9px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #8a7aa4;
+  font: 600 9.5px "Segoe UI", sans-serif;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.update-badge:hover { color: #d9c9f2; }
+.update-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: #6a5c80;
+}
+.update-badge.checking .update-dot {
+  background: #faba54;
+  box-shadow: 0 0 8px rgba(250, 186, 84, 0.7);
+  animation: livepulse 1.4s ease-in-out infinite;
+}
+.update-badge.available { color: #7ef0b0; }
+.update-badge.available .update-dot {
+  background: #4ade80;
+  box-shadow: 0 0 9px rgba(74, 222, 128, 0.85);
+}
+.update-badge.none .update-dot { background: #58c996; }
+.update-badge.beta { color: #9fd8ff; }
+.update-badge.beta .update-dot { background: #58b8f0; box-shadow: 0 0 8px rgba(88, 184, 240, 0.55); }
+.update-badge.error { color: #ff9aa8; }
+.update-badge.error .update-dot {
+  background: #ff4d67;
+  box-shadow: 0 0 9px rgba(255, 77, 103, 0.7);
+}
+#update-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 /* ======================= MAIN / HEADER ======================= */
 
 .main {
@@ -1086,12 +1134,11 @@ h1.red { color: #ffe4e9; text-shadow: 0 0 18px rgba(255, 77, 103, 0.22); }
 }
 .kf-col { display: flex; flex-direction: column; gap: 10px; height: 536px; }
 .kf-main-card { height: 386px; padding: 18px; }
-.kf-main-card .row { margin-top: 12px; }
-.kf-main-card .divider { margin: 12px 0 10px; }
-.kf-main-card .section-label { margin-top: 12px; }
+.kf-main-card .row { margin-top: 10px; }
+.kf-main-card .divider { margin: 8px 0 8px; }
+.kf-main-card .section-label { margin-top: 10px; }
 .kf-main-card .seg { margin-top: 8px; }
-.kf-main-card .row.kf-toggle-row { margin-top: 10px; }
-.kf-main-card .row.kf-toggle-row:last-child { margin-top: 6px; }
+.kf-main-card .row.kf-toggle-row { margin-top: 6px; }
 .seg.seg-three button { font-size: 9.5px; padding: 0 4px; }
 
 .kf-params-card { height: 140px; padding: 18px; }
@@ -1231,10 +1278,10 @@ h1.red { color: #ffe4e9; text-shadow: 0 0 18px rgba(255, 77, 103, 0.22); }
   height: 24px;
   margin-top: 6px;
 }
-.display-card .color-row { margin-top: 4px; height: 22px; }
-.display-card .color-row .hex-input { height: 20px; }
 .hud-side-card .color-row { margin-top: 6px; }
 .kf-side-card .color-row { margin-top: 8px; }
+.stats-style-card .color-row { margin-top: 6px; height: 22px; }
+.stats-style-card .color-row .hex-input { height: 20px; }
 .color-label {
   font-size: 9px;
   color: #8a7aa4;
