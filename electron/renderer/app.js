@@ -833,7 +833,7 @@
       return { cmd: "set_delay", args: { value } };
     }
     if (kind === "killfeed_duration") {
-      const value = Math.max(3, Math.min(60, Math.round(Number(input.value))));
+      const value = Math.max(3, Math.min(30, Math.round(Number(input.value))));
       setRange(input, value);
       $("#kf-duration-value").textContent = value + " с";
       pendingPatch("killfeed.duration", value);
@@ -890,7 +890,7 @@
       fmt: (value) => value.toFixed(1) + " с",
     },
     killfeed_duration: {
-      path: "killfeed.duration", cmd: "set_killfeed_duration", min: 3, max: 60,
+      path: "killfeed.duration", cmd: "set_killfeed_duration", min: 3, max: 30,
       step: 1, slider: "#kf-duration-range", text: "#kf-duration-value",
       fmt: (value) => value + " с", preview: true,
     },

@@ -360,7 +360,7 @@ KF_MIN_WIDTH = 220
 KF_MAX_WIDTH = 600
 KF_DEFAULT_WIDTH = 320
 KF_MIN_DURATION = 3.0
-KF_MAX_DURATION = 60.0
+KF_MAX_DURATION = 30.0
 KF_MIN_MAX = 1
 KF_MAX_MAX = 8
 KF_SCOPES = ("all", "friends", "me")
@@ -799,7 +799,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.6.0-beta.1"
+APP_VERSION = "2.6.1-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
