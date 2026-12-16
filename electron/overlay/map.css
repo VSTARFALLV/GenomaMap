@@ -1,0 +1,467 @@
+/*
+ * GenomaMap overlay — minimap window.
+ * The window itself is transparent; only the map plate, the stats strip and
+ * (in edit mode) the frame/handle are painted. Colors mirror the launcher UI.
+ */
+
+:root {
+  --bg-0: #070510;
+  --bg-1: #130d22;
+  --stroke: rgba(146, 102, 208, 0.32);
+  --stroke-strong: rgba(160, 116, 226, 0.55);
+  --text: #f0ecfa;
+  --soft: #bcb0d4;
+  --dim: #8a7aa4;
+  --accent: #a855f7;
+  --accent-hi: #d282ff;
+  --cyan: #40d8f0;
+  --strip-bg: #0d0a18;
+  --strip-line: #3a2a55;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  color: var(--text);
+  user-select: none;
+  cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+
+.map-root {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  --caption: 24px;
+}
+
+/* ------------------------------------------------------------------ map plate */
+.map-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(8, 6, 14, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(146, 102, 208, 0.34),
+    0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+.map-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  transform-origin: 0 0;
+  image-rendering: auto;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.map-ready .map-img {
+  opacity: 1;
+}
+
+.map-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 40px rgba(6, 4, 12, 0.45);
+}
+
+/* --------------------------------------------------------------------- grid */
+.grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+  background-image:
+    repeating-linear-gradient(to right,
+      rgba(198, 156, 255, 0.26) 0,
+      rgba(198, 156, 255, 0.26) 1px,
+      transparent 1px,
+      transparent calc(100% / 10)),
+    repeating-linear-gradient(to bottom,
+      rgba(198, 156, 255, 0.26) 0,
+      rgba(198, 156, 255, 0.26) 1px,
+      transparent 1px,
+      transparent calc(100% / 10));
+}
+
+.grid-on .grid {
+  opacity: 1;
+}
+
+.grid-letter,
+.grid-num {
+  position: absolute;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(216, 190, 255, 0.8);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  line-height: 1;
+}
+
+.grid-letter {
+  top: 3px;
+  transform: translateX(-50%);
+}
+
+.grid-num {
+  left: 3px;
+  transform: translateY(-50%);
+}
+
+/* ------------------------------------------------------------------ markers */
+.markers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.marker {
+  position: absolute;
+  width: var(--ms, 8px);
+  height: var(--ms, 8px);
+  border-radius: 50%;
+  background: var(--mc, #8ef07a);
+  box-shadow: 0 0 8px var(--mc, #8ef07a);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  transition: box-shadow 0.12s ease;
+}
+
+.marker.self {
+  --ms: 11px;
+  background: var(--cyan);
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 14px rgba(64, 216, 240, 0.95);
+  pointer-events: none;
+}
+
+.marker.self::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1px solid rgba(64, 216, 240, 0.55);
+  animation: selfpulse 2.1s ease-out infinite;
+}
+
+@keyframes selfpulse {
+  0% { transform: scale(0.65); opacity: 0.9; }
+  100% { transform: scale(1.55); opacity: 0; }
+}
+
+.marker:hover {
+  box-shadow: 0 0 14px var(--mc, #8ef07a), 0 0 0 3px rgba(255, 255, 255, 0.18);
+}
+
+/* ------------------------------------------------------------------ tooltip */
+.tooltip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 190px;
+  padding: 6px 8px 7px;
+  border-radius: 8px;
+  background: rgba(12, 9, 20, 0.97);
+  border: 1px solid rgba(120, 88, 170, 0.7);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6);
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, -100%) translateY(-8px);
+  transition: opacity 0.12s ease;
+}
+
+.tooltip.show {
+  opacity: 1;
+}
+
+.tooltip .t-name {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.tooltip .t-dino {
+  color: #c8b8e6;
+}
+
+.tooltip .t-grow {
+  color: #8ef07a;
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- empty state */
+.empty {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  color: var(--dim);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: radial-gradient(circle at 50% 45%, rgba(40, 26, 60, 0.9), rgba(10, 8, 16, 0.96));
+}
+
+.map-empty .empty {
+  display: flex;
+}
+
+/* ----------------------------------------------------------------- edit mode */
+.edit-frame {
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgba(168, 85, 247, 0.9);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 0 0 1px rgba(10, 7, 16, 0.55),
+    0 0 18px rgba(168, 85, 247, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.edit .edit-frame {
+  opacity: 1;
+}
+
+.edit-chip {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 10px;
+  display: none;
+  align-items: center;
+  background: rgba(20, 12, 34, 0.92);
+  border: 1px solid rgba(168, 85, 247, 0.8);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  color: #e6d8ff;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.edit .edit-chip {
+  display: flex;
+}
+
+.resize-handle {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 22px;
+  height: 22px;
+  display: none;
+  cursor: nwse-resize;
+  border-radius: 6px;
+  border: 1px solid rgba(168, 85, 247, 0.85);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  background-image:
+    linear-gradient(135deg,
+      transparent 0 40%,
+      rgba(210, 130, 255, 0.9) 40% 48%,
+      transparent 48% 60%,
+      rgba(210, 130, 255, 0.65) 60% 68%,
+      transparent 68%),
+    linear-gradient(135deg, rgba(20, 12, 34, 0.96), rgba(40, 24, 66, 0.96));
+}
+
+.edit .resize-handle {
+  display: block;
+}
+
+.edit .map-view {
+  cursor: move;
+}
+
+.edit .marker,
+.edit .resize-handle {
+  cursor: pointer;
+}
+
+.edit .resize-handle {
+  cursor: nwse-resize;
+}
+
+/* ------------------------------------------------------------- stats: shared */
+.stat-item {
+  --sc: #a855f7;
+  --sc-soft: #d282ff;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+}
+
+.stat-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sc);
+  box-shadow: 0 0 6px var(--sc);
+}
+
+.stat-label {
+  font-size: 9px;
+  font-weight: 600;
+  color: #c8c0da;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1;
+}
+
+.stat-pct {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.stat-bar {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(44, 34, 57, 0.92);
+  overflow: hidden;
+}
+
+.stat-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--sc-soft), var(--sc));
+}
+
+.numbers .stat-bar,
+.numbers .stats-panel .stat-bar {
+  display: none;
+}
+
+/* ------------------------------------------------------- stats: caption strip */
+.stats-strip {
+  position: relative;
+  flex: 0 0 var(--caption);
+  height: var(--caption);
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0 4px;
+  background: var(--strip-bg);
+  border-top: 1px solid var(--strip-line);
+  border-radius: 0 0 10px 10px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.show-stats.caption-mode .stats-strip {
+  opacity: 1;
+}
+
+/* Panel mode draws its own plate over the map; the caption band stays clear. */
+.show-stats.panel-mode .stats-strip {
+  opacity: 0;
+  background: transparent;
+  border-top-color: transparent;
+}
+
+/* --------------------------------------------------------- stats: panel mode */
+.stats-panel {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 8px 10px 9px;
+  border-radius: 10px;
+  background: linear-gradient(170deg, rgba(25, 19, 38, 0.95), rgba(11, 9, 17, 0.95));
+  border: 1px solid rgba(88, 64, 126, 0.75);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.show-stats.panel-mode .stats-panel {
+  opacity: 1;
+}
+
+.stats-panel .stat-item {
+  display: block;
+  height: auto;
+  padding: 0;
+  margin-top: 7px;
+}
+
+.stats-panel .stat-item:first-child {
+  margin-top: 0;
+}
+
+.stats-panel .stat-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.stats-panel .stat-label {
+  flex: 1;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--soft);
+}
+
+.stats-panel .stat-pct {
+  margin-left: 0;
+  font-size: 10px;
+}
+
+.stats-panel .stat-bar {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  display: block;
+  margin-top: 4px;
+  height: 6px;
+  border-radius: 3px;
+}

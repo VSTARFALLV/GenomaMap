@@ -17,14 +17,27 @@
  *   - quit when the host stops refreshing the state file (stale guard);
  *   - single instance lock.
  *
+ *   - overlay mode: transparent, frameless, always-on-top minimap and HUD
+ *     windows rendered from overlay_state.json (electron/overlay/*). The
+ *     map window is click-through unless map.edit is set, the HUD is
+ *     click-through unless the launcher is visible. Window geometry is
+ *     written back to overlay_geom.json for the Python host. The launcher
+ *     hides instead of quitting; the process lives while the host keeps
+ *     refreshing the overlay state. In the packaged single-exe build the
+ *     Electron app spawns the Python backend itself (--backend).
+ *
  * CLI: electron.exe . --state <json> --cmd <json> --preview <png>
- *                      [--splash <html>] [--log <txt>]
+ *                      [--overlay <state json>] [--geom <json>]
+ *                      [--base <dir>] [--backend <exe>]
+ *                      [--splash <html>] [--log <txt>] [--no-splash]
  */
 
 const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 // --------------------------------------------------------------------- config
 const WINDOW_WIDTH = 1200;
@@ -61,15 +74,47 @@ const STEAM_LOGIN_WIDTH = 600;
 const STEAM_LOGIN_HEIGHT = 900;
 const STEAM_LOGIN_POLL_MS = 1000;
 
+// Overlay: the Python host writes overlay_state.json every ~200 ms.
+const OVERLAY_MAP_TITLE = 'GenomaMap Overlay Map';
+const OVERLAY_HUD_TITLE = 'GenomaMap Overlay HUD';
+const OVERLAY_POLL_MS = 100;
+const OVERLAY_STALE_AFTER_MS = 5000;
+const OVERLAY_GEOM_DEBOUNCE_MS = 80;
+const OVERLAY_DEFAULT_CAPTION = 24;
+const OVERLAY_MIN_SIZE = 180;
+const OVERLAY_MAX_SIZE = 900;
+const OVERLAY_MIN_HUD_WIDTH = 160;
+const OVERLAY_MAX_HUD_WIDTH = 520;
+const OVERLAY_GEOM_LOCK_MS = 700;
+const OVERLAY_HUD_ROW_PX = 46;
+const OVERLAY_LAUNCHER_SUPPRESS_MS = 3000;
+const BACKEND_START_GRACE_MS = 15000; // backend boot + first state write
+const RENDERER_MAP = path.join(__dirname, 'overlay', 'map.html');
+const RENDERER_HUD = path.join(__dirname, 'overlay', 'hud.html');
+
 // --------------------------------------------------------------- arg parsing
 function parseArgs(argv) {
-  const parsed = { state: null, cmd: null, preview: null, log: null, splash: null };
+  const parsed = {
+    state: null,
+    cmd: null,
+    preview: null,
+    log: null,
+    splash: null,
+    overlay: null,
+    geom: null,
+    base: null,
+    backend: null
+  };
   const known = {
     '--state': 'state',
     '--cmd': 'cmd',
     '--preview': 'preview',
     '--log': 'log',
-    '--splash': 'splash'
+    '--splash': 'splash',
+    '--overlay': 'overlay',
+    '--geom': 'geom',
+    '--base': 'base',
+    '--backend': 'backend'
   };
   for (let i = 0; i < argv.length; i += 1) {
     const token = String(argv[i] || '');
@@ -97,11 +142,61 @@ const PROJECT_BASE = path.resolve(APP_BASE, '..');
 const cli = parseArgs(process.argv);
 const NO_SPLASH = process.argv.includes('--no-splash');
 
-const statePath = cli.state || path.join(PROJECT_BASE, 'launcher_state.json');
-const cmdPath = cli.cmd || path.join(PROJECT_BASE, 'launcher_cmd.json');
-const previewPath = cli.preview || path.join(PROJECT_BASE, 'launcher_preview.png');
+// The packaged single-exe build keeps runtime files in the per-user data
+// folder; in development (Python spawns Electron) the defaults stay in the
+// project folder just like before.
+const DATA_DIR = (() => {
+  try {
+    const root = process.platform === 'win32'
+      ? (process.env.LOCALAPPDATA || app.getPath('appData'))
+      : app.getPath('appData');
+    return path.join(root, 'GenomaMap', 'TheIsleMinimap');
+  } catch (err) {
+    return path.join(PROJECT_BASE, 'data');
+  }
+})();
+const BASE_DIR = cli.base || (app.isPackaged ? DATA_DIR : PROJECT_BASE);
+
+const statePath = cli.state || path.join(BASE_DIR, 'launcher_state.json');
+const cmdPath = cli.cmd || path.join(BASE_DIR, 'launcher_cmd.json');
+const previewPath = cli.preview || path.join(BASE_DIR, 'launcher_preview.png');
+const overlayPath = cli.overlay || path.join(BASE_DIR, 'overlay_state.json');
+const geomPath = cli.geom || path.join(BASE_DIR, 'overlay_geom.json');
 const splashPath = cli.splash || RENDERER_SPLASH;
 const logPath = cli.log || null;
+
+// A Python host that spawned us (dev mode) passes --state/--overlay; it owns
+// the backend, so we never spawn one in that case. The packaged build has no
+// external host: it starts the backend itself and then polls its files.
+const EXTERNAL_HOST = Boolean(cli.state || cli.overlay);
+
+function defaultBackendPath() {
+  if (!app.isPackaged) return null;
+  try {
+    const bundled = path.join(process.resourcesPath, 'backend',
+                              'GenomaMapBackend.exe');
+    if (fs.statSync(bundled).isFile()) return bundled;
+  } catch (err) {
+    /* no extraResources backend */
+  }
+  const own = path.resolve(process.execPath).toLowerCase();
+  const names = ['GenomaMap.exe', 'the_isle_minimap.exe', 'TheIsleMinimap.exe', 'GenomaMapBackend.exe'];
+  for (const name of names) {
+    const candidate = path.join(APP_BASE, name);
+    try {
+      if (candidate.toLowerCase() === own) continue;
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch (err) {
+      /* keep looking */
+    }
+  }
+  return null;
+}
+
+const BACKEND_ARG = cli.backend || process.env.GENOMAMAP_BACKEND || '';
+const BACKEND_EXE = BACKEND_ARG ? path.resolve(BACKEND_ARG) : defaultBackendPath();
+const BACKEND_ENABLED = Boolean(BACKEND_EXE)
+  && (Boolean(BACKEND_ARG) || !EXTERNAL_HOST);
 
 // -------------------------------------------------------------------- logging
 function safeJson(value) {
@@ -165,6 +260,36 @@ let steamLoginWin = null;
 let steamLoginPromise = null;
 let steamLoginCancel = null;
 let steamLoginPoll = null;
+
+// overlay state
+let overlayTimer = null;
+let overlayArmed = false; // at least one good overlay_state.json read
+let overlayState = null;
+let overlayStateKey = null;
+let overlayLastGoodAt = 0;
+let overlayArmedAt = 0;
+let overlayGeomLockUntil = 0;
+let launcherLocalHideUntil = 0;
+
+let mapWin = null;
+let mapReady = false;
+let mapIgnoreMouse = null;
+let hudWin = null;
+let hudReady = false;
+let hudIgnoreMouse = null;
+
+let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
+let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
+let geomTimer = null;
+let lastGeomJson = null;
+let dragSession = null;
+
+// Python backend (packaged single-exe mode)
+let backendProc = null;
+let backendToKill = null;
+let backendKillTimer = null;
+let backendShellSpawn = false;
+let quitCommandSent = false;
 
 // ---------------------------------------------------------------- json utils
 function stableStringify(value) {
@@ -425,6 +550,14 @@ function createWindow() {
     launcherReady = true;
     startWatchers(); // state/preview are pushed while the window is hidden
     if (splashFinished || launcherPendingShow) showLauncher();
+  });
+
+  // Overlay mode: the launcher is a tool window, not the app lifetime. Hide it
+  // and let the Python host flip launcher_visible back when it wants it again.
+  win.on('close', (event) => {
+    if (shuttingDown || !overlayArmed) return;
+    event.preventDefault();
+    hideLauncherFromUser();
   });
 
   win.on('closed', () => {
@@ -691,6 +824,11 @@ function fadeInLauncher() {
 
 function showLauncher() {
   if (launcherShown) return;
+  if (overlayArmed && overlayState && overlayState.launcher_visible === false) {
+    // The host wants the overlay without the launcher right now.
+    launcherPendingShow = false;
+    return;
+  }
   if (!win || win.isDestroyed() || !launcherReady) {
     launcherPendingShow = true;
     return;
@@ -880,6 +1018,940 @@ function steamLogin() {
 }
 
 // ------------------------------------------------------------------- polling
+// ------------------------------------------------------------------- overlay
+// The Python host writes overlay_state.json every ~200 ms and reads
+// overlay_geom.json back. Both windows are transparent, frameless,
+// always-on-top and out of the taskbar. The map follows map.edit for
+// click-through; the HUD is interactive only while the launcher is visible.
+
+const OVERLAY_STAT_ORDER = ['health', 'stamina', 'thirst', 'hunger'];
+
+function clampNumber(value, lo, hi) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return lo;
+  return Math.min(hi, Math.max(lo, n));
+}
+
+function numberOr(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function intOr(value, fallback) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function readOverlayFile() {
+  try {
+    const stat = fs.statSync(overlayPath);
+    if (!stat.isFile()) return null;
+    const raw = fs.readFileSync(overlayPath, 'utf8').replace(/^\uFEFF/, '');
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    return { data, mtime: stat.mtimeMs, size: stat.size };
+  } catch (err) {
+    return null;
+  }
+}
+
+function resolveMapSource(mapFile) {
+  const name = typeof mapFile === 'string' ? mapFile.trim() : '';
+  if (!name) return null;
+  const candidates = [];
+  if (path.isAbsolute(name)) {
+    candidates.push(name);
+  } else {
+    candidates.push(path.join(BASE_DIR, name));
+    candidates.push(path.join(BASE_DIR, 'maps', name));
+    candidates.push(path.join(PROJECT_BASE, 'maps', name));
+  }
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return pathToFileURL(candidate).href;
+    } catch (err) {
+      /* try the next candidate */
+    }
+  }
+  // Keep the URL well-formed so the renderer can show a "missing map" state.
+  const fallback = path.isAbsolute(name) ? name : path.join(BASE_DIR, 'maps', name);
+  return pathToFileURL(fallback).href;
+}
+
+function normalizeStat(source) {
+  const stat = source && typeof source === 'object' ? source : {};
+  const key = typeof stat.key === 'string' ? stat.key.slice(0, 32) : '';
+  const rawValue = stat.value;
+  let value = null;
+  if (rawValue !== null && rawValue !== undefined) {
+    value = Number.isFinite(Number(rawValue)) ? clampNumber(rawValue, 0, 1) : null;
+  }
+  return {
+    key,
+    label: typeof stat.label === 'string' ? stat.label.slice(0, 60) : key,
+    short: typeof stat.short === 'string' ? stat.short.slice(0, 12) : key.toUpperCase().slice(0, 3),
+    color: typeof stat.color === 'string' ? stat.color.slice(0, 32) : '#a855f7',
+    value
+  };
+}
+
+function normalizeMarker(source) {
+  const marker = source && typeof source === 'object' ? source : {};
+  return {
+    fx: clampNumber(numberOr(marker.fx, 0), -1, 2),
+    fy: clampNumber(numberOr(marker.fy, 0), -1, 2),
+    name: typeof marker.name === 'string' ? marker.name.slice(0, 120) : '',
+    dino: typeof marker.dino === 'string' ? marker.dino.slice(0, 120) : '',
+    grow: Number.isFinite(Number(marker.grow)) ? Number(marker.grow) : null,
+    self: marker.self === true,
+    color: typeof marker.color === 'string' ? marker.color.slice(0, 32) : null
+  };
+}
+
+function overlayMapPayload(state) {
+  const source = state && typeof state === 'object' ? state : {};
+  const map = source.map && typeof source.map === 'object' ? source.map : {};
+  const gameOnly = source.game_only === true;
+  const gameActive = source.game_active !== false;
+  const visible = map.visible !== false && (!gameOnly || gameActive);
+  const size = Math.round(clampNumber(numberOr(map.size, mapGeom.size), OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
+  const caption = Math.round(clampNumber(numberOr(map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80));
+  const markers = Array.isArray(map.markers) ? map.markers : [];
+  const stats = Array.isArray(map.stats) ? map.stats : [];
+  return {
+    visible,
+    x: intOr(map.x, mapGeom.x),
+    y: intOr(map.y, mapGeom.y),
+    size,
+    caption,
+    map_file: typeof map.map_file === 'string' ? map.map_file : '',
+    map_src: resolveMapSource(map.map_file),
+    left: clampNumber(numberOr(map.left, 0), 0, 1),
+    top: clampNumber(numberOr(map.top, 0), 0, 1),
+    zoom: clampNumber(numberOr(map.zoom, 1), 1, 20),
+    edit: map.edit === true,
+    grid: map.grid !== false,
+    markers: markers.slice(0, 200).map(normalizeMarker),
+    stats: stats.slice(0, 8).map(normalizeStat),
+    show_stats: map.show_stats !== false,
+    position: map.position === 'panel' ? 'panel' : 'caption',
+    style: map.style === 'numbers' ? 'numbers' : 'bars'
+  };
+}
+
+function overlayHudPayload(state) {
+  const source = state && typeof state === 'object' ? state : {};
+  const hud = source.hud && typeof source.hud === 'object' ? source.hud : {};
+  const map = source.map && typeof source.map === 'object' ? source.map : {};
+  const rawValues = hud.values && typeof hud.values === 'object' ? hud.values : {};
+  const rawStats = hud.stats && typeof hud.stats === 'object' ? hud.stats : {};
+  const values = {};
+  for (const key of OVERLAY_STAT_ORDER) {
+    const rawValue = rawValues[key];
+    if (rawValue === null || rawValue === undefined) {
+      values[key] = null;
+    } else {
+      values[key] = Number.isFinite(Number(rawValue)) ? clampNumber(rawValue, 0, 1) : null;
+    }
+  }
+  const hasStatFlags = Object.keys(rawStats).length > 0;
+  const stats = {};
+  const rows = [];
+  for (const key of OVERLAY_STAT_ORDER) {
+    const on = hasStatFlags
+      ? rawStats[key] === true
+      : (key === 'health' || key === 'stamina');
+    stats[key] = on;
+    if (on) rows.push(key);
+  }
+  const style = String(hud.style) === 'clean' ? 'clean' : 'panel';
+  const width = Math.round(clampNumber(numberOr(hud.width, hudGeom.width), OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH));
+  const gameOnly = source.game_only === true;
+  const gameActive = source.game_active !== false;
+  return {
+    visible: hud.visible !== false && (!gameOnly || gameActive),
+    x: intOr(hud.x, hudGeom.x),
+    y: intOr(hud.y, hudGeom.y),
+    width,
+    height: hudGeom.height,
+    style,
+    values,
+    stats,
+    rows,
+    launcher_visible: source.launcher_visible !== false,
+    edit: map.edit === true,
+    game_only: gameOnly,
+    game_active: gameActive
+  };
+}
+
+function hudEstimateHeight(hud) {
+  const rows = Math.max(1, Array.isArray(hud.rows) ? hud.rows.length : 2);
+  return hud.style === 'clean'
+    ? 10 + OVERLAY_HUD_ROW_PX * rows
+    : 34 + OVERLAY_HUD_ROW_PX * rows + 8;
+}
+
+// ------------------------------------------------------------------- windows
+function overlayWebPreferences() {
+  return {
+    preload: path.join(__dirname, 'preload.js'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    spellcheck: false,
+    backgroundThrottling: false
+  };
+}
+
+function createMapWindow(map) {
+  const target = new BrowserWindow({
+    width: map.size,
+    height: map.size + map.caption,
+    x: map.x,
+    y: map.y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: false,
+    show: false,
+    title: OVERLAY_MAP_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  mapWin = target;
+  mapReady = false;
+  mapIgnoreMouse = null;
+  mapGeom = { x: map.x, y: map.y, size: map.size, caption: map.caption };
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    // Non-resizable frameless windows get an implicit minimum track size on
+    // Windows that would block programmatic shrinking (HUD content height,
+    // map resize handle). Clear it so setSize() can go both ways.
+    target.setMinimumSize(1, 1);
+  } catch (err) {
+    log('overlay map topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(OVERLAY_MAP_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (mapWin !== target || target.isDestroyed()) return;
+    mapReady = true;
+    setOverlayWindowVisible(mapWin, overlayMapPayload(overlayState).visible, 'map');
+    sendOverlayState();
+    log('overlay map ready');
+  });
+
+  const trackBounds = () => {
+    if (mapWin !== target || target.isDestroyed()) return;
+    const bounds = target.getBounds();
+    mapGeom = {
+      x: bounds.x,
+      y: bounds.y,
+      size: bounds.width,
+      caption: Math.max(0, bounds.height - bounds.width)
+    };
+    scheduleGeomWrite();
+  };
+  target.on('move', trackBounds);
+  target.on('resize', trackBounds);
+  target.on('closed', () => {
+    if (mapWin !== target) return;
+    mapWin = null;
+    mapReady = false;
+    mapIgnoreMouse = null;
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => {
+    if (mapWin !== target) return;
+    sendOverlayState();
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('overlay map did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('overlay map render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (mapWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_MAP).catch((err) => {
+    log('overlay map load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
+function createHudWindow(hud) {
+  const height = Math.max(40, hud.height || hudEstimateHeight(hud));
+  const target = new BrowserWindow({
+    width: hud.width,
+    height,
+    x: hud.x,
+    y: hud.y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: false,
+    show: false,
+    title: OVERLAY_HUD_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  hudWin = target;
+  hudReady = false;
+  hudIgnoreMouse = null;
+  hudGeom = { x: hud.x, y: hud.y, width: hud.width, height };
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setMinimumSize(1, 1);
+  } catch (err) {
+    log('overlay hud topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(OVERLAY_HUD_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (hudWin !== target || target.isDestroyed()) return;
+    hudReady = true;
+    setOverlayWindowVisible(hudWin, overlayHudPayload(overlayState).visible, 'hud');
+    sendOverlayState();
+    log('overlay hud ready');
+  });
+
+  const trackBounds = () => {
+    if (hudWin !== target || target.isDestroyed()) return;
+    const bounds = target.getBounds();
+    hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    scheduleGeomWrite();
+  };
+  target.on('move', trackBounds);
+  target.on('resize', trackBounds);
+  target.on('closed', () => {
+    if (hudWin !== target) return;
+    hudWin = null;
+    hudReady = false;
+    hudIgnoreMouse = null;
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => {
+    if (hudWin !== target) return;
+    sendOverlayState();
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('overlay hud did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('overlay hud render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (hudWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_HUD).catch((err) => {
+    log('overlay hud load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
+function setOverlayWindowVisible(target, visible, key) {
+  if (!target || target.isDestroyed()) return;
+  const ready = key === 'map' ? mapReady : hudReady;
+  try {
+    if (visible) {
+      if (!ready) return; // shown from ready-to-show
+      if (!target.isVisible()) {
+        target.showInactive();
+        log(`overlay ${key} shown`);
+      }
+    } else if (target.isVisible()) {
+      target.hide();
+      log(`overlay ${key} hidden`);
+    }
+  } catch (err) {
+    log(`overlay ${key} visibility failed`, err && err.message ? err.message : String(err));
+  }
+}
+
+function applyMapBounds(map) {
+  const target = mapWin;
+  if (!target || target.isDestroyed()) return;
+  if (dragSession || Date.now() < overlayGeomLockUntil) return;
+  const bounds = target.getBounds();
+  const want = { x: map.x, y: map.y, width: map.size, height: map.size + map.caption };
+  if (bounds.x === want.x && bounds.y === want.y
+    && bounds.width === want.width && bounds.height === want.height) return;
+  try {
+    target.setBounds(want);
+    mapGeom = { x: want.x, y: want.y, size: want.width, caption: want.height - want.width };
+    scheduleGeomWrite();
+  } catch (err) {
+    log('overlay map setBounds failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function applyHudBounds(hud) {
+  const target = hudWin;
+  if (!target || target.isDestroyed()) return;
+  if (dragSession || Date.now() < overlayGeomLockUntil) return;
+  const bounds = target.getBounds();
+  const height = Math.max(40, hudGeom.height || hud.height || 120);
+  if (bounds.x === hud.x && bounds.y === hud.y && bounds.width === hud.width) return;
+  try {
+    target.setBounds({ x: hud.x, y: hud.y, width: hud.width, height });
+    hudGeom = { x: hud.x, y: hud.y, width: hud.width, height };
+    scheduleGeomWrite();
+  } catch (err) {
+    log('overlay hud setBounds failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function setOverlayIgnoreMouse(target, ignore, key) {
+  if (!target || target.isDestroyed()) return;
+  const previous = key === 'map' ? mapIgnoreMouse : hudIgnoreMouse;
+  if (previous === ignore) return;
+  try {
+    if (ignore) target.setIgnoreMouseEvents(true, { forward: true });
+    else target.setIgnoreMouseEvents(false);
+  } catch (err) {
+    log(`overlay ${key} setIgnoreMouseEvents failed`, err && err.message ? err.message : String(err));
+    return;
+  }
+  if (key === 'map') mapIgnoreMouse = ignore;
+  else hudIgnoreMouse = ignore;
+  log(`overlay ${key} click-through=${ignore}`);
+}
+
+function applyOverlayMouse() {
+  const map = overlayMapPayload(overlayState);
+  const launcherVisible = overlayState ? overlayState.launcher_visible !== false : true;
+  if (mapWin && !mapWin.isDestroyed()) {
+    setOverlayIgnoreMouse(mapWin, !map.edit, 'map');
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    setOverlayIgnoreMouse(hudWin, !(launcherVisible && !map.edit), 'hud');
+  }
+}
+
+function overlaySend(target, channel, payload) {
+  if (!target || target.isDestroyed()) return;
+  const contents = target.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  try {
+    contents.send(channel, payload);
+  } catch (err) {
+    log('overlay send failed', channel, err && err.message ? err.message : String(err));
+  }
+}
+
+function sendOverlayState() {
+  if (mapWin && !mapWin.isDestroyed()) {
+    overlaySend(mapWin, 'overlay:state', overlayMapPayload(overlayState));
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    overlaySend(hudWin, 'overlay:state', overlayHudPayload(overlayState));
+  }
+}
+
+function applyOverlayLauncher(visible) {
+  if (!win || win.isDestroyed()) return;
+  if (!visible) {
+    launcherLocalHideUntil = 0;
+    if (win.isVisible()) {
+      win.hide();
+      launcherShown = false;
+      launcherPendingShow = false;
+      log('launcher hidden by overlay state');
+    }
+    return;
+  }
+  if (Date.now() < launcherLocalHideUntil) return; // user just hid it, wait for the host ack
+  if (!splashFinished && !splashSkipped) {
+    launcherPendingShow = true;
+    return;
+  }
+  if (!launcherShown) {
+    showLauncher();
+  } else if (!win.isVisible()) {
+    try {
+      win.show();
+    } catch (err) {
+      /* ignore */
+    }
+  }
+}
+
+function hideLauncherFromUser() {
+  if (!win || win.isDestroyed()) return;
+  launcherLocalHideUntil = Date.now() + OVERLAY_LAUNCHER_SUPPRESS_MS;
+  if (win.isVisible()) win.hide();
+  launcherShown = false;
+  launcherPendingShow = false;
+  log('launcher hidden by user (overlay mode)');
+  deliverCommand({ cmd: 'set_launcher_visible', args: { value: false } }).catch(() => {});
+}
+
+function applyOverlayState(state) {
+  overlayState = state;
+  const map = overlayMapPayload(state);
+  const hud = overlayHudPayload(state);
+
+  if (map.visible) {
+    if (!mapWin || mapWin.isDestroyed()) createMapWindow(map);
+    else {
+      applyMapBounds(map);
+      setOverlayWindowVisible(mapWin, true, 'map');
+    }
+  } else if (mapWin && !mapWin.isDestroyed()) {
+    setOverlayWindowVisible(mapWin, false, 'map');
+  }
+
+  if (hud.visible) {
+    if (!hudWin || hudWin.isDestroyed()) createHudWindow(hud);
+    else {
+      applyHudBounds(hud);
+      setOverlayWindowVisible(hudWin, true, 'hud');
+    }
+  } else if (hudWin && !hudWin.isDestroyed()) {
+    setOverlayWindowVisible(hudWin, false, 'hud');
+  }
+
+  applyOverlayMouse();
+  applyOverlayLauncher(state.launcher_visible !== false);
+  sendOverlayState();
+  scheduleGeomWrite();
+}
+
+// -------------------------------------------------------------- geometry file
+function refreshGeomFromWindows() {
+  if (mapWin && !mapWin.isDestroyed()) {
+    const bounds = mapWin.getBounds();
+    mapGeom = {
+      x: bounds.x,
+      y: bounds.y,
+      size: bounds.width,
+      caption: Math.max(0, bounds.height - bounds.width)
+    };
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    const bounds = hudWin.getBounds();
+    hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+  }
+}
+
+function scheduleGeomWrite() {
+  if (geomTimer) return;
+  geomTimer = setTimeout(() => {
+    geomTimer = null;
+    writeGeomFile();
+  }, OVERLAY_GEOM_DEBOUNCE_MS);
+}
+
+function writeGeomFile() {
+  if (!overlayArmed) return; // no host that would read it (dev without overlay state)
+  refreshGeomFromWindows();
+  const payload = {
+    map: {
+      x: mapGeom.x,
+      y: mapGeom.y,
+      size: mapGeom.size,
+      caption: mapGeom.caption
+    },
+    hud: {
+      x: hudGeom.x,
+      y: hudGeom.y,
+      width: hudGeom.width,
+      height: hudGeom.height
+    }
+  };
+  const json = JSON.stringify(payload);
+  if (json === lastGeomJson) return;
+  lastGeomJson = json;
+  const tmp = geomPath + '.tmp';
+  try {
+    fs.writeFileSync(tmp, json, 'utf8');
+    fs.renameSync(tmp, geomPath);
+    log('overlay geom written', payload);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      try {
+        fs.mkdirSync(path.dirname(geomPath), { recursive: true });
+        fs.writeFileSync(tmp, json, 'utf8');
+        fs.renameSync(tmp, geomPath);
+        log('overlay geom written', payload);
+        return;
+      } catch (retryErr) {
+        log('overlay geom write failed', retryErr && retryErr.message ? retryErr.message : String(retryErr));
+        return;
+      }
+    }
+    log('overlay geom write failed', err && err.message ? err.message : String(err));
+  }
+}
+
+// ------------------------------------------------------------------ watcher
+function startOverlayWatcher() {
+  if (overlayTimer) return;
+  overlayTimer = setInterval(() => pollOverlayState(false), OVERLAY_POLL_MS);
+  pollOverlayState(true);
+}
+
+function stopOverlayWatcher() {
+  if (overlayTimer) clearInterval(overlayTimer);
+  overlayTimer = null;
+}
+
+function pollOverlayState(force) {
+  if (shuttingDown) return;
+  const read = readOverlayFile();
+  if (!read) {
+    if (overlayArmed && overlayLastGoodAt
+      && Date.now() - overlayLastGoodAt > OVERLAY_STALE_AFTER_MS) {
+      log('overlay state is stale, quitting', {
+        overlayPath,
+        lastGoodMs: Date.now() - overlayLastGoodAt
+      });
+      quitApp();
+    }
+    return;
+  }
+  overlayLastGoodAt = Date.now();
+  if (!overlayArmed) {
+    overlayArmed = true;
+    overlayArmedAt = Date.now();
+    log('overlay armed', { overlayPath, geomPath });
+  }
+  // The host writes every ~200 ms; a frozen file means it is gone. Give a
+  // grace window after arming so an old leftover file cannot kill startup.
+  const freshAt = Math.max(read.mtime || 0, overlayArmedAt);
+  const age = Date.now() - freshAt;
+  if (age > OVERLAY_STALE_AFTER_MS) {
+    log('overlay state is stale (not refreshed), quitting', {
+      overlayPath,
+      mtimeAgeMs: read.mtime ? Math.round(Date.now() - read.mtime) : null
+    });
+    quitApp();
+    return;
+  }
+  const key = stableStringify(read.data);
+  if (!force && key === overlayStateKey) return;
+  try {
+    applyOverlayState(read.data);
+    overlayStateKey = key;
+    log('overlay state applied', {
+      map: Boolean(read.data.map && read.data.map.visible !== false),
+      hud: Boolean(read.data.hud && read.data.hud.visible !== false),
+      launcher: read.data.launcher_visible !== false
+    });
+  } catch (err) {
+    // Never let a malformed state kill the overlay loop; retry on the next tick.
+    log('overlay state apply failed', err && err.stack ? err.stack : String(err));
+  }
+}
+
+// ------------------------------------------------------------ drag and resize
+function overlayTargetFor(event) {
+  const sender = event && event.sender;
+  if (!sender) return null;
+  if (mapWin && !mapWin.isDestroyed() && mapWin.webContents === sender) return { win: mapWin, key: 'map' };
+  if (hudWin && !hudWin.isDestroyed() && hudWin.webContents === sender) return { win: hudWin, key: 'hud' };
+  return null;
+}
+
+function overlayPoint(raw) {
+  return {
+    x: numberOr(raw && raw.x, 0),
+    y: numberOr(raw && raw.y, 0)
+  };
+}
+
+function overlayMapEditable() {
+  return Boolean(overlayState && overlayState.map && overlayState.map.edit === true);
+}
+
+function overlayLauncherVisible() {
+  return !overlayState || overlayState.launcher_visible !== false;
+}
+
+ipcMain.on('overlay:drag-begin', (event, rawPoint) => {
+  const target = overlayTargetFor(event);
+  if (!target) return;
+  if (target.key === 'map' && !overlayMapEditable()) return;
+  if (target.key === 'hud' && (!overlayLauncherVisible() || overlayMapEditable())) return;
+  const point = overlayPoint(rawPoint);
+  const bounds = target.win.getBounds();
+  dragSession = {
+    kind: 'move',
+    key: target.key,
+    win: target.win,
+    cursorX: point.x,
+    cursorY: point.y,
+    x: bounds.x,
+    y: bounds.y
+  };
+  log(`overlay ${target.key} drag begin`, { x: bounds.x, y: bounds.y });
+});
+
+ipcMain.on('overlay:drag-update', (event, rawPoint) => {
+  if (!dragSession || dragSession.kind !== 'move') return;
+  const target = overlayTargetFor(event);
+  if (!target || target.win !== dragSession.win || target.win.isDestroyed()) return;
+  const point = overlayPoint(rawPoint);
+  const nextX = Math.round(dragSession.x + point.x - dragSession.cursorX);
+  const nextY = Math.round(dragSession.y + point.y - dragSession.cursorY);
+  try {
+    target.win.setPosition(nextX, nextY);
+    overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
+    scheduleGeomWrite();
+  } catch (err) {
+    log(`overlay ${target.key} drag failed`, err && err.message ? err.message : String(err));
+  }
+});
+
+ipcMain.on('overlay:drag-end', () => {
+  if (!dragSession) return;
+  const key = dragSession.key;
+  dragSession = null;
+  scheduleGeomWrite();
+  log(`overlay ${key} drag end`);
+});
+
+ipcMain.on('overlay:resize-begin', (event, rawPoint) => {
+  const target = overlayTargetFor(event);
+  if (!target || target.key !== 'map' || !overlayMapEditable()) return;
+  const point = overlayPoint(rawPoint);
+  const bounds = target.win.getBounds();
+  dragSession = {
+    kind: 'resize',
+    key: 'map',
+    win: target.win,
+    cursorX: point.x,
+    cursorY: point.y,
+    size: bounds.width,
+    caption: Math.max(0, bounds.height - bounds.width)
+  };
+  log('overlay map resize begin', { size: bounds.width });
+});
+
+ipcMain.on('overlay:resize-update', (event, rawPoint) => {
+  if (!dragSession || dragSession.kind !== 'resize') return;
+  const target = overlayTargetFor(event);
+  if (!target || target.win !== dragSession.win || target.win.isDestroyed()) return;
+  const point = overlayPoint(rawPoint);
+  const delta = Math.max(point.x - dragSession.cursorX, point.y - dragSession.cursorY);
+  const size = Math.round(clampNumber(dragSession.size + delta, OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
+  const bounds = target.win.getBounds();
+  if (bounds.width === size) return;
+  try {
+    target.win.setSize(size, size + dragSession.caption);
+    overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
+    scheduleGeomWrite();
+  } catch (err) {
+    log('overlay map resize failed', err && err.message ? err.message : String(err));
+  }
+});
+
+ipcMain.on('overlay:resize-end', () => {
+  if (!dragSession || dragSession.kind !== 'resize') return;
+  dragSession = null;
+  scheduleGeomWrite();
+  log('overlay map resize end');
+});
+
+ipcMain.on('overlay:hud-height', (event, rawHeight) => {
+  const target = overlayTargetFor(event);
+  if (!target || target.key !== 'hud' || target.win.isDestroyed()) return;
+  const height = Math.round(clampNumber(rawHeight, 40, 800));
+  const bounds = target.win.getBounds();
+  if (Math.abs(bounds.height - height) < 1) return;
+  try {
+    target.win.setSize(bounds.width, height);
+    hudGeom = { x: bounds.x, y: bounds.y, width: bounds.width, height };
+    scheduleGeomWrite();
+    log('overlay hud sized', { width: bounds.width, height });
+  } catch (err) {
+    log('overlay hud resize failed', err && err.message ? err.message : String(err));
+  }
+});
+
+function closeOverlayWindows() {
+  const targets = [['map', mapWin], ['hud', hudWin]];
+  for (const [key, target] of targets) {
+    if (!target || target.isDestroyed()) continue;
+    try {
+      target.destroy();
+    } catch (err) {
+      log(`overlay ${key} destroy failed`, err && err.message ? err.message : String(err));
+    }
+  }
+  mapWin = null;
+  hudWin = null;
+  mapReady = false;
+  hudReady = false;
+  mapIgnoreMouse = null;
+  hudIgnoreMouse = null;
+}
+
+// ------------------------------------------------------------------ backend
+// Packaged single-exe mode: Electron is the entry point and starts the Python
+// backend, which then writes overlay_state.json. A Python host that started us
+// (dev mode) passes --state/--overlay, so we never double-spawn.
+function backendArgs() {
+  return [
+    '--backend-only',
+    '--base', BASE_DIR,
+    '--overlay', overlayPath,
+    '--state', statePath,
+    '--cmd', cmdPath,
+    '--preview', previewPath
+  ];
+}
+
+function spawnBackend() {
+  if (backendProc || backendToKill) return;
+  if (!BACKEND_ENABLED || !BACKEND_EXE) return;
+  try {
+    if (!fs.statSync(BACKEND_EXE).isFile()) {
+      log('backend not found', BACKEND_EXE);
+      return;
+    }
+  } catch (err) {
+    log('backend not found', BACKEND_EXE);
+    return;
+  }
+  try {
+    fs.mkdirSync(BASE_DIR, { recursive: true });
+  } catch (err) {
+    /* a read-only base is fine; the backend reports its own errors */
+  }
+  const args = backendArgs();
+  const env = Object.assign({}, process.env, {
+    GENOMAMAP_BACKEND_ONLY: '1',
+    GENOMAMAP_BASE: BASE_DIR
+  });
+  delete env.ELECTRON_RUN_AS_NODE;
+  backendShellSpawn = /\.(bat|cmd)$/i.test(BACKEND_EXE);
+  let child = null;
+  try {
+    if (backendShellSpawn) {
+      const quote = (value) => (/[\s"]/.test(value) ? '"' + String(value).replace(/"/g, '\\"') + '"' : String(value));
+      const command = [BACKEND_EXE].concat(args).map(quote).join(' ');
+      child = spawn(command, [], { shell: true, cwd: BASE_DIR, env, windowsHide: true, stdio: 'ignore' });
+    } else {
+      child = spawn(BACKEND_EXE, args, { cwd: BASE_DIR, env, windowsHide: true, stdio: 'ignore' });
+    }
+  } catch (err) {
+    log('backend spawn failed', err && err.message ? err.message : String(err));
+    return;
+  }
+  backendProc = child;
+  log('backend started', {
+    exe: BACKEND_EXE,
+    pid: child.pid || null,
+    shell: backendShellSpawn,
+    args
+  });
+  child.on('error', (err) => {
+    log('backend error', err && err.message ? err.message : String(err));
+    if (backendProc === child) backendProc = null;
+  });
+  child.on('exit', (code, signal) => {
+    log('backend exited', { code, signal });
+    if (backendProc === child) backendProc = null;
+  });
+}
+
+function terminateBackend() {
+  const pending = backendToKill;
+  if (backendKillTimer) {
+    clearTimeout(backendKillTimer);
+    backendKillTimer = null;
+  }
+  backendToKill = null;
+  if (!pending) return;
+  const { child, pid, shell } = pending;
+  try {
+    if (!child || child.killed) return;
+    if (shell && pid) {
+      // Killing the cmd.exe wrapper would leave the real process behind.
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      killer.on('error', () => {});
+    } else {
+      child.kill();
+    }
+    log('backend killed', { pid: pid || null });
+  } catch (err) {
+    log('backend kill failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function stopBackend(graceful) {
+  const child = backendProc;
+  if (!child) return;
+  backendProc = null;
+  backendToKill = { child, pid: child.pid, shell: backendShellSpawn };
+  log('backend stopping', { pid: child.pid || null, graceful: Boolean(graceful) });
+  if (!graceful) {
+    terminateBackend();
+    return;
+  }
+  // genoma:quit already delivered it; a duplicate would leave a stale quit
+  // command file behind for the next backend start.
+  if (!quitCommandSent) deliverCommand({ cmd: 'quit', args: {} }).catch(() => {});
+  backendKillTimer = setTimeout(() => {
+    backendKillTimer = null;
+    terminateBackend();
+  }, 800);
+}
+
 function startWatchers() {
   stopWatchers();
   refreshState(true);
@@ -887,7 +1959,9 @@ function startWatchers() {
 
   stateTimer = setInterval(() => refreshState(false), STATE_POLL_MS);
   previewTimer = setInterval(() => refreshPreview(false), PREVIEW_POLL_MS);
-  staleGuardArmedAt = Date.now() + STALE_START_DELAY_MS;
+  // A backend we just spawned needs a moment to boot and write its first
+  // state; only then does the stale guard make sense.
+  staleGuardArmedAt = Date.now() + (backendProc ? BACKEND_START_GRACE_MS : STALE_START_DELAY_MS);
   staleTimer = setInterval(checkStaleState, STALE_POLL_MS);
 }
 
@@ -904,6 +1978,7 @@ function stopWatchers() {
 
 function checkStaleState() {
   if (shuttingDown) return;
+  if (overlayArmed) return; // overlay_state.json is the liveness source in overlay mode
   if (Date.now() < staleGuardArmedAt) return;
   let stat = null;
   try {
@@ -932,8 +2007,11 @@ function quitApp() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  stopOverlayWatcher();
   if (steamLoginCancel) steamLoginCancel();
   disposeSplash();
+  closeOverlayWindows();
+  stopBackend(true);
   try {
     app.quit();
   } catch (err) {
@@ -945,8 +2023,11 @@ function requestClose() {
   if (shuttingDown) return;
   shuttingDown = true;
   stopWatchers();
+  stopOverlayWatcher();
   if (steamLoginCancel) steamLoginCancel();
   disposeSplash();
+  closeOverlayWindows();
+  stopBackend(true);
   const target = win;
   if (target && !target.isDestroyed()) {
     try {
@@ -957,14 +2038,12 @@ function requestClose() {
   }
   // Safety net: never leave a zombie launcher behind.
   setTimeout(() => {
-    if (!win || win.isDestroyed()) {
-      try {
-        app.quit();
-      } catch (err) {
-        app.exit(0);
-      }
+    try {
+      app.quit();
+    } catch (err) {
+      app.exit(0);
     }
-  }, 1500);
+  }, 500);
 }
 
 // ---------------------------------------------------------------- IPC wiring
@@ -975,10 +2054,15 @@ ipcMain.handle('genoma:send', async (_event, cmd, args) => {
 });
 
 ipcMain.on('genoma:close', () => {
+  if (overlayArmed && !shuttingDown) {
+    hideLauncherFromUser();
+    return;
+  }
   requestClose();
 });
 
 ipcMain.handle('genoma:quit', async () => {
+  quitCommandSent = true;
   await deliverCommand({ cmd: 'quit', args: {} });
   setTimeout(() => requestClose(), 60);
   return { ok: true };
@@ -1004,8 +2088,13 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!launcherShown) return; // splash is still on screen
     if (!win || win.isDestroyed()) return;
+    if (!launcherShown) {
+      // In overlay mode a second launch is the user asking for the launcher
+      // back (the splash phase keeps waiting for the first reveal).
+      if (overlayArmed) showLauncher();
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -1017,8 +2106,16 @@ if (!app.requestSingleInstanceLock()) {
       cmdPath,
       previewPath,
       splashPath,
+      baseDir: BASE_DIR,
+      overlayPath,
+      geomPath,
+      backend: BACKEND_EXE,
+      externalHost: EXTERNAL_HOST,
       packaged: app.isPackaged
     });
+    // Packaged single-exe: start the Python backend before the first poll so
+    // overlay_state.json starts appearing immediately.
+    spawnBackend();
     if (NO_SPLASH) {
       splashFinished = true;
       splashSkipped = true;
@@ -1031,15 +2128,24 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
     createWindow();
+    startOverlayWatcher();
   });
 
   app.on('window-all-closed', () => {
+    // In overlay mode the process belongs to the Python host; it decides when
+    // to quit (stale state / quit command).
+    if (overlayArmed && !shuttingDown) return;
     app.quit();
   });
 
   app.on('before-quit', () => {
     stopWatchers();
+    stopOverlayWatcher();
     if (steamLoginCancel) steamLoginCancel();
     disposeSplash();
+  });
+
+  app.on('will-quit', () => {
+    terminateBackend();
   });
 }

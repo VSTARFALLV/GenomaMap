@@ -12,6 +12,12 @@
  *   steamLogin()  -> Promise<{ok:true}|{ok:false,cancelled:true}|{ok:false,error}>
  *                    opens the Steam OAuth window in its own session
  *   platform      -> process.platform
+ *
+ * Overlay windows (electron/overlay/*) use the same bridge plus window.genoma.overlay:
+ *   overlay.onState(cb)  -> unsubscribe()  overlay map/HUD payloads from main
+ *   overlay.dragBegin/DragUpdate/DragEnd(screenX, screenY)  move the window
+ *   overlay.resizeBegin/ResizeUpdate/ResizeEnd(screenX, screenY) resize the map
+ *   overlay.setHudHeight(px)  content height of the HUD panel (window follows)
  */
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -62,6 +68,40 @@ contextBridge.exposeInMainWorld('genoma', {
 
   steamLogin() {
     return ipcRenderer.invoke('genoma:steam-login');
+  },
+
+  overlay: {
+    onState(callback) {
+      return subscribe('overlay:state', callback);
+    },
+
+    dragBegin(x, y) {
+      ipcRenderer.send('overlay:drag-begin', { x, y });
+    },
+
+    dragUpdate(x, y) {
+      ipcRenderer.send('overlay:drag-update', { x, y });
+    },
+
+    dragEnd() {
+      ipcRenderer.send('overlay:drag-end');
+    },
+
+    resizeBegin(x, y) {
+      ipcRenderer.send('overlay:resize-begin', { x, y });
+    },
+
+    resizeUpdate(x, y) {
+      ipcRenderer.send('overlay:resize-update', { x, y });
+    },
+
+    resizeEnd() {
+      ipcRenderer.send('overlay:resize-end');
+    },
+
+    setHudHeight(height) {
+      ipcRenderer.send('overlay:hud-height', Number(height) || 0);
+    }
   },
 
   platform: process.platform

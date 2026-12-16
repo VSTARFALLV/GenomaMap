@@ -1,4 +1,4 @@
-# Локальные данные и секреты — не коммитим
+# Локальные данные и секреты
 config.json
 browser-profile/
 .browser-profile/
@@ -6,15 +6,23 @@ __pycache__/
 *.pyc
 *.log
 
+# сборка
 build/
+dist/
+release-build/
+launcher-build/
 *.spec
 
-# Electron launcher
+# Electron
 electron/node_modules/
 electron/.userdata/
 electron/.test*
 electron_profile/
-launcher-build/
-# Electron release archives
-dist/GenomaMap-*-win64/
-dist/GenomaMap-*-win64.zip
+
+# runtime-файлы backend/Electron
+overlay_state.json
+overlay_geom.json
+launcher_state.json
+launcher_cmd.json
+launcher_preview.png
+open_launcher.flag

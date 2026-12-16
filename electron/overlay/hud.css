@@ -1,0 +1,161 @@
+/*
+ * GenomaMap overlay — HUD panel window.
+ * Transparent window; the panel plate or the bare "clean" rows are the only
+ * painted pixels. Mirrors the launcher HUD preview (dots, names, percentages,
+ * rounded bars).
+ */
+
+:root {
+  --text: #f0ecfa;
+  --soft: #bcb0d4;
+  --muted: #a08cc4;
+  --faint: #6a5c80;
+  --track: #2c2239;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  color: var(--text);
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hud-root {
+  padding: 10px 12px 12px;
+  border-radius: 12px;
+  background: linear-gradient(170deg, rgba(25, 19, 38, 0.97), rgba(11, 9, 17, 0.97));
+  border: 1px solid rgba(88, 64, 126, 0.75);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.hud-root.clean {
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.hud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 14px;
+}
+
+.hud-title {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  color: var(--muted);
+}
+
+.hud-count {
+  font-size: 8px;
+  color: var(--faint);
+}
+
+.hud-line {
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(126, 88, 186, 0.4);
+  margin: 2px 0 6px;
+}
+
+.hud-root.clean .hud-head,
+.hud-root.clean .hud-line {
+  display: none;
+}
+
+.hud-rows {
+  display: block;
+}
+
+.hud-row {
+  display: block;
+  margin-top: 9px;
+}
+
+.hud-root.clean .hud-row {
+  margin-top: 12px;
+}
+
+.hud-root.clean .hud-row:first-child {
+  margin-top: 0;
+}
+
+.hud-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hud-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sc, #a855f7);
+  box-shadow: 0 0 7px var(--sc, #a855f7);
+}
+
+.hud-label {
+  flex: 1;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-pct {
+  text-align: right;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1;
+}
+
+.hud-bar {
+  position: relative;
+  display: block;
+  height: 6px;
+  margin-top: 4px;
+  border-radius: 3px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.hud-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--sc-soft, #ffb0bd), var(--sc, #ff6c84));
+}
+
+.hud-empty {
+  padding: 4px 0;
+  font-size: 9.5px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+/* The whole panel is a drag handle while the launcher is visible. */
+body.draggable .hud-root {
+  cursor: grab;
+}
+
+body.draggable.dragging .hud-root {
+  cursor: grabbing;
+}

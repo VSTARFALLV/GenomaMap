@@ -1,19 +1,54 @@
 {
   "name": "genomamap-launcher",
-  "productName": "GenomaMapLauncher",
-  "version": "1.20.0",
+  "productName": "GenomaMap",
+  "version": "2.0.0",
   "private": true,
-  "description": "GenomaMap launcher UI",
+  "description": "GenomaMap launcher and overlay UI",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "pack": "electron-packager . GenomaMapLauncher --platform=win32 --arch=x64 --out=../launcher-build --overwrite --icon=../icon.ico --asar --prune=true"
+    "pack": "electron-packager . GenomaMapLauncher --platform=win32 --arch=x64 --out=../launcher-build --overwrite --icon=../icon.ico --asar --prune=true",
+    "portable": "electron-builder --win portable --x64 --publish never"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
-    "electron": "^31.7.7"
+    "electron": "^31.7.7",
+    "electron-builder": "^26.18.0"
   },
   "allowScripts": {
     "electron@31.7.7": true
+  },
+  "build": {
+    "appId": "ru.starfall.genomamap",
+    "productName": "GenomaMap",
+    "directories": {
+      "output": "../release-build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "renderer/**/*",
+      "overlay/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/GenomaMapBackend.exe",
+        "to": "backend/GenomaMapBackend.exe"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "../icon.ico"
+    },
+    "portable": {
+      "artifactName": "GenomaMap-2.0.0-win64.exe",
+      "requestExecutionLevel": "user"
+    }
   }
 }

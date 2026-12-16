@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>GenomaMap Overlay Map</title>
+  <link rel="stylesheet" href="map.css">
+</head>
+<body>
+  <div id="map-root" class="map-root">
+    <div id="map-view" class="map-view">
+      <img id="map-img" class="map-img" alt="" draggable="false">
+      <div id="grid" class="grid"></div>
+      <div id="markers" class="markers"></div>
+      <div id="tooltip" class="tooltip"></div>
+      <div id="empty" class="empty">Карта не загружена</div>
+      <div id="panel" class="stats-panel"></div>
+      <div id="edit-frame" class="edit-frame"></div>
+      <div id="edit-chip" class="edit-chip">ПРАВКА · F9 — готово</div>
+      <div id="resize-handle" class="resize-handle" title="Размер карты"></div>
+    </div>
+    <div id="strip" class="stats-strip"></div>
+  </div>
+  <script src="map.js"></script>
+</body>
+</html>
