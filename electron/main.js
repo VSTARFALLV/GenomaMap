@@ -1210,6 +1210,10 @@ function hudEstimateHeight(hud) {
 // or the measured 2x2 stats panel. The map window is always square + this.
 function mapExtraTarget(map) {
   const caption = clampNumber(numberOr(map && map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80);
+  if (!map || map.show_stats === false
+      || !Array.isArray(map.stats) || map.stats.length === 0) {
+    return 0;
+  }
   if (map && map.position === 'panel') {
     return Math.round(clampNumber(mapPanelExtra, 40, 320));
   }
@@ -1230,11 +1234,12 @@ function overlayWebPreferences() {
 
 function createMapWindow(map) {
   const extra = mapExtraTarget(map);
+  const bounds = mapWindowBounds(map);
   const target = new BrowserWindow({
-    width: map.size,
-    height: map.size + extra,
-    x: map.x,
-    y: map.y,
+    width: bounds.width,
+    height: bounds.height,
+    x: bounds.x,
+    y: bounds.y,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',

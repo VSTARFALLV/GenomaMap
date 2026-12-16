@@ -1076,20 +1076,19 @@ class MinimapBackend:
         """
         if self._img is None:
             return None
-        s = max(1, self.size)
         out_w = max(160, int(width))
-        k = out_w / s
+        k = 1.0
         stats = self._selected_stats()
-        stats_h = (max(0, int(round(self._preview_stats_height() * k)))
+        stats_h = (max(0, int(self._preview_stats_height()))
                    if stats else 0)
         side = out_w
         image = Image.new("RGB", (out_w, side + stats_h), self.PREVIEW_BG)
 
-        left, top, z = self._view()
+        # Предпросмотр не зависит от текущего зума/панорамы миникарты:
+        # всегда полная карта, отдельное отображение.
+        left, top, z = 0.0, 0.0, 1.0
         iw, ih = self._img.size
-        box = (int(left * iw), int(top * ih),
-               int((left + 1.0 / z) * iw), int((top + 1.0 / z) * ih))
-        image.paste(self._img.crop(box).resize((side, side), Image.LANCZOS)
+        image.paste(self._img.resize((side, side), Image.LANCZOS)
                     .convert("RGB"), (0, 0))
         draw = ImageDraw.Draw(image)
 
