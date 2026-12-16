@@ -1143,6 +1143,7 @@ function overlayMapPayload(state) {
     top: clampNumber(numberOr(map.top, 0), 0, 1),
     zoom: clampNumber(numberOr(map.zoom, 1), 1, 20),
     edit: map.edit === true,
+    big_map: map.big_map === true,
     grid: map.grid !== false,
     markers: markers.slice(0, 200).map(normalizeMarker),
     stats: stats.slice(0, 8).map(normalizeStat),
@@ -1502,7 +1503,7 @@ function applyOverlayMouse() {
   const map = overlayMapPayload(overlayState);
   const editorOpen = Boolean(editorWin && !editorWin.isDestroyed());
   if (mapWin && !mapWin.isDestroyed()) {
-    setOverlayIgnoreMouse(mapWin, editorOpen || !map.edit, 'map');
+    setOverlayIgnoreMouse(mapWin, editorOpen || !(map.edit || map.big_map), 'map');
   }
   if (hudWin && !hudWin.isDestroyed()) {
     // HUD никогда не ловит мышь вне GUI-редактора; позицию меняет только редактор.

@@ -376,7 +376,7 @@ DEFAULTS: dict = {
         "zoom_out": "F2",
         "calibrate": "F11",
         "follow": "F1",
-        "settings": "F10",
+    "settings": "VK:45",
         "big_map": "M",
         "toggle_grid": "F4",
         "quit": "F12",
@@ -712,7 +712,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -811,6 +811,9 @@ class MinimapBackend:
         self._hide_at: Optional[float] = None
         self._game_check_at = 0.0
         self._big_saved: Optional[Tuple[int, int, int]] = None
+        self._big_mode = False
+        self._big_pos: Optional[Tuple[int, int]] = None
+        self._geom_lock_until = 0.0
         self._quitting = False
 
         # live/API
@@ -1295,6 +1298,8 @@ class MinimapBackend:
 
     def _map_pos(self) -> Tuple[int, int]:
         cfg = self.cfg.data
+        if self._big_mode and self._big_pos is not None:
+            return self._big_pos
         x, y = cfg.get("x"), cfg.get("y")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
             margin = _as_int(cfg.get("margin"), 16)
@@ -1375,6 +1380,10 @@ class MinimapBackend:
             return
         changed = False
         map_part = data.get("map")
+        if self._big_mode or time.time() < self._geom_lock_until:
+            # большую карту двигает/ресайзит только режим M; нормальную
+            # геометрию из неё не сохраняем
+            map_part = None
         if isinstance(map_part, dict):
             x, y = self._map_pos()
             side = max(MAP_MIN_SIZE, min(
@@ -1578,6 +1587,7 @@ class MinimapBackend:
                 "top": round(top, 6),
                 "zoom": round(zoom, 4),
                 "edit": bool(self._edit_mode),
+                "big_map": bool(self._big_mode),
                 "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
@@ -2308,13 +2318,15 @@ class MinimapBackend:
         self.render()
 
     def toggle_big_map(self) -> None:
-        """M — большая карта по центру экрана (не на весь экран)."""
+        """M — большая интерактивная карта; только при активном окне игры."""
         try:
+            if not self._big_mode and not self._game_foreground():
+                return
             left, top, right, bottom = work_area()
             if self._big_saved is None:
                 x, y = self._map_pos()
                 self._big_saved = (self.size, x, y)
-                side = int(min(right - left, bottom - top) * 0.72)
+                side = int(min(right - left, bottom - top) * 0.90)
                 self.size = max(240, side)
                 height = self._win_height()
                 if height > bottom - top - 40:
@@ -2322,17 +2334,26 @@ class MinimapBackend:
                     height = self._win_height()
                 x = left + (right - left - self.size) // 2
                 y = top + (bottom - top - height) // 2
+                self._big_mode = True
             else:
                 self.size, x, y = self._big_saved
                 self._big_saved = None
+                self._big_mode = False
+                self._big_pos = None
+                self._geom_lock_until = time.time() + 1.2
                 self._edit_mode = False
                 height = self._win_height()
                 y = min(y, max(top, bottom - height))
             x, y = self._clamp_map(x, y, self.size)
-            self.cfg.data["size"] = self.size
-            self.cfg.data["x"] = x
-            self.cfg.data["y"] = y
-            self.cfg.save()
+            if self._big_mode:
+                self._big_pos = (int(x), int(y))
+            # Большая карта не сохраняет свои размеры/позицию в конфиг:
+            # при выходе возвращается прежнее положение из памяти.
+            if not self._big_mode:
+                self.cfg.data["size"] = self.size
+                self.cfg.data["x"] = x
+                self.cfg.data["y"] = y
+                self.cfg.save()
             self._update_visibility()
             self.render()
             self._write_launcher_state()
@@ -2590,6 +2611,9 @@ class MinimapBackend:
                 return
             self._read_overlay_geom()
             self._apply_live_updates()
+            if self._big_mode and not self._game_foreground():
+                # большая карта живёт только пока активно окно игры
+                self.toggle_big_map()
             self._update_visibility()
             self._save_view_if_needed()
             now = time.time()
@@ -2646,6 +2670,9 @@ class MinimapBackend:
                 allowed = action in always or (
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
+                if action == "big_map":
+                    # большая карта — только когда активно окно игры
+                    allowed = self._game_foreground()
                 if allowed:
                     try:
                         actions[action]()

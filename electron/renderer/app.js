@@ -52,7 +52,7 @@
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
       zoom_out: "F2", calibrate: "F11", follow: "F1",
-      settings: "F10", big_map: "M", toggle_grid: "F4", quit: "F12",
+      settings: "VK:45", big_map: "M", toggle_grid: "F4", quit: "F12",
     },
     map_status: "Карта выключена",
     version: "1.12",
@@ -256,11 +256,6 @@
     $("#chip-server-text").textContent = info.long;
     $("#chip-server-text").style.color = info.color;
 
-    const gameActive = !!state.game_active;
-    setDot($("#chip-game-dot"), gameActive ? "green" : "dim");
-    $("#chip-game-text").textContent = gameActive ? "Игра: активна" : "Игра: не активна";
-    $("#chip-game-text").style.color = gameActive ? "#4ade80" : "#a08cc4";
-
     const started = !!state.map_started;
     setDot($("#chip-map-dot"), started ? "purple" : "dim");
     $("#chip-map-text").textContent = state.map_status || (started ? "Карта показана" : "Карта выключена");
@@ -360,9 +355,10 @@
     const img = $("#preview-img");
     const badge = $("#live-badge");
     const has = !!previewUrl;
+    const online = state.server_online === true;
     frame.classList.toggle("has-preview", has);
-    badge.classList.toggle("off", !has);
-    $("#live-text").textContent = has ? "LIVE" : "ОЖИДАНИЕ";
+    badge.classList.toggle("off", !online);
+    $("#live-text").textContent = online ? "ON" : "OFF";
     if (has && img.getAttribute("src") !== previewUrl) img.setAttribute("src", previewUrl);
     if (!has) img.removeAttribute("src");
   }

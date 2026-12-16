@@ -118,6 +118,7 @@
       top: clamp(Number(source.top) || 0, 0, 1),
       zoom: clamp(Number(source.zoom) || 1, ZOOM_MIN, ZOOM_MAX),
       edit: source.edit === true,
+      big_map: source.big_map === true,
       grid: source.grid !== false,
       markers: Array.isArray(source.markers) ? source.markers : [],
       stats,
@@ -395,7 +396,7 @@
   /* ------------------------------------------------- view-mode pan and zoom */
 
   function onPanDown(event) {
-    if (!state.edit || event.button !== 0) return;
+    if (!(state.edit || state.big_map) || event.button !== 0) return;
     if (event.target && event.target.closest && event.target.closest('.marker')) return;
     event.preventDefault();
     pan.active = true;
@@ -434,7 +435,7 @@
   }
 
   function onWheel(event) {
-    if (!state.edit) return;
+    if (!(state.edit || state.big_map)) return;
     event.preventDefault();
     const direction = event.deltaY < 0 ? 1 : -1;
     const factor = direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
@@ -469,6 +470,7 @@
     root.classList.toggle('caption-mode', state.position !== 'panel');
     root.classList.toggle('panel-mode', state.position === 'panel');
     root.classList.toggle('view-mode', state.edit === true);
+    root.classList.toggle('big-map', state.big_map === true);
     const hasStats = state.show_stats && state.stats.length > 0;
     root.classList.toggle('show-stats', hasStats);
 

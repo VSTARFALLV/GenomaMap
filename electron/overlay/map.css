@@ -62,6 +62,19 @@ body {
   cursor: grab;
 }
 
+.big-map .map-view {
+  cursor: grab;
+}
+
+.big-map .map-view.panning {
+  cursor: grabbing;
+}
+
+.big-map .edit-chip,
+.big-map .edit-frame {
+  display: none;
+}
+
 .map-img {
   position: absolute;
   left: 0;
