@@ -423,6 +423,13 @@
       const target = updateInfo.url
         || "https://github.com/VSTARFALLV/GenomaMap/releases";
       const bridge = window.genoma;
+      if (bridge && typeof bridge.openLatestRelease === "function") {
+        try {
+          const result = bridge.openLatestRelease();
+          if (result && typeof result.catch === "function") result.catch(() => {});
+          return;
+        } catch (err) { /* fall through */ }
+      }
       if (bridge && typeof bridge.openExternal === "function") {
         try {
           const result = bridge.openExternal(target);

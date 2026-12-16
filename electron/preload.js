@@ -83,6 +83,10 @@ contextBridge.exposeInMainWorld('genoma', {
     return ipcRenderer.invoke('genoma:open-external', typeof url === 'string' ? url : '');
   },
 
+  openLatestRelease() {
+    return ipcRenderer.invoke('genoma:open-latest-release');
+  },
+
   steamLogin() {
     return ipcRenderer.invoke('genoma:steam-login');
   },

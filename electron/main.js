@@ -2872,7 +2872,7 @@ function githubJson(url) {
 
 async function checkRelease() {
   const now = Date.now();
-  if (updateCache && now - updateCacheAt < 10 * 60 * 1000) return updateCache;
+  if (updateCache && now - updateCacheAt < 60 * 1000) return updateCache;
   const current = app.getVersion();
   const fallback = {
     ok: false,
@@ -2947,6 +2947,31 @@ ipcMain.handle('genoma:open-external', async (_event, url) => {
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('genoma:open-latest-release', async () => {
+  const fallback = 'https://github.com/VSTARFALLV/GenomaMap/releases/latest';
+  try {
+    // /releases/latest ignores prereleases and drafts: this is the actual
+    // latest stable release, even when the client itself is old.
+    const latest = await githubJson(
+      'https://api.github.com/repos/VSTARFALLV/GenomaMap/releases/latest'
+    );
+    const url = latest && latest.html_url ? String(latest.html_url) : fallback;
+    if (/^https:\/\/github\.com\/VSTARFALLV\/GenomaMap(\/|$)/i.test(url)) {
+      await shell.openExternal(url);
+      return { ok: true, url, tag: String(latest.tag_name || '') };
+    }
+    await shell.openExternal(fallback);
+    return { ok: true, url: fallback, tag: '' };
+  } catch (err) {
+    try {
+      await shell.openExternal(fallback);
+      return { ok: true, url: fallback, tag: '' };
+    } catch (openErr) {
+      return { ok: false, error: openErr && openErr.message ? openErr.message : String(openErr) };
+    }
   }
 });
 
