@@ -1092,19 +1092,6 @@ h1.red { color: #ffe4e9; text-shadow: 0 0 18px rgba(255, 77, 103, 0.22); }
 .kf-main-card .seg { margin-top: 8px; }
 .kf-main-card .row.kf-toggle-row { margin-top: 10px; }
 .kf-main-card .row.kf-toggle-row:last-child { margin-top: 6px; }
-.kf-compact-row {
-  margin-top: 6px;
-  min-height: 28px;
-  align-items: center;
-}
-.kf-main-card .row.kf-compact-row {
-  margin-top: 6px;
-  height: 28px;
-  padding: 0;
-}
-.kf-compact-row .switch { transform: scale(0.9); transform-origin: center; }
-.kf-compact-row .row-text { display: flex; align-items: center; }
-.kf-compact-row .row-label { font-size: 11px; }
 .seg.seg-three button { font-size: 9.5px; padding: 0 4px; }
 
 .kf-params-card { height: 140px; padding: 18px; }

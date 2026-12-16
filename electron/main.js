@@ -1308,6 +1308,7 @@ function overlayKillfeedPayload(state) {
     style,
     show_dino: feed.show_dino === true,
     show_growth: feed.show_growth === true,
+    max: Math.round(clampNumber(numberOr(feed.max, 5), 1, 8)),
     entries,
     color: colors.killfeed,
     editor_open: editorRequestedOpen() && !editorSuppressReopen

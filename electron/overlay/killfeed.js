@@ -105,6 +105,7 @@
     return {
       visible: source.visible !== false,
       style: String(source.style) === 'clean' ? 'clean' : 'panel',
+      max: Math.max(1, Math.min(8, Math.round(Number(source.max) || 5))),
       show_dino: source.show_dino !== false,
       show_growth: source.show_growth === true,
       entries,
@@ -189,7 +190,20 @@
         ? '<div class="feed-empty">НЕТ УБИЙСТВ</div>'
         : '';
     } else {
-      el.rows.innerHTML = state.entries.map(rowHtml).join('');
+      let html = state.entries.map(rowHtml).join('');
+      // Reserve slots up to `max` entries so adding/expiring kills does not
+      // resize (jump) the window on every server update.
+      const missing = Math.max(0, state.max - state.entries.length);
+      if (missing > 0) {
+        const ghost = rowHtml({
+          id: -1, killer: 'Name', victim: 'Name',
+          killer_dino: 'Dino', victim_dino: 'Dino',
+          killer_growth: 0, victim_growth: 0,
+          death: false, self: false, friend: false
+        }).replace('class="feed-row"', 'class="feed-row ghost" aria-hidden="true"');
+        html += ghost.repeat(missing);
+      }
+      el.rows.innerHTML = html;
     }
     scheduleMeasure();
   }
