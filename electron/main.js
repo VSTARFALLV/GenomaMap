@@ -1347,10 +1347,6 @@ function mapExtraTarget(map) {
 }
 
 function mapWindowBounds(map) {
-  if (map && map.big_map) {
-    const area = screen.getPrimaryDisplay().workArea;
-    return { x: area.x, y: area.y, width: area.width, height: area.height };
-  }
   const extra = mapExtraTarget(map);
   return {
     x: map.x,

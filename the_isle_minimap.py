@@ -360,7 +360,7 @@ KF_MIN_WIDTH = 220
 KF_MAX_WIDTH = 600
 KF_DEFAULT_WIDTH = 320
 KF_MIN_DURATION = 3.0
-KF_MAX_DURATION = 30.0
+KF_MAX_DURATION = 60.0
 KF_MIN_MAX = 1
 KF_MAX_MAX = 8
 KF_SCOPES = ("all", "friends", "me")
@@ -799,7 +799,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.5.0-beta.1"
+APP_VERSION = "2.6.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1828,9 +1828,10 @@ class MinimapBackend:
                 continue
             killer_id = str(raw.get("_killer_id") or "")
             victim_id = str(raw.get("_victim_id") or "")
-            if (kf.get("hide_suicides") and killer_id and victim_id
-                    and killer_id == victim_id):
-                continue  # убийство себя собой (только если оба id известны)
+            is_suicide = bool(raw.get("death")) or bool(
+                killer_id and victim_id and killer_id == victim_id)
+            if kf.get("hide_suicides") and is_suicide:
+                continue  # СѓР±РёР№СЃС‚РІРѕ/СЃРјРµСЂС‚СЊ Р±РµР· СѓР±РёР№С†С‹
             is_self = bool(self_id) and self_id in (killer_id, victim_id)
             is_friend = bool(friend_ids) and (
                 killer_id in friend_ids or victim_id in friend_ids)
@@ -2754,7 +2755,7 @@ class MinimapBackend:
             if self._big_saved is None:
                 x, y = self._map_pos()
                 self._big_saved = (self.size, x, y)
-                side = int(min(right - left, bottom - top) * 0.90)
+                side = int(min(right - left, bottom - top) * 0.78)
                 self.size = max(240, side)
                 height = self._win_height()
                 if height > bottom - top - 40:
