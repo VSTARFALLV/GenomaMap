@@ -27,8 +27,19 @@ HUD — `width x` измеренная высота. Окно редактора
   "map": {
     "visible": true, "x": 100, "y": 100, "size": 360, "caption": 24,
     "map_file": "C:/.../maps/gateway.jpg", "left": 0.0, "top": 0.0, "zoom": 1.0,
-    "edit": false, "grid": true,
-    "markers": [{"fx":0.5,"fy":0.4,"name":"...","dino":"...","grow":80,"self":false}],
+    "edit": false, "big_map": false,
+    "follow": true,
+    "hotkeys": {"follow":"F1","zoom_out":"F2","zoom_in":"F3","big_map":"M"},
+    "grid": true,
+    "markers": [{"fx":0.5,"fy":0.4,"name":"...","dino":"...","grow":80,"self":false,
+                 "steamId":"7656119...","kind":"carn","kind_long":"carnivore"}],
+    "selected": {
+      "steamId":"7656119...","name":"Nick","dino":"Аллозавр","species":"allosaurus",
+      "growth":74,"kind":"carn","kind_long":"carnivore",
+      "kills":12,"deaths":3,"kd":4.0,"playtime":"12 ч","top_species":"Аллозавр",
+      "topSpecies":[{"dino":"Аллозавр","minutes":320,"kills":9}],
+      "self":false,"teleport":{"state":"idle","error":""}
+    },
     "stats": [{"key":"health","label":"Здоровье","short":"HP","color":"#ff6b81","value":0.78}],
     "show_stats": true, "position": "caption|panel", "style": "bars|numbers"
   },
@@ -154,6 +165,45 @@ Top-level `colors` в `overlay_state.json` (строго `#rrggbb`, в нижн�
   main валидирует hex и подставляет дефолты.
 
 ## GUI-редактор (`editor.open`)
+
+## Большая карта (`map.big_map`) и панель союзника
+
+При `map.big_map=true` окно карты разворачивается на весь work area первичного
+дисплея (0,0 1920x1032): topmost, focusable/интерактивное (click-through
+выключен), HUD и килл-фид принудительно скрываются, чтобы не оказаться над
+затемнением. Рендерер рисует тёмный полупрозрачный backdrop и центрирует
+квадрат карты (`size + stats`), сверху — компактный тулбар:
+
+- заголовок «БОЛЬШАЯ КАРТА»;
+- «Слежение [F1]» — отражает `map.follow`, по клику шлёт `toggle_follow`;
+- «− [F2]» / «+ [F3]» — шлют `zoom_out` / `zoom_in`;
+- «[M] — закрыть» — подсказка (хоткеи берутся из `map.hotkeys`, фоллбек
+  F1/F2/F3/M).
+
+При выходе из big_map окно возвращается к обычной геометрии/размеру, HUD и
+килл-фид снова показываются по state. Полноэкранные bounds **не** попадают в
+`overlay_geom.json`: Electron продолжает писать нормальные `x/y/size`
+(переход big↔normal применяется сразу, игнорируя lock геометрии; трекинг
+размеров карты блокируется пока big активен).
+
+Клик по маркеру в большой карте:
+- свой маркер (`self`, циановая метка «ЭТО ТЫ») → локальная панель «Это ты»:
+  имя/дино/рост, кнопка телепорта недоступна; ховер-тултип начинается с
+  «Это ты»;
+- союзник (`steamId`, `kind_long`) → `{"cmd":"select_friend","args":{"steamId"}}`,
+  панель справа открывается сразу (pending), затем обновляется из
+  `map.selected`.
+
+Панель союзника (справа, 300 px, не перекрывает центр карты):
+- картинка дино с `https://www.genoma-evrima.ru/images/dinos/<species>.png`
+  (SVG-силуэт carn/herb/omni как фоллбек), имя, RU-дино, рост %, тип;
+- убийства/смерти/K/D/время в игре, топ-вид (`top_species` + минуты/убийства);
+- кнопка «Телепорт к союзнику» → `teleport_friend{steamId}`; состояние кнопки и
+  подпись идут из `map.selected.teleport` (`idle`/`sent`/`error` + текст);
+- живёт 60 секунд с обратным отсчётом; новый выбор сбрасывает таймер, закрытие
+  или таймаут шлют `clear_selected{}` и не переоткрывают панель для того же
+  `steamId`; без выбранного показывается плашка «Нажмите на союзника…» и
+  «[M] — закрыть».
 
 Лаунчер по кнопке «Редактировать GUI» шлёт команду `edit_gui`; Python ставит
 `editor.open=true` и `launcher_visible=false`. Electron создаёт полноэкранное

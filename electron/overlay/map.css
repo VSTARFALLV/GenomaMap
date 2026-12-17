@@ -227,6 +227,14 @@ body {
   color: #ffffff;
 }
 
+.tooltip .t-self {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #40d8f0;
+  text-transform: uppercase;
+  font-size: 9px;
+}
+
 .tooltip .t-dino {
   color: #c8b8e6;
 }
@@ -462,4 +470,474 @@ body {
 
 .caption-mode .stats-panel {
   display: none;
+}
+
+/* ======================= BIG MAP (full work area) ======================= */
+/* The window covers the whole work area to capture every mouse event; the
+   square map itself stays centred on a dark translucent backdrop. */
+
+.big-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  background:
+    radial-gradient(circle at 50% 42%, rgba(48, 30, 78, 0.35), transparent 62%),
+    rgba(3, 2, 7, 0.66);
+}
+
+body.big-map-active .big-backdrop {
+  display: block;
+}
+
+body.big-map-active .map-root {
+  z-index: 2;
+}
+
+/* Keep the normal (small) map look untouched. */
+.big-map .map-root {
+  box-shadow: none;
+}
+
+.big-map .map-view {
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px rgba(146, 102, 208, 0.35),
+    0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+/* ------------------------------------------------------------------ toolbar */
+
+.big-toolbar {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: none;
+  align-items: center;
+  gap: 16px;
+  padding: 9px 14px;
+  border-radius: 12px;
+  background: linear-gradient(170deg, rgba(28, 20, 42, 0.97), rgba(12, 9, 18, 0.97));
+  border: 1px solid rgba(146, 102, 208, 0.5);
+  box-shadow:
+    0 0 18px rgba(168, 85, 247, 0.18),
+    0 12px 32px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  white-space: nowrap;
+}
+
+body.big-map-active .big-toolbar {
+  display: flex;
+}
+
+.bt-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #e9dcff;
+  padding-right: 6px;
+  border-right: 1px solid rgba(146, 102, 208, 0.3);
+}
+
+.bt-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(146, 102, 208, 0.45);
+  background: linear-gradient(160deg, rgba(46, 32, 66, 0.95), rgba(23, 16, 34, 0.95));
+  color: #e6dcf8;
+  font: 600 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.bt-btn:hover {
+  border-color: rgba(210, 130, 255, 0.8);
+  box-shadow: 0 0 12px rgba(168, 85, 247, 0.28);
+}
+
+.bt-btn.on {
+  border-color: rgba(74, 222, 128, 0.8);
+  background: linear-gradient(160deg, rgba(30, 66, 46, 0.95), rgba(14, 30, 22, 0.95));
+  color: #dcffe8;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.22);
+}
+
+.bt-square {
+  width: 38px;
+  padding: 0;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.bt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.9;
+  box-shadow: 0 0 7px currentColor;
+}
+
+.bt-key {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #a99ac4;
+}
+
+.bt-btn.on .bt-key {
+  color: #a8e8bd;
+}
+
+.bt-hint {
+  font-size: 10px;
+  color: #9c8fb6;
+  padding-left: 6px;
+  border-left: 1px solid rgba(146, 102, 208, 0.3);
+}
+
+/* --------------------------------------------------------------------- hint */
+
+.big-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: none;
+  min-width: 300px;
+  padding: 10px 16px;
+  border-radius: 11px;
+  background: rgba(13, 10, 21, 0.94);
+  border: 1px solid rgba(146, 102, 208, 0.4);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  text-align: center;
+}
+
+body.big-map-active .big-hint {
+  display: block;
+}
+
+.big-hint.hidden {
+  display: none !important;
+}
+
+.bh-title {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #cfc2e6;
+}
+
+.bh-sub {
+  margin-top: 4px;
+  font-size: 9.5px;
+  color: #8f80ab;
+}
+
+/* --------------------------------------------------------------- ally panel */
+
+.ally-panel {
+  position: fixed;
+  right: 20px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  width: 300px;
+  max-height: 86vh;
+  overflow: auto;
+  padding: 14px 14px 12px;
+  border-radius: 14px;
+  background: linear-gradient(170deg, rgba(28, 20, 42, 0.98), rgba(11, 8, 17, 0.98));
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  box-shadow:
+    0 0 22px rgba(168, 85, 247, 0.16),
+    0 18px 44px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.ally-panel[hidden] {
+  display: none !important;
+}
+
+.ally-close {
+  position: absolute;
+  right: 10px;
+  top: 9px;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1px solid rgba(146, 102, 208, 0.4);
+  background: rgba(20, 14, 30, 0.9);
+  color: #b9a8d6;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ally-close:hover {
+  color: #ffffff;
+  border-color: rgba(210, 130, 255, 0.8);
+}
+
+.ally-top {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ally-media {
+  position: relative;
+  flex: 0 0 88px;
+  width: 88px;
+  height: 88px;
+  border-radius: 12px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 40%, rgba(168, 85, 247, 0.18), transparent 65%),
+    rgba(9, 7, 14, 0.95);
+  border: 1px solid rgba(146, 102, 208, 0.4);
+}
+
+.ally-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ally-img[hidden] {
+  display: none;
+}
+
+.ally-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ally-fallback .sil {
+  position: absolute;
+  inset: 8px;
+  display: none;
+  fill: rgba(190, 150, 245, 0.8);
+  filter: drop-shadow(0 0 8px rgba(168, 85, 247, 0.45));
+}
+
+.ally-fallback[data-kind="carnivore"] .sil-carn,
+.ally-fallback[data-kind="herbivore"] .sil-herb,
+.ally-fallback[data-kind="omnivore"] .sil-omni {
+  display: block;
+}
+
+.ally-fallback[data-kind="unknown"] .sil-omni {
+  display: block;
+  opacity: 0.45;
+}
+
+.ally-fallback-label {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #cdb8f2;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.ally-id {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-top: 2px;
+}
+
+.ally-kind {
+  display: inline-block;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #a8e8bd;
+}
+
+.ally-kind[data-kind="carnivore"] {
+  color: #ff8b96;
+}
+
+.ally-kind[data-kind="herbivore"] {
+  color: #a8e8bd;
+}
+
+.ally-kind[data-kind="omnivore"] {
+  color: #f7d488;
+}
+
+.ally-name {
+  margin-top: 3px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ally-dino {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #c4b6dc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ally-growth {
+  margin-top: 5px;
+  font-size: 9.5px;
+  color: #9384ad;
+}
+
+.ally-growth b {
+  font-size: 12px;
+  color: #f0e6ff;
+}
+
+.ally-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px 10px;
+  margin-top: 13px;
+}
+
+.as-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(18, 13, 28, 0.85);
+  border: 1px solid rgba(88, 64, 126, 0.45);
+}
+
+.as-item b {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f0ecfa;
+}
+
+.as-item span {
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8f80ab;
+}
+
+.ally-species {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(18, 13, 28, 0.85);
+  border: 1px solid rgba(88, 64, 126, 0.45);
+  font-size: 10.5px;
+}
+
+.as-label {
+  color: #8f80ab;
+  text-transform: uppercase;
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  margin-right: 6px;
+}
+
+.as-value {
+  color: #e9dcff;
+  font-weight: 600;
+}
+
+.as-sub {
+  margin-left: 6px;
+  color: #8f80ab;
+  font-size: 9px;
+}
+
+.ally-teleport {
+  margin-top: 12px;
+  width: 100%;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(146, 102, 208, 0.7);
+  background: linear-gradient(160deg, #7a35d8, #4c1f97);
+  color: #ffffff;
+  font: 600 11.5px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(120, 60, 220, 0.3);
+}
+
+.ally-teleport:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.ally-teleport:disabled {
+  cursor: default;
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+.ally-status {
+  margin-top: 7px;
+  min-height: 12px;
+  font-size: 9.5px;
+  text-align: center;
+  color: #a8e8bd;
+}
+
+.ally-status.error {
+  color: #ff8b96;
+}
+
+.ally-timer {
+  position: absolute;
+  right: 12px;
+  bottom: 6px;
+  font-size: 8.5px;
+  color: #6f5f88;
+}
+
+/* Self marker in the big map: bigger halo + "Это ты" label. */
+.big-map .marker.self {
+  --ms: 14px;
+  pointer-events: auto;
+}
+
+.big-map .marker.self::before {
+  content: "ЭТО ТЫ";
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 5px);
+  transform: translateX(-50%);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #b8f6ff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+}
+
+.big-map .marker:not(.self) {
+  cursor: pointer;
 }

@@ -6,6 +6,63 @@
   <link rel="stylesheet" href="map.css">
 </head>
 <body>
+  <div id="big-backdrop" class="big-backdrop" aria-hidden="true"></div>
+
+  <div id="big-toolbar" class="big-toolbar">
+    <div class="bt-title">БОЛЬШАЯ КАРТА</div>
+    <div class="bt-actions">
+      <button id="bt-follow" class="bt-btn" type="button">
+        <span class="bt-dot"></span>Слежение <span class="bt-key" id="bt-follow-key">[F1]</span>
+      </button>
+      <button id="bt-zoom-out" class="bt-btn bt-square" type="button">− <span class="bt-key" id="bt-zoom-out-key">[F2]</span></button>
+      <button id="bt-zoom-in" class="bt-btn bt-square" type="button">+ <span class="bt-key" id="bt-zoom-in-key">[F3]</span></button>
+    </div>
+    <div class="bt-hint"><span class="bt-key" id="bt-close-key">[M]</span> — закрыть</div>
+  </div>
+
+  <div id="big-hint" class="big-hint">
+    <div class="bh-title">Нажмите на союзника, чтобы посмотреть характеристики</div>
+    <div class="bh-sub"><span class="bt-key" id="bh-close-key">[M]</span> — закрыть</div>
+  </div>
+
+  <aside id="ally-panel" class="ally-panel" hidden>
+    <button id="ally-close" class="ally-close" type="button" title="Закрыть">✕</button>
+    <div class="ally-top">
+      <div class="ally-media">
+        <img id="ally-img" class="ally-img" alt="" hidden>
+        <div id="ally-fallback" class="ally-fallback" data-kind="unknown">
+          <svg class="sil sil-carn" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 34c6-3 9-9 9-15 0-3 2-5 5-5h9l4-5 7 2 3 6 8 3c4 2 6 5 6 9 0 6-5 9-11 9h-7l-6 6-3-6H17l-5 6-2-6-4-4z"/></svg>
+          <svg class="sil sil-herb" viewBox="0 0 64 48" aria-hidden="true"><path d="M8 36c4-4 8-8 9-14 1-5 4-8 9-8 4 0 7 2 8 5l9 1c5 1 9 5 9 10 0 5-4 8-9 8h-6l-3 7-4-7H20l-5 6-2-8H8z"/></svg>
+          <svg class="sil sil-omni" viewBox="0 0 64 48" aria-hidden="true"><path d="M7 35c5-4 8-9 8-15 0-4 3-7 7-7h7l5-4 6 3 2 6 9 2c5 2 8 6 8 10 0 5-4 8-9 8h-8l-5 7-3-7H18l-4 6-3-7-4-2z"/></svg>
+          <div class="ally-fallback-label" id="ally-fallback-label">?</div>
+        </div>
+      </div>
+      <div class="ally-id">
+        <div class="ally-kind" id="ally-kind">—</div>
+        <div class="ally-name" id="ally-name">—</div>
+        <div class="ally-dino" id="ally-dino">—</div>
+        <div class="ally-growth" id="ally-growth"><b>—</b> роста</div>
+      </div>
+    </div>
+
+    <div class="ally-stats">
+      <div class="as-item"><b id="ally-kills">0</b><span>Убийства</span></div>
+      <div class="as-item"><b id="ally-deaths">0</b><span>Смерти</span></div>
+      <div class="as-item"><b id="ally-kd">0.0</b><span>K/D</span></div>
+      <div class="as-item"><b id="ally-playtime">—</b><span>В игре</span></div>
+    </div>
+
+    <div class="ally-species">
+      <span class="as-label">Топ вид</span>
+      <span class="as-value" id="ally-top-species">—</span>
+      <span class="as-sub" id="ally-top-sub"></span>
+    </div>
+
+    <button id="ally-teleport" class="ally-teleport" type="button">Телепорт к союзнику</button>
+    <div id="ally-status" class="ally-status"></div>
+    <div class="ally-timer"><span id="ally-timer">60</span> с</div>
+  </aside>
+
   <div id="map-root" class="map-root">
     <div id="map-view" class="map-view">
       <img id="map-img" class="map-img" alt="" draggable="false">

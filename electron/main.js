@@ -331,6 +331,7 @@ let feedAnimTimer = 0;
 let geomTimer = null;
 let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
+let mapBigWas = false; // big-map window state (full work area, focused)
 
 // full-screen GUI editor (draggable/resizable panel boxes over the real windows)
 let editorWin = null;
@@ -1163,7 +1164,81 @@ function normalizeMarker(source) {
     dino: typeof marker.dino === 'string' ? marker.dino.slice(0, 120) : '',
     grow: Number.isFinite(Number(marker.grow)) ? Number(marker.grow) : null,
     self: marker.self === true,
-    color: typeof marker.color === 'string' ? marker.color.slice(0, 32) : null
+    color: typeof marker.color === 'string' ? marker.color.slice(0, 32) : null,
+    steamId: typeof marker.steamId === 'string'
+      ? marker.steamId.slice(0, 40)
+      : (typeof marker.steamid === 'string' ? marker.steamid.slice(0, 40) : ''),
+    kind: normalizeDinoKind(
+      marker.kind_long !== undefined ? marker.kind_long : marker.kind
+    )
+  };
+}
+
+function normalizeDinoKind(value) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (!raw) return 'unknown';
+  if (raw.indexOf('carn') === 0 || raw === 'c') return 'carnivore';
+  if (raw.indexOf('herb') === 0 || raw === 'h') return 'herbivore';
+  if (raw.indexOf('omni') === 0 || raw.indexOf('omni') >= 0 || raw === 'o') return 'omnivore';
+  return 'unknown';
+}
+
+function mapHotkeysPayload(source) {
+  const map = source && source.map && typeof source.map === 'object' && !Array.isArray(source.map)
+    ? source.map : {};
+  const raw = map.hotkeys && typeof map.hotkeys === 'object' ? map.hotkeys : {};
+  const fallback = source && source.hotkeys && typeof source.hotkeys === 'object' ? source.hotkeys : {};
+  const pick = (key, def) => {
+    const value = raw[key] !== undefined ? raw[key] : fallback[key];
+    return typeof value === 'string' && value.trim() ? value.trim().slice(0, 12) : def;
+  };
+  return {
+    follow: pick('follow', 'F1'),
+    zoom_out: pick('zoom_out', 'F2'),
+    zoom_in: pick('zoom_in', 'F3'),
+    big_map: pick('big_map', 'M')
+  };
+}
+
+function normalizeSelected(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const teleport = raw.teleport && typeof raw.teleport === 'object' ? raw.teleport : {};
+  const teleState = String(teleport.state || '').toLowerCase();
+  const growthValue = raw.growth !== undefined ? raw.growth : raw.grow;
+  const growthRaw = growthValue !== null && growthValue !== undefined ? Number(growthValue) : NaN;
+  const topList = Array.isArray(raw.topSpecies) ? raw.topSpecies : [];
+  const topFirst = topList[0] && typeof topList[0] === 'object' ? topList[0] : {};
+  const playtime = typeof raw.playtime === 'string'
+    ? raw.playtime.slice(0, 32)
+    : (Number.isFinite(Number(raw.playtimeHours)) ? `${Math.round(Number(raw.playtimeHours))} ч` : '');
+  const topMinutes = Number.isFinite(Number(topFirst.minutes)) ? Math.round(Number(topFirst.minutes)) : null;
+  const topKills = Number.isFinite(Number(topFirst.kills)) ? Math.round(Number(topFirst.kills)) : null;
+  return {
+    steamId: typeof raw.steamId === 'string' ? raw.steamId.slice(0, 40) : '',
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 64) : '',
+    dino: typeof raw.dino === 'string' ? raw.dino.slice(0, 64) : '',
+    species: typeof raw.species === 'string'
+      ? raw.species.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '')
+      : '',
+    growth: Number.isFinite(growthRaw) ? Math.round(clampNumber(growthRaw, 0, 100)) : null,
+    kind: normalizeDinoKind(raw.kind_long !== undefined ? raw.kind_long : raw.kind),
+    kills: Number.isFinite(Number(raw.kills)) ? Math.max(0, Math.round(Number(raw.kills))) : 0,
+    deaths: Number.isFinite(Number(raw.deaths)) ? Math.max(0, Math.round(Number(raw.deaths))) : 0,
+    kd: Number.isFinite(Number(raw.kd)) ? Math.max(0, Number(raw.kd)) : 0,
+    playtime,
+    top_species: typeof raw.top_species === 'string'
+      ? raw.top_species.slice(0, 64)
+      : (typeof topFirst.dino === 'string' ? topFirst.dino.slice(0, 64) : ''),
+    top_minutes: topMinutes,
+    top_kills: topKills,
+    avatar: typeof raw.avatar === 'string' ? raw.avatar.slice(0, 300) : '',
+    self: raw.self === true,
+    teleport: {
+      state: teleState === 'sent' || teleState === 'error' ? teleState : 'idle',
+      error: typeof teleport.error === 'string' && teleport.error
+        ? teleport.error.slice(0, 160)
+        : (typeof teleport.message === 'string' ? teleport.message.slice(0, 160) : '')
+    }
   };
 }
 
@@ -1198,7 +1273,10 @@ function overlayMapPayload(state) {
     show_stats: map.show_stats !== false,
     position: map.position === 'panel' ? 'panel' : 'caption',
     style: map.style === 'numbers' ? 'numbers' : 'bars',
-    stats_color: colors.map_stats
+    stats_color: colors.map_stats,
+    follow: map.follow === true,
+    hotkeys: mapHotkeysPayload(source),
+    selected: normalizeSelected(map.selected)
   };
 }
 
@@ -1352,7 +1430,18 @@ function mapExtraTarget(map) {
   return Math.round(caption);
 }
 
+function mapBigActive() {
+  return Boolean(overlayState && overlayState.map && overlayState.map.big_map === true);
+}
+
 function mapWindowBounds(map) {
+  if (map && map.big_map) {
+    // Full-screen overlay: the window covers the whole primary work area and
+    // captures every click/mouse move while the big map is open. The square
+    // map itself is centred by the renderer.
+    const area = editorWorkArea();
+    return { x: area.x, y: area.y, width: area.width, height: area.height };
+  }
   const extra = mapExtraTarget(map);
   return {
     x: map.x,
@@ -1394,7 +1483,7 @@ function createMapWindow(map) {
     alwaysOnTop: true,
     hasShadow: false,
     roundedCorners: false,
-    focusable: false,
+    focusable: map.big_map === true,
     show: false,
     title: OVERLAY_MAP_TITLE,
     webPreferences: overlayWebPreferences()
@@ -1427,14 +1516,35 @@ function createMapWindow(map) {
   target.once('ready-to-show', () => {
     if (mapWin !== target || target.isDestroyed()) return;
     mapReady = true;
-    setOverlayWindowVisible(mapWin, overlayMapPayload(overlayState).visible, 'map');
+    const payload = overlayMapPayload(overlayState);
+    setOverlayWindowVisible(mapWin, payload.visible, 'map');
+    if (payload.big_map) {
+      try {
+        target.show();
+        target.focus();
+      } catch (err) {
+        /* ignore */
+      }
+    }
     sendOverlayState();
     log('overlay map ready');
   });
 
   const trackBounds = () => {
     if (mapWin !== target || target.isDestroyed()) return;
+    if (mapBigActive() || mapBigWas) {
+      // never persist the full-screen work-area bounds as the map geometry
+      scheduleGeomWrite();
+      sendEditorState();
+      return;
+    }
     const bounds = target.getBounds();
+    if (bounds.width > OVERLAY_MAX_SIZE) {
+      // safety: a transient work-area-sized window is not the map geometry
+      scheduleGeomWrite();
+      sendEditorState();
+      return;
+    }
     mapGeom = {
       x: bounds.x,
       y: bounds.y,
@@ -1677,6 +1787,8 @@ function createKillfeedWindow(feed) {
 
 function setOverlayWindowVisible(target, visible, key) {
   if (!target || target.isDestroyed()) return;
+  // The big map owns the screen; secondary overlays must not paint above it.
+  if (mapBigActive() && (key === 'hud' || key === 'killfeed')) visible = false;
   const ready = key === 'map' ? mapReady : (key === 'hud' ? hudReady : feedReady);
   try {
     if (visible) {
@@ -1702,24 +1814,53 @@ function applyMapBounds(map) {
   const bounds = target.getBounds();
   const extra = mapExtraTarget(map);
   const want = mapWindowBounds(map);
-  try {
-    if (map.big_map) {
+  if (map.big_map) {
+    const entering = !mapBigWas;
+    mapBigWas = true;
+    try {
       if (!target.isFocusable()) target.setFocusable(true);
-      if (!target.isFocused()) {
+      if (!target.isVisible()) target.showInactive();
+      if (entering || !target.isFocused()) {
         target.show();
         target.focus();
+        try {
+          app.focus({ steal: true });
+        } catch (err) {
+          /* ignore */
+        }
+        if (entering) log('overlay big map opened (focus captured)');
       }
-    } else if (target.isFocusable()) {
-      target.setFocusable(false);
+    } catch (err) {
+      /* ignore focus errors */
     }
-  } catch (err) {
-    /* ignore focus errors */
+  } else {
+    if (mapBigWas) {
+      mapBigWas = false;
+      try {
+        target.setFocusable(false);
+      } catch (err) {
+        /* ignore */
+      }
+      log('overlay big map closed');
+    } else if (target.isFocusable()) {
+      try {
+        target.setFocusable(false);
+      } catch (err) {
+        /* ignore */
+      }
+    }
   }
+  // The host persists the NORMAL map geometry; the full-screen big-map bounds
+  // must never leak into overlay_geom.json.
+  const normalGeom = { x: map.x, y: map.y, size: map.size, caption: extra };
   if (bounds.x === want.x && bounds.y === want.y
-    && bounds.width === want.width && bounds.height === want.height) return;
+    && bounds.width === want.width && bounds.height === want.height) {
+    if (map.big_map) mapGeom = normalGeom;
+    return;
+  }
   try {
     target.setBounds(want);
-    mapGeom = { x: want.x, y: want.y, size: want.width, caption: extra };
+    mapGeom = normalGeom;
     scheduleGeomWrite();
     sendEditorState();
   } catch (err) {
@@ -1952,6 +2093,9 @@ function applyOverlayState(state) {
   if (map.visible) {
     if (!mapWin || mapWin.isDestroyed()) createMapWindow(map);
     else {
+      // Entering/leaving the big map must apply immediately, even if a pending
+      // overlay geometry lock (editor/kill-feed animation) is still active.
+      if ((map.big_map === true) !== mapBigWas) overlayGeomLockUntil = 0;
       applyMapBounds(map);
       setOverlayWindowVisible(mapWin, true, 'map');
     }
@@ -1969,9 +2113,17 @@ function applyOverlayState(state) {
     setOverlayWindowVisible(hudWin, false, 'hud');
   }
 
-  syncKillfeedVisibility();
+    syncKillfeedVisibility();
 
-  applyOverlayMouse();
+    // The big map owns the screen: secondary overlay windows would otherwise
+    // sit above its backdrop and steal the look. Hide them while it is open;
+    // the state-driven pass below restores them on exit.
+    if (map.big_map) {
+      if (hudWin && !hudWin.isDestroyed()) setOverlayWindowVisible(hudWin, false, 'hud');
+      if (feedWin && !feedWin.isDestroyed()) setOverlayWindowVisible(feedWin, false, 'killfeed');
+    }
+
+    applyOverlayMouse();
   applyOverlayLauncher(state.launcher_visible !== false);
   applyEditorState();
   sendOverlayState();
@@ -2320,7 +2472,7 @@ ipcMain.on('editor:request-state', (event) => {
 
 // -------------------------------------------------------------- geometry file
 function refreshGeomFromWindows() {
-  if (mapWin && !mapWin.isDestroyed()) {
+  if (mapWin && !mapWin.isDestroyed() && !mapBigActive() && !mapBigWas) {
     const bounds = mapWin.getBounds();
     mapGeom = {
       x: bounds.x,

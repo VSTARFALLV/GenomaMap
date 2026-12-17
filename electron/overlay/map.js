@@ -27,6 +27,7 @@
   const ZOOM_MIN = 1;
   const ZOOM_MAX = 20;
   const VIEW_LOCK_MS = 800;
+  const PANEL_TIMEOUT_MS = 60000;
 
   const DEMO = {
     visible: true,
@@ -65,7 +66,36 @@
     empty: document.getElementById('empty'),
     slot: document.getElementById('stats-slot'),
     panel: document.getElementById('panel'),
-    strip: document.getElementById('strip')
+    strip: document.getElementById('strip'),
+    backdrop: document.getElementById('big-backdrop'),
+    toolbar: document.getElementById('big-toolbar'),
+    followBtn: document.getElementById('bt-follow'),
+    zoomOutBtn: document.getElementById('bt-zoom-out'),
+    zoomInBtn: document.getElementById('bt-zoom-in'),
+    followKey: document.getElementById('bt-follow-key'),
+    zoomOutKey: document.getElementById('bt-zoom-out-key'),
+    zoomInKey: document.getElementById('bt-zoom-in-key'),
+    closeKey: document.getElementById('bt-close-key'),
+    bigHint: document.getElementById('big-hint'),
+    hintCloseKey: document.getElementById('bh-close-key'),
+    ally: document.getElementById('ally-panel'),
+    allyClose: document.getElementById('ally-close'),
+    allyImg: document.getElementById('ally-img'),
+    allyFallback: document.getElementById('ally-fallback'),
+    allyFallbackLabel: document.getElementById('ally-fallback-label'),
+    allyKind: document.getElementById('ally-kind'),
+    allyName: document.getElementById('ally-name'),
+    allyDino: document.getElementById('ally-dino'),
+    allyGrowth: document.getElementById('ally-growth'),
+    allyKills: document.getElementById('ally-kills'),
+    allyDeaths: document.getElementById('ally-deaths'),
+    allyKd: document.getElementById('ally-kd'),
+    allyPlaytime: document.getElementById('ally-playtime'),
+    allyTop: document.getElementById('ally-top-species'),
+    allyTopSub: document.getElementById('ally-top-sub'),
+    allyTeleport: document.getElementById('ally-teleport'),
+    allyStatus: document.getElementById('ally-status'),
+    allyTimer: document.getElementById('ally-timer')
   };
 
   let state = normalize(DEMO);
@@ -76,6 +106,15 @@
   let stripKey = '';
   let lastExtra = -1;
   let extraTimer = 0;
+
+  // big-map ally panel state
+  let panelSelected = null;
+  let panelSource = 'state'; // 'state' | 'ally' | 'pending' | 'self'
+  let panelDeadline = 0;
+  let panelTimer = null;
+  let panelHiddenFor = null; // steamId the user closed; do not reopen
+  let panelTeleportPending = false;
+  let panelPendingUntil = 0; // while waiting for select_friend state
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -123,6 +162,7 @@
   function normalize(raw) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const stats = Array.isArray(source.stats) ? source.stats : [];
+    const hotkeys = source.hotkeys && typeof source.hotkeys === 'object' ? source.hotkeys : {};
     return {
       visible: source.visible !== false,
       size: Math.max(1, Number(source.size) || 360),
@@ -135,12 +175,51 @@
       edit: source.edit === true,
       big_map: source.big_map === true,
       grid: source.grid !== false,
-      markers: Array.isArray(source.markers) ? source.markers : [],
       stats,
       show_stats: source.show_stats !== false,
       position: source.position === 'panel' ? 'panel' : 'caption',
       style: source.style === 'numbers' ? 'numbers' : 'bars',
-      stats_color: normalizePanelColor(source.stats_color) || '#a855f7'
+      stats_color: normalizePanelColor(source.stats_color) || '#a855f7',
+      follow: source.follow === true,
+      hotkeys: {
+        follow: typeof hotkeys.follow === 'string' && hotkeys.follow ? hotkeys.follow : 'F1',
+        zoom_out: typeof hotkeys.zoom_out === 'string' && hotkeys.zoom_out ? hotkeys.zoom_out : 'F2',
+        zoom_in: typeof hotkeys.zoom_in === 'string' && hotkeys.zoom_in ? hotkeys.zoom_in : 'F3',
+        big_map: typeof hotkeys.big_map === 'string' && hotkeys.big_map ? hotkeys.big_map : 'M'
+      },
+      selected: normalizeSelected(source.selected),
+      markers: (Array.isArray(source.markers) ? source.markers : []).map((marker) => {
+        const item = marker && typeof marker === 'object' ? marker : {};
+        return Object.assign({}, item, {
+          steamId: typeof item.steamId === 'string' ? item.steamId : '',
+          kind: typeof item.kind === 'string' ? item.kind : 'unknown'
+        });
+      })
+    };
+  }
+
+  function normalizeSelected(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const teleport = raw.teleport && typeof raw.teleport === 'object' ? raw.teleport : {};
+    return {
+      steamId: typeof raw.steamId === 'string' ? raw.steamId : '',
+      name: typeof raw.name === 'string' ? raw.name : '',
+      dino: typeof raw.dino === 'string' ? raw.dino : '',
+      species: typeof raw.species === 'string' ? raw.species : '',
+      growth: raw.growth === null || raw.growth === undefined ? null : Number(raw.growth),
+      kind: typeof raw.kind === 'string' ? raw.kind : 'unknown',
+      kills: Number(raw.kills) || 0,
+      deaths: Number(raw.deaths) || 0,
+      kd: Number(raw.kd) || 0,
+      playtime: typeof raw.playtime === 'string' ? raw.playtime : '',
+      top_species: typeof raw.top_species === 'string' ? raw.top_species : '',
+      top_minutes: raw.top_minutes === null || raw.top_minutes === undefined ? null : Number(raw.top_minutes),
+      top_kills: raw.top_kills === null || raw.top_kills === undefined ? null : Number(raw.top_kills),
+      self: raw.self === true,
+      teleport: {
+        state: teleport.state === 'sent' || teleport.state === 'error' ? teleport.state : 'idle',
+        error: typeof teleport.error === 'string' ? teleport.error : ''
+      }
     };
   }
 
@@ -232,6 +311,11 @@
       const color = marker.self ? '#40d8f0' : (marker.color || '#8ef07a');
       node.style.setProperty('--mc', color);
       node.style.setProperty('--ms', (marker.self ? radius + 3 : radius) + 'px');
+      node.dataset.steamId = marker.steamId || '';
+      node.dataset.kind = marker.kind || 'unknown';
+      node.classList.toggle('kind-carnivore', marker.kind === 'carnivore');
+      node.classList.toggle('kind-herbivore', marker.kind === 'herbivore');
+      node.classList.toggle('kind-omnivore', marker.kind === 'omnivore');
       const x = (Number(marker.fx) - view.left) * view.zoom * view.size;
       const y = (Number(marker.fy) - view.top) * view.zoom * view.size;
       const visible = Number.isFinite(x) && Number.isFinite(y)
@@ -264,6 +348,7 @@
 
   function showTooltip(marker, node) {
     const parts = [];
+    if (marker.self) parts.push('<div class="t-self">Это ты</div>');
     if (marker.name) parts.push(`<div class="t-name">${escapeHtml(marker.name)}</div>`);
     if (marker.dino) parts.push(`<div class="t-dino">${escapeHtml(marker.dino)}</div>`);
     if (marker.grow !== null && marker.grow !== undefined) {
@@ -281,6 +366,230 @@
 
   function hideTooltip() {
     el.tooltip.classList.remove('show');
+  }
+
+  /* ------------------------------------------------- big map chrome + panel */
+
+  const KIND_LABELS = {
+    carnivore: 'Хищник',
+    herbivore: 'Травоядный',
+    omnivore: 'Всеядный',
+    unknown: 'Неизвестно'
+  };
+
+  function sendCommand(cmd, args) {
+    if (!host) return;
+    host.send(cmd, args || {}).catch(() => {});
+  }
+
+  function hotkeyLabel(value) {
+    return value ? `[${value}]` : '';
+  }
+
+  function applyHotkeyLabels() {
+    el.followKey.textContent = hotkeyLabel(state.hotkeys.follow);
+    el.zoomOutKey.textContent = hotkeyLabel(state.hotkeys.zoom_out);
+    el.zoomInKey.textContent = hotkeyLabel(state.hotkeys.zoom_in);
+    el.closeKey.textContent = hotkeyLabel(state.hotkeys.big_map);
+    el.hintCloseKey.textContent = hotkeyLabel(state.hotkeys.big_map);
+  }
+
+  function slugifySpecies(selected) {
+    const direct = typeof selected.species === 'string' ? selected.species.trim() : '';
+    if (direct) return direct.toLowerCase().replace(/[^a-z0-9_]+/g, '');
+    const dino = typeof selected.dino === 'string' ? selected.dino : '';
+    return dino.toLowerCase().replace(/[^a-z0-9_]+/g, '');
+  }
+
+  function applyPanelImage(selected) {
+    const species = slugifySpecies(selected);
+    el.allyFallback.dataset.kind = selected.kind || 'unknown';
+    el.allyFallbackLabel.textContent = (selected.dino || selected.name || '?').slice(0, 1).toUpperCase();
+    if (!species) {
+      el.allyImg.hidden = true;
+      el.allyFallback.hidden = false;
+      return;
+    }
+    el.allyImg.onload = () => {
+      el.allyImg.hidden = false;
+      el.allyFallback.hidden = true;
+    };
+    el.allyImg.onerror = () => {
+      el.allyImg.hidden = true;
+      el.allyFallback.hidden = false;
+    };
+    el.allyImg.src = `https://www.genoma-evrima.ru/images/dinos/${encodeURIComponent(species)}.png`;
+  }
+
+  function formatTopSpecies(selected) {
+    if (!selected.top_species) return '—';
+    const parts = [];
+    if (selected.top_minutes !== null && Number.isFinite(selected.top_minutes)) {
+      parts.push(`${selected.top_minutes} мин`);
+    }
+    if (selected.top_kills !== null && Number.isFinite(selected.top_kills)) {
+      parts.push(`${selected.top_kills} убийств`);
+    }
+    return { name: selected.top_species, sub: parts.join(' · ') };
+  }
+
+  function fillPanel() {
+    const selected = panelSelected;
+    if (!selected) return;
+    el.allyKind.textContent = KIND_LABELS[selected.kind] || KIND_LABELS.unknown;
+    el.allyKind.dataset.kind = selected.kind || 'unknown';
+    el.allyName.textContent = selected.name || '—';
+    el.allyDino.textContent = selected.dino || '—';
+    el.allyGrowth.innerHTML = selected.growth === null || selected.growth === undefined
+      ? '<b>—</b> роста'
+      : `<b>${Math.round(selected.growth)}%</b> роста`;
+    el.allyKills.textContent = String(selected.kills || 0);
+    el.allyDeaths.textContent = String(selected.deaths || 0);
+    el.allyKd.textContent = Number(selected.kd || 0).toFixed(1);
+    el.allyPlaytime.textContent = selected.playtime || '—';
+    const top = formatTopSpecies(selected);
+    el.allyTop.textContent = typeof top === 'string' ? top : top.name;
+    el.allyTopSub.textContent = typeof top === 'string' ? '' : top.sub;
+    applyPanelImage(selected);
+
+    const teleport = selected.teleport || { state: 'idle', error: '' };
+    const isSelf = selected.self === true;
+    const sent = teleport.state === 'sent';
+    el.allyTeleport.disabled = isSelf || !selected.steamId || sent || panelTeleportPending;
+    el.allyTeleport.textContent = isSelf ? 'Это вы' : 'Телепорт к союзнику';
+    if (teleport.state === 'error') {
+      el.allyStatus.textContent = teleport.error || 'Не удалось телепортироваться';
+      el.allyStatus.classList.add('error');
+    } else if (sent) {
+      el.allyStatus.textContent = 'Запрос на телепорт отправлен';
+      el.allyStatus.classList.remove('error');
+    } else if (panelTeleportPending) {
+      el.allyStatus.textContent = 'Отправка запроса…';
+      el.allyStatus.classList.remove('error');
+    } else {
+      el.allyStatus.textContent = '';
+      el.allyStatus.classList.remove('error');
+    }
+  }
+
+  function tickPanelTimer() {
+    if (!panelSelected) return;
+    const remaining = Math.max(0, Math.ceil((panelDeadline - Date.now()) / 1000));
+    el.allyTimer.textContent = String(remaining);
+    if (remaining <= 0) {
+      const steamId = panelSelected.steamId;
+      hidePanel({ sendClear: true });
+      if (steamId) panelHiddenFor = steamId;
+    }
+  }
+
+  function startPanelTimer() {
+    if (panelTimer) clearInterval(panelTimer);
+    tickPanelTimer();
+    panelTimer = setInterval(tickPanelTimer, 500);
+  }
+
+  function showPanel(selected, source) {
+    panelSelected = selected;
+    panelSource = source || 'state';
+    panelHiddenFor = null;
+    panelTeleportPending = false;
+    panelDeadline = Date.now() + PANEL_TIMEOUT_MS;
+    el.ally.hidden = false;
+    fillPanel();
+    startPanelTimer();
+    el.bigHint.classList.add('hidden');
+  }
+
+  function hidePanel(options) {
+    const opts = options || {};
+    const was = panelSelected;
+    if (panelTimer) {
+      clearInterval(panelTimer);
+      panelTimer = null;
+    }
+    panelSelected = null;
+    panelTeleportPending = false;
+    el.ally.hidden = true;
+    if (opts.hideFor && was) panelHiddenFor = was.steamId;
+    if (opts.sendClear && was && !was.self && was.steamId) {
+      sendCommand('clear_selected', {});
+    }
+    el.bigHint.classList.toggle('hidden', state.big_map === true && !el.ally.hidden);
+  }
+
+  function closePanelFromUser() {
+    if (!panelSelected) return;
+    const steamId = panelSelected.steamId;
+    hidePanel({ sendClear: true });
+    if (steamId) panelHiddenFor = steamId;
+  }
+
+  function panelMergeSelected(selected) {
+    if (!panelSelected) return;
+    if (selected.steamId && panelSelected.steamId !== selected.steamId) return;
+    panelSelected = Object.assign({}, panelSelected, selected);
+    if (selected.teleport && selected.teleport.state !== 'idle') panelTeleportPending = false;
+    fillPanel();
+  }
+
+  function onMarkerClick(event) {
+    if (!state.big_map) return;
+    const node = event.target && event.target.closest ? event.target.closest('.marker') : null;
+    if (!node) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const marker = state.markers[Number(node.dataset.index)];
+    if (!marker) return;
+    if (marker.self) {
+      const growth = marker.grow === null || marker.grow === undefined ? null : Number(marker.grow);
+      showPanel({
+        steamId: marker.steamId || '',
+        name: marker.name || 'Вы',
+        dino: marker.dino || '',
+        species: '',
+        growth,
+        kind: marker.kind || 'unknown',
+        kills: 0,
+        deaths: 0,
+        kd: 0,
+        playtime: '',
+        top_species: '',
+        top_minutes: null,
+        top_kills: null,
+        self: true,
+        teleport: { state: 'idle', error: '' }
+      }, 'self');
+      return;
+    }
+    if (!marker.steamId) return;
+    showPanel({
+      steamId: marker.steamId,
+      name: marker.name || '',
+      dino: marker.dino || '',
+      species: '',
+      growth: marker.grow === null || marker.grow === undefined ? null : Number(marker.grow),
+      kind: marker.kind || 'unknown',
+      kills: 0,
+      deaths: 0,
+      kd: 0,
+      playtime: '',
+      top_species: '',
+      top_minutes: null,
+      top_kills: null,
+      self: false,
+      teleport: { state: 'idle', error: '' }
+    }, 'pending');
+    panelPendingUntil = Date.now() + 3000;
+    sendCommand('select_friend', { steamId: marker.steamId });
+  }
+
+  function onTeleportClick() {
+    if (!panelSelected || panelSelected.self || !panelSelected.steamId) return;
+    if (panelTeleportPending) return;
+    panelTeleportPending = true;
+    fillPanel();
+    sendCommand('teleport_friend', { steamId: panelSelected.steamId });
   }
 
   function escapeHtml(text) {
@@ -503,8 +812,24 @@
     setMapSource(state.map_src || '');
     if (mapLoaded) root.classList.add('map-ready');
 
+    applyBigChrome();
     renderMapOnly();
     scheduleExtraMeasure();
+  }
+
+  function applyBigChrome() {
+    const big = state.big_map === true;
+    document.body.classList.toggle('big-map-active', big);
+    applyHotkeyLabels();
+    el.followBtn.classList.toggle('on', state.follow === true);
+    el.followBtn.setAttribute('aria-pressed', state.follow === true ? 'true' : 'false');
+    el.followBtn.title = state.follow ? 'Слежение включено' : 'Слежение выключено';
+    if (!big) {
+      if (panelSelected) hidePanel({ sendClear: false });
+      panelHiddenFor = null;
+    } else {
+      el.bigHint.classList.toggle('hidden', !el.ally.hidden);
+    }
   }
 
   /* -------------------------------------------------------------------- boot */
@@ -526,7 +851,43 @@
     const modeChanged = next.position !== state.position || next.style !== state.style;
     state = next;
     if (modeChanged) stripKey = '';
+    syncSelection();
     render();
+  }
+
+  function syncSelection() {
+    if (!state.big_map) {
+      if (panelSelected) hidePanel({ sendClear: false });
+      panelHiddenFor = null;
+      return;
+    }
+    const selected = state.selected;
+    if (panelSource === 'pending' && panelSelected) {
+      if (selected && selected.steamId === panelSelected.steamId) {
+        panelSource = 'state';
+        panelMergeSelected(selected);
+        return;
+      }
+      if (Date.now() < panelPendingUntil) return; // wait for select_friend echo
+      hidePanel({ sendClear: false });
+      panelSource = 'state';
+    }
+    if (selected) {
+      if (panelSource === 'self' && panelSelected) return; // local self panel
+      const isNew = !panelSelected || panelSelected.steamId !== selected.steamId;
+      if (isNew) {
+        if (panelHiddenFor === selected.steamId) return;
+        showPanel(selected, 'state');
+      } else {
+        panelMergeSelected(selected);
+      }
+      return;
+    }
+    if (panelSelected && panelSource !== 'self') {
+      const steamId = panelSelected.steamId;
+      hidePanel({ sendClear: false });
+      if (steamId) panelHiddenFor = steamId;
+    }
   }
 
   if (api) {
@@ -537,6 +898,12 @@
 
   bindMarkerHover();
   buildGrid();
+  el.markers.addEventListener('click', onMarkerClick);
+  el.followBtn.addEventListener('click', () => sendCommand('toggle_follow', {}));
+  el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));
+  el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
+  el.allyClose.addEventListener('click', closePanelFromUser);
+  el.allyTeleport.addEventListener('click', onTeleportClick);
   el.view.addEventListener('mousedown', onPanDown);
   el.view.addEventListener('wheel', onWheel, { passive: false });
   el.root.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -548,4 +915,25 @@
   new ResizeObserver(() => scheduleExtraMeasure()).observe(el.slot);
 
   render();
+
+  // Small debug surface for the beta harness (panel timeout/selection checks).
+  window.__genomaMap = {
+    get state() {
+      return state;
+    },
+    get panel() {
+      return panelSelected;
+    },
+    get deadline() {
+      return panelDeadline;
+    },
+    get hiddenFor() {
+      return panelHiddenFor;
+    },
+    expirePanel() {
+      if (!panelSelected) return;
+      panelDeadline = Date.now() - 1;
+      tickPanelTimer();
+    }
+  };
 })();
