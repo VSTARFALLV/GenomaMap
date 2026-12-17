@@ -633,11 +633,12 @@ def _migrate_config(raw: dict) -> dict:
     raw_live = raw.get("live")
     if not isinstance(raw_live, dict):
         raw_live = {}
-        base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
-        if not base_url.startswith(("http://", "https://")):
-            base_url = DEFAULTS["live"]["base_url"]
-        if "genoma-evrima.ru" in base_url:
-            base_url = "https://genoma-evrima.online"
+    base_url = str(raw_live.get("base_url")
+                   or DEFAULTS["live"]["base_url"]).strip()
+    if not base_url.startswith(("http://", "https://")):
+        base_url = DEFAULTS["live"]["base_url"]
+    if "genoma-evrima.ru" in base_url:
+        base_url = "https://genoma-evrima.online"
     live = {
         "enabled": bool(raw_live.get("enabled", True)),
         "cookie": str(raw_live.get("cookie") or ""),
@@ -783,6 +784,8 @@ def _fallback_config(raw: object) -> dict:
                     data["live"]["cookie"] = str(live["cookie"])
                 base_url = str(live.get("base_url") or "")
                 if base_url.startswith(("http://", "https://")):
+                    if "genoma-evrima.ru" in base_url:
+                        base_url = "https://genoma-evrima.online"
                     data["live"]["base_url"] = base_url.rstrip("/")
     except Exception:
         pass
@@ -1115,6 +1118,20 @@ class MinimapBackend:
         self._park_gen = 0
         self._park_last_end = 0.0
 
+        # сохранённые (запаркованные) дино для меню «Паркинг»
+        self._parked_mode = False
+        self._parked_lock = threading.Lock()
+        self._parked_items: List[dict] = []
+        self._parked_loading = False
+        self._parked_error = ""
+        self._parked_available = False
+        self._parked_action = {"state": "idle", "message": ""}
+        self._parked_at = 0.0
+        self._parked_fetch_gen = 0
+        self._parked_fetch_running = False
+        self._parked_load_running = False
+        self._parked_service_at = 0.0
+
         # IPC/команды от Electron
         self._ipc_queue: "queue.Queue" = queue.Queue()
         self._ipc_sock = None
@@ -1382,6 +1399,7 @@ class MinimapBackend:
                     (frac[1] - top) / z * side)
 
         icon_scale = self._icon_scale()
+        # в режиме паркинга союзники скрыты (остаётся только self-маркер)
         for item in self.friends:
             frac = item.get("frac")
             if not frac:
@@ -1901,7 +1919,8 @@ class MinimapBackend:
                 "kind_long": kind_long.get(kind, "unknown"),
             }
 
-        for item in self.friends:
+# в режиме паркинга союзники скрыты (остаётся только self-маркер)
+        for item in ([] if self._parked_mode else self.friends):
             frac = item.get("frac")
             if not frac:
                 continue
@@ -2463,6 +2482,316 @@ class MinimapBackend:
                 if state in ("starting", "countdown", "saving"):
                     self._park_set("error", message="Парковка прервана")
 
+    # -- сохранённые дино (паркинг): меню, белые метки ---------------------- #
+
+    PARKED_POLL_SECONDS = 5.0
+
+    @staticmethod
+    def _parked_id(value: object) -> object:
+        """id слота: int если число, иначе строка (как пришло)."""
+        if isinstance(value, bool):
+            return str(value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        text = str(value).strip()
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return text
+
+    def _parked_parse_item(self, item: object, index: int) -> Optional[dict]:
+        """Элемент /api/dino/inventory -> запись для state (task-39)."""
+        if not isinstance(item, dict):
+            return None
+        raw_id = item.get("id")
+        if raw_id is None or str(raw_id).strip() == "":
+            return None
+        dino_class = _dino_species(
+            item.get("dinoClass") or item.get("species") or item.get("dino")
+            or "")
+        kind = _dino_kind(dino_class)
+        grow: Optional[int] = None
+        if item.get("grow") is not None:
+            try:
+                number = float(item.get("grow"))
+                grow = int(round(number * 100 if number <= 1.001 else number))
+            except (TypeError, ValueError):
+                grow = None
+        rebirths = 0
+        for key in ("rebirths", "rebirthCount", "respawns", "respawnCount"):
+            value = item.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                rebirths = int(value)
+                break
+        mutations: List[str] = []
+        raw_mutations = item.get("mutations")
+        if raw_mutations is None:
+            raw_mutations = item.get("mut")
+        if isinstance(raw_mutations, dict):
+            for key in sorted(raw_mutations.keys(), key=str):
+                value = raw_mutations.get(key)
+                if isinstance(value, dict):
+                    value = value.get("name")
+                text = str(value or "").strip()
+                if text and text.lower() != "none":
+                    mutations.append(text)
+        elif isinstance(raw_mutations, list):
+            for value in raw_mutations:
+                if isinstance(value, dict):
+                    value = value.get("name")
+                text = str(value or "").strip()
+                if text and text.lower() != "none":
+                    mutations.append(text)
+        location = item.get("location")
+        wx = wy = None
+        fx = fy = None
+        has_location = False
+        if isinstance(location, dict):
+            try:
+                wx = float(location.get("x"))
+                wy = float(location.get("y"))
+                has_location = True
+            except (TypeError, ValueError):
+                wx = wy = None
+        if has_location:
+            frac = self._world_to_frac(wx, wy)
+            if frac and 0.0 <= frac[0] <= 1.0 and 0.0 <= frac[1] <= 1.0:
+                fx = round(frac[0], 6)
+                fy = round(frac[1], 6)
+        slot = item.get("slot")
+        if not isinstance(slot, (int, float)):
+            slot = item.get("index")
+        if not isinstance(slot, (int, float)):
+            slot = index
+        return {
+            "id": self._parked_id(raw_id),
+            "dino": _dino_ru(dino_class),
+            "dinoClass": dino_class,
+            "species": dino_class.lower(),
+            "kind": kind,
+            "kind_long": self._kind_long(kind),
+            "grow": grow,
+            "prime": bool(item.get("isPrime") or item.get("prime")),
+            "rebirths": max(0, rebirths),
+            "mutations": mutations,
+            "slotName": str(item.get("slotName") or ""),
+            "dinoLabel": str(item.get("dinoLabel") or ""),
+            "locked": bool(item.get("locked")),
+            "lockReason": str(item.get("lockReason")
+                              or item.get("lock_reason") or ""),
+            "fx": fx,
+            "fy": fy,
+            "has_location": bool(has_location),
+            "wx": wx,
+            "wy": wy,
+            "_slot": float(slot),
+        }
+
+    def _parked_state(self) -> dict:
+        with self._parked_lock:
+            items = [dict(entry) for entry in self._parked_items]
+            loading = bool(self._parked_loading)
+            error = str(self._parked_error or "")
+            available = bool(self._parked_available)
+            action = dict(self._parked_action)
+        for entry in items:
+            entry.pop("_slot", None)
+        state = str(action.get("state") or "idle").lower()
+        if state not in ("idle", "loading", "done", "error"):
+            state = "idle"
+        return {
+            "available": available,
+            "loading": loading,
+            "error": error,
+            "action": {"state": state,
+                       "message": str(action.get("message") or "")},
+            "items": items,
+        }
+
+    def _parked_markers_state(self) -> List[dict]:
+        out: List[dict] = []
+        for entry in self._parked_state()["items"]:
+            if entry.get("fx") is None or entry.get("fy") is None:
+                continue
+            out.append({
+                "fx": entry["fx"],
+                "fy": entry["fy"],
+                "dino": str(entry.get("dino") or ""),
+                "grow": entry.get("grow"),
+                "rebirths": int(entry.get("rebirths") or 0),
+                "kind": str(entry.get("kind") or ""),
+                "id": entry.get("id"),
+            })
+        return out
+
+    def _parked_cookie(self) -> str:
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            return ""
+        return str(live.get("cookie") or "").strip()
+
+    def set_parked_mode(self, value: bool) -> None:
+        """Режим паркинга: союзники скрыты, белые метки сохранённых дино."""
+        value = bool(value)
+        if value == self._parked_mode:
+            if value:
+                self.refresh_parked()
+            return
+        self._parked_mode = value
+        if value:
+            with self._parked_lock:
+                self._parked_error = ""
+                self._parked_available = bool(self._parked_cookie())
+            self.refresh_parked()
+        self._dbg(f"parked mode: {'on' if value else 'off'}")
+        self.render()
+        self._write_launcher_state()
+
+    def refresh_parked(self) -> None:
+        """Перечитать GET /api/dino/inventory (в фоне)."""
+        cookie = self._parked_cookie()
+        if not cookie:
+            with self._parked_lock:
+                self._parked_loading = False
+                self._parked_available = False
+                self._parked_error = "Нужно войти в Steam"
+            self.render()
+            return
+        with self._parked_lock:
+            if self._parked_loading:
+                return
+            self._parked_loading = True
+            self._parked_error = ""
+            self._parked_fetch_gen += 1
+            generation = self._parked_fetch_gen
+        self.render()
+        live = self.cfg.data.get("live")
+        threading.Thread(target=self._parked_fetch_worker,
+                         args=(dict(live or {}), generation),
+                         name="parked-fetch", daemon=True).start()
+
+    def _parked_fetch_worker(self, live: dict, generation: int) -> None:
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        items: Optional[List[dict]] = None
+        error = ""
+        auth_fail = False
+        try:
+            data = self._http_json(
+                base + "/api/dino/inventory?t=%d"
+                % int(time.time() * 1000), headers)
+        except urllib.error.HTTPError as exc:
+            error = self._park_error_text(exc)
+            auth_fail = exc.code in (401, 403)
+            data = None
+        except Exception:
+            error = "Сервер не ответил"
+            data = None
+        if data is not None:
+            raw_items = data.get("items") if isinstance(data, dict) else None
+            if isinstance(raw_items, list):
+                parsed: List[dict] = []
+                for index, item in enumerate(raw_items):
+                    entry = self._parked_parse_item(item, index)
+                    if entry is not None:
+                        parsed.append(entry)
+                parsed.sort(key=lambda entry: (
+                    entry.get("_slot") if isinstance(entry.get("_slot"),
+                                                    (int, float)) else 1e9,
+                    str(entry.get("id"))))
+                items = parsed
+            else:
+                if isinstance(data, dict):
+                    error = str(data.get("error") or data.get("message") or "")
+                error = error or "Ошибка загрузки"
+        with self._parked_lock:
+            if generation != self._parked_fetch_gen:
+                return  # устаревший ответ: новый fetch уже идёт
+            self._parked_loading = False
+            self._parked_at = time.monotonic()
+            if items is not None:
+                self._parked_items = items
+                self._parked_available = True
+                self._parked_error = ""
+            else:
+                self._parked_error = error or "Ошибка загрузки"
+                if auth_fail:
+                    self._parked_available = False
+        self._dbg(f"parked fetch: {len(items) if items is not None else 'err'}"
+                  + (f" ({error})" if error else ""))
+        self.render()
+
+    def load_parked(self, raw_id: object) -> None:
+        """Загрузить (unpark) сохранённого дино: POST /api/dino/unpark/<id>."""
+        if raw_id is None or str(raw_id).strip() == "":
+            return
+        parked_id = self._parked_id(raw_id)
+        if self._parked_load_running:
+            return
+        cookie = self._parked_cookie()
+        if not cookie:
+            with self._parked_lock:
+                self._parked_action = {
+                    "state": "error", "message": "Нужно войти в Steam"}
+            self.render()
+            return
+        with self._parked_lock:
+            self._parked_load_running = True
+            self._parked_action = {"state": "loading", "message": ""}
+        self.render()
+        live = self.cfg.data.get("live")
+        threading.Thread(target=self._parked_load_worker,
+                         args=(parked_id, dict(live or {})),
+                         name="parked-load", daemon=True).start()
+
+    def _parked_load_worker(self, parked_id: object, live: dict) -> None:
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        message = ""
+        try:
+            data = self._http_post_json(
+                base + "/api/dino/unpark/"
+                + urllib.parse.quote(str(parked_id)), headers, {})
+            if isinstance(data, dict):
+                ok = bool(data.get("ok", True)) and not data.get("error")
+                message = str(data.get("message") or data.get("error") or "")
+            else:
+                ok = True
+        except urllib.error.HTTPError as exc:
+            message = self._park_error_text(exc)
+        except Exception:
+            message = "Сервер не ответил"
+        with self._parked_lock:
+            self._parked_load_running = False
+            self._parked_action = {
+                "state": "done" if ok else "error",
+                "message": message or ("Дино загружен" if ok else "Ошибка"),
+            }
+        self._dbg(f"parked load {parked_id}: {'done' if ok else 'error'} "
+                  f"{message}")
+        self.render()
+        if ok:
+            self.refresh_parked()
+
+    def _service_parked(self) -> None:
+        """Опрос инвентаря раз в ~5с, пока включён режим паркинга."""
+        if self._quitting or not self._parked_mode:
+            return
+        if not self._parked_cookie():
+            return
+        with self._parked_lock:
+            loading = self._parked_loading
+            last = self._parked_at
+        if loading:
+            return
+        if time.monotonic() - last >= self.PARKED_POLL_SECONDS:
+            self.refresh_parked()
+
     def _game_active(self) -> bool:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
         return bool(self._game_foreground() or self._launcher_visible)
@@ -2730,6 +3059,9 @@ class MinimapBackend:
                 "selected": self._selected_state(),
                 "self": self._self_state(),
                 "parking": self._parking_state(),
+                "parked_mode": bool(self._parked_mode),
+                "parked": self._parked_state(),
+                "parked_markers": self._parked_markers_state(),
                 "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
@@ -3171,6 +3503,12 @@ class MinimapBackend:
                 self.save_dino()
             elif name == "cancel_save_dino":
                 self.cancel_save_dino()
+            elif name == "set_parked_mode":
+                self.set_parked_mode(bool(args.get("value")))
+            elif name == "refresh_parked":
+                self.refresh_parked()
+            elif name == "load_parked":
+                self.load_parked(args.get("id"))
             elif name == "close_big_map":
                 # кнопка «ВЫХОД [M]»: закрыть большую карту, если она открыта
                 if self._big_mode:
@@ -4331,6 +4669,9 @@ class MinimapBackend:
             if now - self._live_service_at > 1.0:
                 self._live_service_at = now
                 self._service_live()
+            if now - self._parked_service_at > 1.0:
+                self._parked_service_at = now
+                self._service_parked()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
                 self._launcher_state_at = now
