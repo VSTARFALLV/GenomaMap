@@ -14,7 +14,7 @@
   const BIND_LEFT = [
     ["toggle_visible", "Показать / скрыть"],
     ["toggle_interactive", "Режим просмотра"],
-    ["big_map", "Большая карта"],
+  ["big_map", "Меню"],
     ["zoom_in", "Приблизить"],
     ["zoom_out", "Отдалить"],
     ["follow", "Слежение за игроком"],

@@ -152,6 +152,7 @@ def virtual_screen() -> Tuple[int, int, int, int]:
 
 # --- фокус окна большой карты поверх игры ---------------------------------- #
 BIG_MAP_WINDOW_TITLE = "GenomaMap Overlay Map"
+LAUNCHER_WINDOW_TITLE = "GenomaMap"
 SW_SHOW = 5
 SW_RESTORE = 9
 
@@ -893,7 +894,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.16.0-beta.1"
+APP_VERSION = "2.16.1-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2648,6 +2649,10 @@ class MinimapBackend:
             # нечего редактировать и окно карты не создаётся.
             visible = True
             self._hide_at = None
+        elif self._big_mode:
+            # menu stays visible while it owns the screen (game_only included)
+            visible = True
+            self._hide_at = None
         elif not self.map_started:
             visible = False
             self._hide_at = None
@@ -2758,11 +2763,15 @@ class MinimapBackend:
             # лаунчер поверх редактора не нужен: сначала закрываем редактор
             self._editor_open = False
         if value == self._launcher_visible:
+            if value:
+                self._kick_launcher_focus()
             self._update_visibility()
             self.render()
             self._write_launcher_state()
             return
         self._launcher_visible = value
+        if value:
+            self._kick_launcher_focus()
         if not value and self._edit_mode:
             self._edit_mode = False
         self._update_visibility()
@@ -3647,6 +3656,39 @@ class MinimapBackend:
             self._dbg("big map focus: giving up")
         finally:
             self._focus_worker_running = False
+
+    def _kick_launcher_focus(self) -> None:
+        """Отобрать foreground у игры для окна лаунчера (Insert/F10)."""
+        if sys.platform != "win32":
+            return
+        if getattr(self, "_launcher_focus_running", False):
+            return
+        try:
+            self._launcher_focus_running = True
+            threading.Thread(target=self._focus_launcher_worker,
+                             name="launcher-focus", daemon=True).start()
+        except Exception as exc:
+            self._launcher_focus_running = False
+            self._dbg(f"launcher focus: thread start failed: {exc}")
+
+    def _focus_launcher_worker(self) -> None:
+        delays = (0.08, 0.12, 0.15, 0.20, 0.25)
+        try:
+            for attempt, delay in enumerate(delays, start=1):
+                time.sleep(delay)
+                if self._quitting or not self._launcher_visible:
+                    return
+                hwnd = find_top_window(LAUNCHER_WINDOW_TITLE)
+                if not hwnd:
+                    self._dbg(f"launcher focus: window not found, try {attempt}")
+                    continue
+                if force_window_foreground(hwnd):
+                    self._dbg(f"launcher focus: ok, try {attempt}")
+                    return
+                self._dbg(f"launcher focus: failed, try {attempt}")
+            self._dbg("launcher focus: giving up")
+        finally:
+            self._launcher_focus_running = False
 
     def toggle_grid(self) -> None:
         self.cfg.data["show_grid"] = not self._grid_enabled()
