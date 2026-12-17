@@ -642,6 +642,13 @@ function createWindow() {
     if (splashFinished || launcherPendingShow) showLauncher();
   });
 
+  // Minimizing must stay minimized: overlay-state polling must not call
+  // show() again on the next tick.
+  win.on('minimize', () => {
+    launcherShown = true;
+    log('launcher minimized');
+  });
+
   // Overlay mode: the launcher is a tool window, not the app lifetime. Hide it
   // and let the Python host flip launcher_visible back when it wants it again.
   win.on('close', (event) => {
@@ -2161,6 +2168,8 @@ function applyOverlayLauncher(visible) {
   }
   if (!launcherShown) {
     showLauncher();
+  } else if (win.isMinimized()) {
+    return;
   } else if (!win.isVisible()) {
     try {
       win.show();
