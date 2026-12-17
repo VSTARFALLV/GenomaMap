@@ -505,7 +505,7 @@ DEFAULTS: dict = {
     "live": {
         "enabled": True,
         "cookie": "",
-        "base_url": "https://www.genoma-evrima.ru",
+        "base_url": "https://genoma-evrima.online",
         "interval": 3.0,
     },
     "zoom": 1.0,
@@ -633,9 +633,11 @@ def _migrate_config(raw: dict) -> dict:
     raw_live = raw.get("live")
     if not isinstance(raw_live, dict):
         raw_live = {}
-    base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
-    if not base_url.startswith(("http://", "https://")):
-        base_url = DEFAULTS["live"]["base_url"]
+        base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
+        if not base_url.startswith(("http://", "https://")):
+            base_url = DEFAULTS["live"]["base_url"]
+        if "genoma-evrima.ru" in base_url:
+            base_url = "https://genoma-evrima.online"
     live = {
         "enabled": bool(raw_live.get("enabled", True)),
         "cookie": str(raw_live.get("cookie") or ""),
@@ -894,7 +896,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.21.0-beta.1"
+APP_VERSION = "2.22.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2102,7 +2104,7 @@ class MinimapBackend:
     def _load_profile(self, steam_id: str, generation: int) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = self._live_headers(base, live)
         data = None
         try:
@@ -2160,7 +2162,7 @@ class MinimapBackend:
     def _send_teleport(self, steam_id: str) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = self._live_headers(base, live)
         ok = False
         message = ""
@@ -2323,7 +2325,7 @@ class MinimapBackend:
 
     def _park_worker(self, live: dict, generation: int) -> None:
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = self._live_headers(base, live)
         terminal = False
         try:
@@ -3804,7 +3806,7 @@ class MinimapBackend:
     def _server_loop(self) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = {
             "Accept": "application/json",
             "User-Agent": str(live.get("ua") or DEFAULT_UA),
@@ -3838,7 +3840,7 @@ class MinimapBackend:
     def _vitals_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = self._live_headers(base, live)
         try:
             while not stop.is_set():
@@ -3859,7 +3861,7 @@ class MinimapBackend:
     def _live_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = {
             "Accept": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -4042,7 +4044,7 @@ class MinimapBackend:
     def _killfeed_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or "https://genoma-evrima.online").rstrip("/")
         headers = self._live_headers(base, live)
         interval = 1.5
         authed = False

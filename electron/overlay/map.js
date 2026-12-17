@@ -481,7 +481,7 @@
       el.infoImg.hidden = true;
       el.infoFallback.hidden = false;
     };
-    el.infoImg.src = `https://www.genoma-evrima.ru/images/dinos/${encodeURIComponent(species)}.png`;
+    el.infoImg.src = `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
   function applyAllyImage(source) {
@@ -502,7 +502,7 @@
       el.allyImg.hidden = true;
       el.allyFallback.hidden = false;
     };
-    el.allyImg.src = `https://www.genoma-evrima.ru/images/dinos/${encodeURIComponent(species)}.png`;
+    el.allyImg.src = `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
   function normalizeVitalsClient(raw) {
