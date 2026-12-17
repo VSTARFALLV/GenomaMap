@@ -34,7 +34,7 @@
  *                      [--splash <html>] [--log <txt>] [--no-splash]
  */
 
-const { app, BrowserWindow, ipcMain, screen, session, globalShortcut, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, session, globalShortcut, shell, Tray, Menu, nativeImage } = require('electron');
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const https = require('https');
@@ -709,6 +709,61 @@ function createWindow() {
   });
 
   loadRenderer();
+}
+
+let tray = null;
+
+function trayIconPath() {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'icon.png'),
+       path.join(process.resourcesPath, 'icon.ico')]
+    : [path.join(__dirname, '..', 'icon.png'),
+       path.join(__dirname, '..', 'icon.ico')];
+  return candidates.find((candidate) => {
+    try { return fs.statSync(candidate).isFile(); } catch (err) { return false; }
+  }) || '';
+}
+
+async function openLauncherFromTray() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    await deliverCommand({ cmd: 'set_launcher_visible', args: { value: true } });
+  } catch (err) {
+    log('tray launcher command failed', err && err.message ? err.message : String(err));
+  }
+  try {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.setAlwaysOnTop(true, 'screen-saver');
+  } catch (err) {
+    log('tray launcher show failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function createTray() {
+  if (tray) return;
+  const iconFile = trayIconPath();
+  if (!iconFile) {
+    log('tray: icon not found');
+    return;
+  }
+  try {
+    const image = nativeImage.createFromPath(iconFile);
+    tray = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
+    tray.setToolTip('GenomaMap');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Открыть лаунчер (Ins)', click: () => openLauncherFromTray() },
+      { type: 'separator' },
+      { label: 'Выход', click: () => quitApp() }
+    ]));
+    tray.on('click', () => openLauncherFromTray());
+    tray.on('double-click', () => openLauncherFromTray());
+    log('tray created');
+  } catch (err) {
+    log('tray create failed', err && err.message ? err.message : String(err));
+    tray = null;
+  }
 }
 
 // -------------------------------------------------------------------- splash
@@ -1555,10 +1610,9 @@ function mapBigActive() {
 
 function mapWindowBounds(map) {
   if (map && map.big_map) {
-    // Full-screen overlay: the window covers the whole primary work area and
-    // captures every click/mouse move while the big map is open. The square
-    // map itself is centred by the renderer.
-    const area = editorWorkArea();
+    // Cover the whole display (including the taskbar area) so no game pixels
+    // show through at the bottom. The taskbar is topmost and stays visible.
+    const area = screen.getPrimaryDisplay().bounds;
     return { x: area.x, y: area.y, width: area.width, height: area.height };
   }
   const extra = mapExtraTarget(map);
@@ -3594,6 +3648,7 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
     createWindow();
+    createTray();
     startOverlayWatcher();
   });
 
@@ -3612,6 +3667,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('will-quit', () => {
+    if (tray) {
+      try { tray.destroy(); } catch (err) { /* ignore */ }
+      tray = null;
+    }
     terminateBackend();
   });
 }

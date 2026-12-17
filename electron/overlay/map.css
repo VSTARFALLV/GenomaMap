@@ -474,7 +474,7 @@ body.big-map-active .big-backdrop {
 
 body.big-map-active .big-layout {
   position: fixed;
-  inset: 20px;
+  inset: 20px 20px 68px;
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr) 286px;
   gap: 16px;

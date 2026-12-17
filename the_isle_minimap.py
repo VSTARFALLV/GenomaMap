@@ -894,7 +894,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.17.1-beta.1"
+APP_VERSION = "2.18.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2639,6 +2639,21 @@ class MinimapBackend:
         except Exception:
             return False
 
+    @staticmethod
+    def _game_process_running() -> bool:
+        """Есть ли процесс игры вообще (фокус мог уйти к меню/лаунчеру)."""
+        if sys.platform != "win32":
+            return False
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI",
+                 "IMAGENAME eq TheIsleClient-Win64-Shipping.exe", "/NH"],
+                stderr=subprocess.DEVNULL, timeout=2,
+                creationflags=0x08000000)
+            return b"TheIsleClient" in out
+        except Exception:
+            return False
+
     def _update_visibility(self) -> bool:
         """Пересчитать map.visible / hud.visible с учётом game_only и задержки."""
         previous = (self._map_visible, self._hud_visible)
@@ -4362,7 +4377,8 @@ class MinimapBackend:
                     and (overlay_visible or self._game_foreground()))
                 if action == "big_map":
                     # открыть — только в игре; закрыть по M можно всегда
-                    allowed = self._big_mode or self._game_foreground()
+                    allowed = (self._big_mode or self._game_foreground()
+                               or self._game_process_running())
                 if allowed:
                     try:
                         actions[action]()
