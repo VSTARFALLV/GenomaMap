@@ -1170,7 +1170,8 @@ function normalizeMarker(source) {
       : (typeof marker.steamid === 'string' ? marker.steamid.slice(0, 40) : ''),
     kind: normalizeDinoKind(
       marker.kind_long !== undefined ? marker.kind_long : marker.kind
-    )
+    ),
+    vitals: normalizeVitals(marker.vitals)
   };
 }
 
@@ -1238,7 +1239,39 @@ function normalizeSelected(raw) {
       error: typeof teleport.error === 'string' && teleport.error
         ? teleport.error.slice(0, 160)
         : (typeof teleport.message === 'string' ? teleport.message.slice(0, 160) : '')
-    }
+    },
+    vitals: normalizeVitals(raw.vitals)
+  };
+}
+
+function normalizeVitals(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const key of OVERLAY_STAT_ORDER) {
+    const value = raw[key];
+    out[key] = value === null || value === undefined
+      ? null
+      : (Number.isFinite(Number(value)) ? clampNumber(value, 0, 1) : null);
+  }
+  return out;
+}
+
+function normalizeSelf(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const growthValue = raw.growth !== undefined ? raw.growth
+    : (raw.grow !== undefined ? raw.grow : null);
+  return {
+    steamId: typeof raw.steamId === 'string' ? raw.steamId.slice(0, 40) : '',
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 64) : '',
+    dino: typeof raw.dino === 'string' ? raw.dino.slice(0, 64) : '',
+    species: typeof raw.species === 'string'
+      ? raw.species.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '')
+      : '',
+    growth: growthValue === null || growthValue === undefined
+      ? null
+      : (Number.isFinite(Number(growthValue)) ? Math.round(clampNumber(growthValue, 0, 100)) : null),
+    kind: normalizeDinoKind(raw.kind_long !== undefined ? raw.kind_long : raw.kind),
+    vitals: normalizeVitals(raw.vitals)
   };
 }
 
@@ -1276,7 +1309,8 @@ function overlayMapPayload(state) {
     stats_color: colors.map_stats,
     follow: map.follow === true,
     hotkeys: mapHotkeysPayload(source),
-    selected: normalizeSelected(map.selected)
+    selected: normalizeSelected(map.selected),
+    self: normalizeSelf(map.self)
   };
 }
 

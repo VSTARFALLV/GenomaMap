@@ -43,17 +43,6 @@ body {
   --caption: 24px;
 }
 
-/* Big map: the window covers the whole work area to capture all mouse input;
-   the actual square map is centered inside it. */
-.big-map .map-root {
-  inset: auto;
-  left: 50%;
-  top: 50%;
-  width: var(--map-w, 100%);
-  height: var(--map-h, 100%);
-  transform: translate(-50%, -50%);
-}
-
 /* ------------------------------------------------------------------ map plate */
 
 .map-view {
@@ -71,19 +60,6 @@ body {
 
 .view-mode .map-view {
   cursor: grab;
-}
-
-.big-map .map-view {
-  cursor: grab;
-}
-
-.big-map .map-view.panning {
-  cursor: grabbing;
-}
-
-.big-map .edit-chip,
-.big-map .edit-frame {
-  display: none;
 }
 
 .map-img {
@@ -472,9 +448,10 @@ body {
   display: none;
 }
 
-/* ======================= BIG MAP (full work area) ======================= */
-/* The window covers the whole work area to capture every mouse event; the
-   square map itself stays centred on a dark translucent backdrop. */
+
+/* ======================= BIG MAP: 3 COLUMNS ======================= */
+/* Left info card | centre map | right settings card. The window covers the
+   whole work area and captures every mouse event. */
 
 .big-backdrop {
   position: fixed;
@@ -482,228 +459,117 @@ body {
   z-index: 0;
   display: none;
   background:
-    radial-gradient(circle at 50% 42%, rgba(48, 30, 78, 0.35), transparent 62%),
-    rgba(3, 2, 7, 0.66);
+    radial-gradient(circle at 50% 40%, rgba(48, 30, 78, 0.30), transparent 64%),
+    rgba(3, 2, 7, 0.72);
 }
 
 body.big-map-active .big-backdrop {
   display: block;
 }
 
-body.big-map-active .map-root {
+.big-layout {
+  display: contents;
   z-index: 2;
 }
 
-/* Keep the normal (small) map look untouched. */
-.big-map .map-root {
-  box-shadow: none;
-}
-
-.big-map .map-view {
-  border-radius: 12px;
-  box-shadow:
-    0 0 0 1px rgba(146, 102, 208, 0.35),
-    0 18px 44px rgba(0, 0, 0, 0.55);
-}
-
-/* ------------------------------------------------------------------ toolbar */
-
-.big-toolbar {
+body.big-map-active .big-layout {
   position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 5;
-  display: none;
-  align-items: center;
+  inset: 20px;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr) 286px;
   gap: 16px;
-  padding: 9px 14px;
-  border-radius: 12px;
-  background: linear-gradient(170deg, rgba(28, 20, 42, 0.97), rgba(12, 9, 18, 0.97));
+  align-items: stretch;
+  z-index: 2;
+}
+
+/* ---------------------------------------------------------------- cards base */
+
+.big-card {
+  display: none;
+  flex-direction: column;
+  min-height: 0;
+  padding: 13px 14px 12px;
+  border-radius: 14px;
+  background: linear-gradient(170deg, rgba(27, 19, 41, 0.97), rgba(11, 8, 17, 0.97));
   border: 1px solid rgba(146, 102, 208, 0.5);
   box-shadow:
-    0 0 18px rgba(168, 85, 247, 0.18),
-    0 12px 32px rgba(0, 0, 0, 0.55),
+    0 0 20px rgba(168, 85, 247, 0.14),
+    0 18px 44px rgba(0, 0, 0, 0.55),
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  white-space: nowrap;
+  overflow: hidden;
 }
 
-body.big-map-active .big-toolbar {
+body.big-map-active .big-card {
   display: flex;
 }
 
-.bt-title {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: #e9dcff;
-  padding-right: 6px;
-  border-right: 1px solid rgba(146, 102, 208, 0.3);
+.info-card {
+  overflow: auto;
 }
 
-.bt-actions {
+.settings-card {
+  align-self: start;
+  height: auto;
+}
+
+.card-head {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
+  padding-bottom: 9px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(146, 102, 208, 0.25);
 }
 
-.bt-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 9px;
-  border: 1px solid rgba(146, 102, 208, 0.45);
-  background: linear-gradient(160deg, rgba(46, 32, 66, 0.95), rgba(23, 16, 34, 0.95));
-  color: #e6dcf8;
-  font: 600 11px "Segoe UI", sans-serif;
-  letter-spacing: 0.02em;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
-}
-
-.bt-btn:hover {
-  border-color: rgba(210, 130, 255, 0.8);
-  box-shadow: 0 0 12px rgba(168, 85, 247, 0.28);
-}
-
-.bt-btn.on {
-  border-color: rgba(74, 222, 128, 0.8);
-  background: linear-gradient(160deg, rgba(30, 66, 46, 0.95), rgba(14, 30, 22, 0.95));
-  color: #dcffe8;
-  box-shadow: 0 0 12px rgba(74, 222, 128, 0.22);
-}
-
-.bt-square {
-  width: 38px;
-  padding: 0;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
-}
-
-.bt-dot {
+.card-mark {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: currentColor;
-  opacity: 0.9;
-  box-shadow: 0 0 7px currentColor;
+  background: var(--accent-hi);
+  box-shadow: 0 0 9px rgba(210, 130, 255, 0.85);
 }
 
-.bt-key {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  color: #a99ac4;
-}
-
-.bt-btn.on .bt-key {
-  color: #a8e8bd;
-}
-
-.bt-hint {
+.card-title {
   font-size: 10px;
-  color: #9c8fb6;
-  padding-left: 6px;
-  border-left: 1px solid rgba(146, 102, 208, 0.3);
+  font-weight: 600;
+  letter-spacing: 0.15em;
+  color: #e9dcff;
+  text-transform: uppercase;
 }
 
-/* --------------------------------------------------------------------- hint */
-
-.big-hint {
-  position: fixed;
-  left: 50%;
-  bottom: 26px;
-  transform: translateX(-50%);
-  z-index: 4;
-  display: none;
-  min-width: 300px;
-  padding: 10px 16px;
-  border-radius: 11px;
-  background: rgba(13, 10, 21, 0.94);
-  border: 1px solid rgba(146, 102, 208, 0.4);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-  text-align: center;
+.info-mode {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(74, 222, 128, 0.6);
+  background: rgba(30, 62, 44, 0.6);
+  color: #b7f0cc;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
 }
 
-body.big-map-active .big-hint {
-  display: block;
+.info-mode.ally {
+  border-color: rgba(255, 184, 107, 0.65);
+  background: rgba(64, 44, 22, 0.6);
+  color: #ffd9a8;
 }
 
-.big-hint.hidden {
-  display: none !important;
-}
+/* ---------------------------------------------------------------- info card */
 
-.bh-title {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: #cfc2e6;
-}
-
-.bh-sub {
-  margin-top: 4px;
-  font-size: 9.5px;
-  color: #8f80ab;
-}
-
-/* --------------------------------------------------------------- ally panel */
-
-.ally-panel {
-  position: fixed;
-  left: 20px;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 6;
-  width: 300px;
-  max-height: 86vh;
-  overflow: auto;
-  padding: 14px 14px 12px;
-  border-radius: 14px;
-  background: linear-gradient(170deg, rgba(28, 20, 42, 0.98), rgba(11, 8, 17, 0.98));
-  border: 1px solid rgba(146, 102, 208, 0.55);
-  box-shadow:
-    0 0 22px rgba(168, 85, 247, 0.16),
-    0 18px 44px rgba(0, 0, 0, 0.6),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-.ally-panel[hidden] {
-  display: none !important;
-}
-
-.ally-close {
-  position: absolute;
-  right: 10px;
-  top: 9px;
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
-  border: 1px solid rgba(146, 102, 208, 0.4);
-  background: rgba(20, 14, 30, 0.9);
-  color: #b9a8d6;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.ally-close:hover {
-  color: #ffffff;
-  border-color: rgba(210, 130, 255, 0.8);
-}
-
-.ally-top {
+.info-top {
   display: flex;
   gap: 12px;
   min-width: 0;
+  flex: 0 0 auto;
 }
 
-.ally-media {
+.info-media {
   position: relative;
-  flex: 0 0 88px;
-  width: 88px;
-  height: 88px;
+  flex: 0 0 96px;
+  width: 96px;
+  height: 96px;
   border-radius: 12px;
   overflow: hidden;
   background:
@@ -712,44 +578,41 @@ body.big-map-active .big-hint {
   border: 1px solid rgba(146, 102, 208, 0.4);
 }
 
-.ally-img {
+.info-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.ally-img[hidden] {
+.info-img[hidden] {
   display: none;
 }
 
-.ally-fallback {
+.info-fallback {
   position: absolute;
   inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
-.ally-fallback .sil {
+.info-fallback .sil {
   position: absolute;
-  inset: 8px;
+  inset: 9px;
   display: none;
   fill: rgba(190, 150, 245, 0.8);
   filter: drop-shadow(0 0 8px rgba(168, 85, 247, 0.45));
 }
 
-.ally-fallback[data-kind="carnivore"] .sil-carn,
-.ally-fallback[data-kind="herbivore"] .sil-herb,
-.ally-fallback[data-kind="omnivore"] .sil-omni {
+.info-fallback[data-kind="carnivore"] .sil-carn,
+.info-fallback[data-kind="herbivore"] .sil-herb,
+.info-fallback[data-kind="omnivore"] .sil-omni {
   display: block;
 }
 
-.ally-fallback[data-kind="unknown"] .sil-omni {
+.info-fallback[data-kind="unknown"] .sil-omni {
   display: block;
   opacity: 0.45;
 }
 
-.ally-fallback-label {
+.info-fallback-label {
   position: absolute;
   right: 6px;
   bottom: 4px;
@@ -759,35 +622,13 @@ body.big-map-active .big-hint {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 
-.ally-id {
-  min-width: 0;
+.info-id {
   flex: 1 1 auto;
+  min-width: 0;
   padding-top: 2px;
 }
 
-.ally-kind {
-  display: inline-block;
-  font-size: 8.5px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #a8e8bd;
-}
-
-.ally-kind[data-kind="carnivore"] {
-  color: #ff8b96;
-}
-
-.ally-kind[data-kind="herbivore"] {
-  color: #a8e8bd;
-}
-
-.ally-kind[data-kind="omnivore"] {
-  color: #f7d488;
-}
-
-.ally-name {
-  margin-top: 3px;
+.info-name {
   font-size: 15px;
   font-weight: 600;
   color: #ffffff;
@@ -796,7 +637,7 @@ body.big-map-active .big-hint {
   white-space: nowrap;
 }
 
-.ally-dino {
+.info-dino {
   margin-top: 2px;
   font-size: 11px;
   color: #c4b6dc;
@@ -805,22 +646,115 @@ body.big-map-active .big-hint {
   white-space: nowrap;
 }
 
-.ally-growth {
-  margin-top: 5px;
-  font-size: 9.5px;
+.info-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.info-kind {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(18, 13, 28, 0.9);
+  border: 1px solid rgba(88, 64, 126, 0.5);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #cbb8ec;
+  white-space: nowrap;
+}
+
+.info-kind[data-kind="carnivore"] { color: #ff9aa4; }
+.info-kind[data-kind="herbivore"] { color: #a8e8bd; }
+.info-kind[data-kind="omnivore"] { color: #f7d488; }
+
+.info-growth {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f0e6ff;
+  white-space: nowrap;
+}
+
+.info-growth small {
+  font-size: 9px;
+  font-weight: 500;
   color: #9384ad;
 }
 
-.ally-growth b {
-  font-size: 12px;
-  color: #f0e6ff;
+/* vitals: HP / stamina / water / food */
+
+.vitals {
+  margin-top: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 0 0 auto;
+}
+
+.vital {
+  --vc: #a855f7;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vital-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1;
+}
+
+.vital-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #c8c0da;
+}
+
+.vital-pct {
+  margin-left: auto;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #f0ecfa;
+}
+
+.vital-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(44, 34, 57, 0.95);
+  overflow: hidden;
+}
+
+.vital-bar span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--vc-soft, #d282ff), var(--vc));
+}
+
+.vital.null .vital-bar span {
+  background: rgba(120, 100, 150, 0.35);
+}
+
+/* selected ally blocks inside the info card */
+
+.info-ally {
+  margin-top: 12px;
+  flex: 0 0 auto;
+}
+
+.info-ally[hidden] {
+  display: none !important;
 }
 
 .ally-stats {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 7px 10px;
-  margin-top: 13px;
+  gap: 7px;
 }
 
 .as-item {
@@ -846,8 +780,8 @@ body.big-map-active .big-hint {
   color: #8f80ab;
 }
 
-.ally-species {
-  margin-top: 10px;
+.info-species {
+  margin-top: 8px;
   padding: 8px 10px;
   border-radius: 9px;
   background: rgba(18, 13, 28, 0.85);
@@ -855,7 +789,7 @@ body.big-map-active .big-hint {
   font-size: 10.5px;
 }
 
-.as-label {
+.is-label {
   color: #8f80ab;
   text-transform: uppercase;
   font-size: 8.5px;
@@ -863,79 +797,315 @@ body.big-map-active .big-hint {
   margin-right: 6px;
 }
 
-.as-value {
+.info-species b {
   color: #e9dcff;
   font-weight: 600;
 }
 
-.as-sub {
+.is-sub {
   margin-left: 6px;
   color: #8f80ab;
   font-size: 9px;
 }
 
-.ally-teleport {
-  margin-top: 12px;
+.info-teleport {
+  margin-top: 9px;
   width: 100%;
-  height: 36px;
+  height: 34px;
   border-radius: 10px;
   border: 1px solid rgba(146, 102, 208, 0.7);
   background: linear-gradient(160deg, #7a35d8, #4c1f97);
   color: #ffffff;
-  font: 600 11.5px "Segoe UI", sans-serif;
+  font: 600 11px "Segoe UI", sans-serif;
   letter-spacing: 0.03em;
   cursor: pointer;
   box-shadow: 0 8px 20px rgba(120, 60, 220, 0.3);
 }
 
-.ally-teleport:hover:not(:disabled) {
+.info-teleport:hover:not(:disabled) {
   filter: brightness(1.1);
 }
 
-.ally-teleport:disabled {
+.info-teleport:disabled {
   cursor: default;
   opacity: 0.45;
   box-shadow: none;
 }
 
-.ally-status {
-  margin-top: 7px;
+.info-status {
+  margin-top: 6px;
   min-height: 12px;
   font-size: 9.5px;
   text-align: center;
   color: #a8e8bd;
 }
 
-.ally-status.error {
+.info-status.error {
   color: #ff8b96;
 }
 
-.ally-timer {
-  position: absolute;
-  right: 12px;
-  bottom: 6px;
+.info-hint {
+  margin-top: 12px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(18, 13, 28, 0.7);
+  border: 1px dashed rgba(146, 102, 208, 0.35);
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #9c8fb6;
+  flex: 0 0 auto;
+}
+
+.info-timer {
+  margin-top: auto;
+  padding-top: 8px;
+  text-align: right;
+  font-size: 9px;
+  color: #6f5f88;
+  min-height: 12px;
+}
+
+/* ------------------------------------------------------------- settings card */
+
+.settings-card {
+  gap: 9px;
+}
+
+.set-follow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(146, 102, 208, 0.45);
+  background: linear-gradient(160deg, rgba(46, 32, 66, 0.95), rgba(23, 16, 34, 0.95));
+  color: #e6dcf8;
+  font: 600 10px "Segoe UI", sans-serif;
+  letter-spacing: 0.09em;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.set-follow:hover {
+  border-color: rgba(210, 130, 255, 0.8);
+  box-shadow: 0 0 12px rgba(168, 85, 247, 0.25);
+}
+
+.set-follow.on {
+  border-color: rgba(74, 222, 128, 0.75);
+  background: linear-gradient(160deg, rgba(30, 66, 46, 0.95), rgba(14, 30, 22, 0.95));
+  color: #dcffe8;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.22);
+}
+
+.set-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+}
+
+.set-label {
+  flex: 1;
+  text-align: left;
+}
+
+.set-key {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #a99ac4;
+}
+
+.set-follow.on .set-key {
+  color: #a8e8bd;
+}
+
+.set-zoom {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.set-btn {
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(146, 102, 208, 0.45);
+  background: linear-gradient(160deg, rgba(46, 32, 66, 0.95), rgba(23, 16, 34, 0.95));
+  color: #e6dcf8;
+  font: 600 15px "Segoe UI", sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.set-btn:hover {
+  border-color: rgba(210, 130, 255, 0.8);
+  box-shadow: 0 0 12px rgba(168, 85, 247, 0.25);
+}
+
+.set-btn .set-key {
+  font-size: 9px;
+}
+
+.set-hint {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #9c8fb6;
+}
+
+.set-foot {
+  margin-top: auto;
+  padding-top: 10px;
   font-size: 8.5px;
+  letter-spacing: 0.06em;
   color: #6f5f88;
 }
 
-/* Self marker in the big map: bigger halo + "Это ты" label. */
+/* ------------------------------------------------------------- centre column */
+
+.big-center {
+  display: none;
+  min-width: 0;
+  min-height: 0;
+}
+
+body.big-map-active .big-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+body.big-map-active .map-root {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  transform: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  z-index: 2;
+}
+
+/* map view square size + stats width are set inline by map.js for the big map */
+.big-map .map-view {
+  flex: 0 0 auto;
+  margin: 0 auto;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px rgba(146, 102, 208, 0.35),
+    0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+.big-map .stats-slot {
+  flex: 0 0 auto;
+  margin: 8px auto 0;
+}
+
+.big-map .map-view {
+  cursor: grab;
+}
+
+.big-map .map-view.panning {
+  cursor: grabbing;
+}
+
+.big-map .tooltip {
+  z-index: 6;
+}
+
+.big-map .edit-chip,
+.big-map .edit-frame {
+  display: none;
+}
+
+/* ------------------------------------------------------ labels above markers */
+
+.marker-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.mlabel {
+  position: absolute;
+  pointer-events: auto;
+  transform: translate(-50%, -100%);
+  max-width: 200px;
+  padding: 4px 7px 5px;
+  border-radius: 8px;
+  background: rgba(10, 8, 17, 0.93);
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.mlabel:hover {
+  border-color: rgba(210, 130, 255, 0.85);
+  box-shadow: 0 0 14px rgba(168, 85, 247, 0.25), 0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+.mlabel.self {
+  border-color: rgba(64, 216, 240, 0.72);
+  box-shadow: 0 0 14px rgba(64, 216, 240, 0.22), 0 6px 16px rgba(0, 0, 0, 0.55);
+  cursor: default;
+}
+
+.mlabel.self .ml-name {
+  color: #c9f8ff;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.mlabel .ml-name {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlabel .ml-dino {
+  font-size: 8.5px;
+  line-height: 1.25;
+  color: #b9a8d6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlabel.multi {
+  padding: 3px 6px 4px;
+  max-width: 220px;
+}
+
+.mlabel.multi .ml-row {
+  padding: 2px 0;
+}
+
+.mlabel.multi .ml-row + .ml-row {
+  border-top: 1px solid rgba(146, 102, 208, 0.22);
+}
+
+.mlabel.multi .ml-row:hover .ml-name {
+  color: #e9dcff;
+}
+
+/* self marker in the big map: bigger, clickable (own card) */
 .big-map .marker.self {
   --ms: 14px;
   pointer-events: auto;
-}
-
-.big-map .marker.self::before {
-  content: "ЭТО ТЫ";
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 5px);
-  transform: translateX(-50%);
-  font-size: 7.5px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #b8f6ff;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
-  white-space: nowrap;
 }
 
 .big-map .marker:not(.self) {
