@@ -142,7 +142,7 @@
     out.killfeed.show_dino = !!out.killfeed.show_dino;
     out.killfeed.show_growth = !!out.killfeed.show_growth;
     out.killfeed.hide_suicides = !!out.killfeed.hide_suicides;
-    out.killfeed.duration = Math.max(3, Math.min(30, Math.round(Number(out.killfeed.duration) || 8)));
+    out.killfeed.duration = Math.max(3, Math.min(60, Math.round(Number(out.killfeed.duration) || 8)));
     out.killfeed.max = Math.max(1, Math.min(8, Math.round(Number(out.killfeed.max) || 5)));
     out.killfeed.width = Math.max(180, Math.min(640, Math.round(Number(out.killfeed.width) || 320)));
     out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
