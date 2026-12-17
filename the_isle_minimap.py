@@ -54,6 +54,7 @@ import time
 import tkinter as tk
 import urllib.error
 import urllib.request
+import urllib.parse
 from typing import Dict, List, Optional, Tuple
 
 try:
@@ -812,28 +813,94 @@ DEFAULT_UA = (
 )
 
 DINO_RU = {
-    "Carnotaurus": "Карнотавр", "Ceratosaurus": "Цератозавр",
-    "Allosaurus": "Аллозавр", "Tyrannosaurus": "Тираннозавр",
-    "Dilophosaurus": "Дилофозавр", "Omniraptor": "Омнираптор",
-    "Pteranodon": "Птеранодон", "Stegosaurus": "Стегозавр",
-    "Triceratops": "Трицератопс", "Kentrosaurus": "Кентрозавр",
-    "Deinosuchus": "Дейнозух", "Gallimimus": "Галлимим",
-    "Dryosaurus": "Дриозавр", "Hypsilophodon": "Гипсилофодон",
-    "Tenontosaurus": "Тенонтозавр", "Maiasaura": "Майазавра",
-    "Troodon": "Троодон", "Oviraptor": "Овираптор",
-    "Beipiaosaurus": "Бейпяозавр", "Diabloceratops": "Диаблоцератопс",
-    "Austroraptor": "Аустрорраптор", "Herrerasaurus": "Эрреразавр",
-    "Psittacosaurus": "Пситтакозавр", "Compsognathus": "Компсогнат",
-    "Pachycephalosaurus": "Пахицефалозавр", "Ankylosaurus": "Анкилозавр",
+    "Tyrannosaurus": "Тираннозавр",
+    "Carnotaurus": "Карнотавр",
+    "Ceratosaurus": "Цератозавр",
+    "Allosaurus": "Аллозавр",
+    "Omniraptor": "Омнираптор",
+    "Troodon": "Троодон",
+    "Dilophosaurus": "Дилофозавр",
+    "Herrerasaurus": "Геррерозавр",   # правка task-27 (было «Эрреразавр»)
+    "Pteranodon": "Птеранодон",
+    "Quetzalcoatlus": "Кетцалькоатль",
+    "Deinosuchus": "Дейнозух",
+    "Baryonyx": "Барионикс",
+    "Austroraptor": "Австрораптор",
+    "Oviraptor": "Овираптор",
+    "Triceratops": "Трицератопс",
+    "Stegosaurus": "Стегозавр",
+    "Diabloceratops": "Диаблоцератопс",
+    "Maiasaura": "Майазавр",
+    "Tenontosaurus": "Тенонтозавр",
+    "Pachycephalosaurus": "Пахицефалозавр",
+    "Hypsilophodon": "Гипсилофодон",
+    "Dryosaurus": "Дриозавр",
+    "Camarasaurus": "Камаразавр",
+    "Kentrosaurus": "Кентрозавр",
+    "Avaceratops": "Авацератопс",
+    "Parasaurolophus": "Паразауролоф",
+    "Gallimimus": "Галлимим",
+    "Beipiaosaurus": "Бэйпяозавр",
+    # виды, которых нет в DINO_RU сайта, но встречаются у ботов/старых карт
+    "Psittacosaurus": "Пситтакозавр",
+    "Compsognathus": "Компсогнат",
+    "Ankylosaurus": "Анкилозавр",
+}
+
+# Genoma map-2026.js: DINO_TYPE (carn/herb/omni)
+DINO_TYPE = {
+    "Tyrannosaurus": "carn",
+    "Carnotaurus": "carn",
+    "Ceratosaurus": "carn",
+    "Allosaurus": "carn",
+    "Omniraptor": "carn",
+    "Troodon": "carn",
+    "Dilophosaurus": "carn",
+    "Herrerasaurus": "carn",
+    "Pteranodon": "carn",
+    "Quetzalcoatlus": "carn",
+    "Deinosuchus": "carn",
+    "Baryonyx": "carn",
+    "Austroraptor": "carn",
+    "Triceratops": "herb",
+    "Stegosaurus": "herb",
+    "Diabloceratops": "herb",
+    "Maiasaura": "herb",
+    "Tenontosaurus": "herb",
+    "Pachycephalosaurus": "herb",
+    "Hypsilophodon": "herb",
+    "Dryosaurus": "herb",
+    "Camarasaurus": "herb",
+    "Kentrosaurus": "herb",
+    "Avaceratops": "herb",
+    "Parasaurolophus": "herb",
+    "Gallimimus": "omni",
+    "Beipiaosaurus": "omni",
+    "Oviraptor": "omni",
+    # не из сайта, но логично для ботов
+    "Psittacosaurus": "herb",
+    "Compsognathus": "carn",
+    "Ankylosaurus": "herb",
 }
 
 
-def _dino_ru(dino_class: str) -> str:
-    name = str(dino_class or "")
+def _dino_species(dino_class: object) -> str:
+    """BP_Allosaurus_C / Allosaurus_Coastal -> Allosaurus."""
+    name = str(dino_class or "").strip()
     if name.startswith("BP_") and name.endswith("_C"):
         name = name[3:-2]
     name = name.replace("_Coastal", "")
+    return name
+
+
+def _dino_ru(dino_class: object) -> str:
+    name = _dino_species(dino_class)
     return DINO_RU.get(name, name or "—")
+
+
+def _dino_kind(dino_class: object) -> str:
+    """carn | herb | omni ("" если вид неизвестен)."""
+    return DINO_TYPE.get(_dino_species(dino_class), "")
 
 
 # --------------------------------------------------------------------------- #
@@ -933,6 +1000,12 @@ class MinimapBackend:
         self._kf_friends_at = 0.0
         self._kf_thread_running = False
         self._kf_check_at = 0.0
+
+        # союзник, выбранный на большой карте (runtime, не config)
+        self._selected: Optional[dict] = None
+        self._selected_lock = threading.Lock()
+        self._selected_profile_gen = 0
+        self._teleport_at = 0.0
 
         # IPC/команды от Electron
         self._ipc_queue: "queue.Queue" = queue.Queue()
@@ -1679,39 +1752,58 @@ class MinimapBackend:
 
     def _markers_state(self) -> List[dict]:
         out: List[dict] = []
+        kind_long = {"carn": "carnivore", "herb": "herbivore",
+                     "omni": "omnivore"}
+
+        def extra(item: dict, steam_fallback: str = "") -> dict:
+            species = str(item.get("species") or "")
+            kind = _dino_kind(species) if species else ""
+            return {
+                "steamId": str(item.get("steamId") or steam_fallback or ""),
+                "species": species.lower(),
+                "kind": kind,
+                "kind_long": kind_long.get(kind, "unknown"),
+            }
+
         for item in self.friends:
             frac = item.get("frac")
             if not frac:
                 continue
-            out.append({
+            entry = {
                 "fx": round(float(frac[0]), 6),
                 "fy": round(float(frac[1]), 6),
                 "name": str(item.get("name") or "—"),
                 "dino": str(item.get("dino") or ""),
                 "grow": int(item.get("grow") or 0),
                 "self": False,
-            })
+            }
+            entry.update(extra(item))
+            out.append(entry)
         if self.self_frac is not None:
             info = self._self_info or {}
-            out.append({
+            entry = {
                 "fx": round(float(self.self_frac[0]), 6),
                 "fy": round(float(self.self_frac[1]), 6),
                 "name": str(info.get("name") or "Вы"),
                 "dino": str(info.get("dino") or ""),
                 "grow": int(info.get("grow") or 0),
                 "self": True,
-            })
+            }
+            entry.update(extra(info, str(self._kf_self_id or "")))
+            out.append(entry)
         else:
             manual = self._marker()
             if manual:
-                out.append({
+                entry = {
                     "fx": round(float(manual[0]), 6),
                     "fy": round(float(manual[1]), 6),
                     "name": "Вы",
                     "dino": "",
                     "grow": 0,
                     "self": True,
-                })
+                }
+                entry.update(extra({}, str(self._kf_self_id or "")))
+                out.append(entry)
         return out
 
     def _stats_state(self) -> List[dict]:
@@ -1725,6 +1817,236 @@ class MinimapBackend:
                 "value": self._stat_value(key),
             })
         return out
+
+    # -- выбранный союзник (большая карта) ---------------------------------- #
+
+    @staticmethod
+    def _kind_long(kind: str) -> str:
+        return {"carn": "carnivore", "herb": "herbivore",
+                "omni": "omnivore"}.get(str(kind or ""), "unknown")
+
+    @staticmethod
+    def _selected_teleport(selected: dict) -> dict:
+        tele = selected.get("teleport")
+        if not isinstance(tele, dict):
+            tele = {}
+        state = str(tele.get("state") or "idle")
+        if state not in ("idle", "sent", "error"):
+            state = "idle"
+        message = str(tele.get("message") or "")
+        return {
+            "state": state,
+            "message": message,
+            "error": message if state == "error" else "",
+        }
+
+    def _selected_public(self, selected: dict) -> dict:
+        """Базовый объект task-27 + алиасы под Electron (task-28)."""
+        out = dict(selected)
+        grow = out.get("grow")
+        out["grow"] = int(grow) if isinstance(grow, (int, float)) else None
+        out["growth"] = out["grow"]
+        out["species"] = str(out.get("species") or "").lower()
+        out["kind"] = str(out.get("kind") or "")
+        out["kind_long"] = self._kind_long(out["kind"])
+        out["playtime"] = "%d ч" % int(out.get("playtimeHours") or 0)
+        top = out.get("topSpecies")
+        first = ""
+        if isinstance(top, list) and top and isinstance(top[0], dict):
+            first = str(top[0].get("dino") or "")
+        out["top_species"] = first or str(out.get("dino") or "")
+        out["teleport"] = self._selected_teleport(selected)
+        return out
+
+    def _selected_state(self) -> Optional[dict]:
+        with self._selected_lock:
+            selected = json.loads(json.dumps(self._selected)) \
+                if self._selected else None
+        if not isinstance(selected, dict):
+            return None
+        return self._selected_public(selected)
+
+    def _find_marker(self, steam_id: str) -> Optional[dict]:
+        target = str(steam_id or "").strip()
+        if not target:
+            return None
+        for marker in self._markers_state():
+            if str(marker.get("steamId") or "") == target:
+                return marker
+        return None
+
+    def _selected_base(self, marker: Optional[dict], steam_id: str) -> dict:
+        marker = marker or {}
+        own = str(self._kf_self_id or "")
+        steam = str(steam_id or marker.get("steamId") or "").strip()
+        grow = marker.get("grow")
+        return {
+            "steamId": steam,
+            "name": str(marker.get("name") or ""),
+            "dino": str(marker.get("dino") or ""),
+            "species": str(marker.get("species") or ""),
+            "grow": int(grow) if isinstance(grow, (int, float)) else None,
+            "kind": str(marker.get("kind") or ""),
+            "self": bool(own and steam == own),
+            "avatar": "",
+            "kills": 0,
+            "deaths": 0,
+            "kd": 0.0,
+            "playtimeHours": 0,
+            "topSpecies": [],
+            "teleport": {"state": "idle", "message": ""},
+        }
+
+    @staticmethod
+    def _apply_profile(selected: dict, data: dict, base: str) -> None:
+        """Поля /api/friends/profile -> selected (task-27)."""
+        name = str(data.get("personaName") or "").strip()
+        if name:
+            selected["name"] = name
+        avatar = str(data.get("avatar") or "").strip()
+        if avatar.startswith("//"):
+            avatar = "https:" + avatar
+        elif avatar.startswith("/"):
+            avatar = base + avatar
+        selected["avatar"] = avatar
+        kills = max(0, _as_int(data.get("killsTotal"), 0))
+        deaths = max(0, _as_int(data.get("deathsTotal"), 0))
+        selected["kills"] = kills
+        selected["deaths"] = deaths
+        kd = data.get("kd")
+        if isinstance(kd, (int, float)):
+            selected["kd"] = round(float(kd), 2)
+        elif deaths:
+            selected["kd"] = round(kills / deaths, 2)
+        else:
+            selected["kd"] = float(kills)
+        seconds = max(0, _as_int(data.get("playtimeSeconds"), 0))
+        selected["playtimeHours"] = int(seconds // 3600)
+        top: List[dict] = []
+        for item in data.get("topSpecies") or []:
+            if not isinstance(item, dict):
+                continue
+            top.append({
+                "dino": _dino_ru(item.get("dinoClass") or ""),
+                "minutes": max(0, _as_int(item.get("minutes"), 0)),
+                "kills": max(0, _as_int(item.get("kills"), 0)),
+            })
+        selected["topSpecies"] = top
+
+    def select_friend(self, steam_id: str) -> None:
+        """Клик по союзнику на большой карте: маркер + профиль с сервера."""
+        steam_id = str(steam_id or "").strip()
+        if not steam_id:
+            return
+        marker = self._find_marker(steam_id)
+        selected = self._selected_base(marker, steam_id)
+        with self._selected_lock:
+            self._selected = selected
+            self._selected_profile_gen += 1
+            generation = self._selected_profile_gen
+        self._dbg(f"select_friend {steam_id}"
+                  + ("" if marker else " (no marker)"))
+        self.render()
+        self._write_launcher_state()
+        threading.Thread(target=self._load_profile,
+                         args=(steam_id, generation), daemon=True).start()
+
+    def _load_profile(self, steam_id: str, generation: int) -> None:
+        live = self.cfg.data.get("live") or {}
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        data = None
+        try:
+            data = self._http_json(
+                base + "/api/friends/profile?steamId="
+                + urllib.parse.quote(steam_id), headers)
+        except Exception as exc:
+            self._dbg(f"profile {steam_id}: {exc}")
+        with self._selected_lock:
+            selected = self._selected
+            if generation != self._selected_profile_gen or not selected:
+                return
+            if str(selected.get("steamId") or "") != steam_id:
+                return
+            if isinstance(data, dict) and data.get("ok") is not False:
+                self._apply_profile(selected, data, base)
+        self.render()
+
+    def clear_selected(self) -> None:
+        with self._selected_lock:
+            self._selected = None
+            self._selected_profile_gen += 1
+        self.render()
+        self._write_launcher_state()
+
+    def teleport_friend(self, steam_id: str) -> None:
+        """POST /api/friends/teleport; не чаще одного раза в 2 секунды."""
+        steam_id = str(steam_id or "").strip()
+        if not steam_id:
+            return
+        now = time.monotonic()
+        wait = 2.0 - (now - self._teleport_at)
+        with self._selected_lock:
+            selected = self._selected
+            if not isinstance(selected, dict) or \
+                    str(selected.get("steamId") or "") != steam_id:
+                selected = self._selected_base(
+                    self._find_marker(steam_id), steam_id)
+                self._selected = selected
+            if wait > 0:
+                selected["teleport"] = {
+                    "state": "error",
+                    "message": "Подождите %.1f с" % wait,
+                }
+            else:
+                self._teleport_at = now
+                selected["teleport"] = {"state": "idle", "message": ""}
+        self.render()
+        self._write_launcher_state()
+        if wait > 0:
+            return
+        threading.Thread(target=self._send_teleport,
+                         args=(steam_id,), daemon=True).start()
+
+    def _send_teleport(self, steam_id: str) -> None:
+        live = self.cfg.data.get("live") or {}
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        message = ""
+        try:
+            data = self._http_post_json(base + "/api/friends/teleport",
+                                        headers, {"steamId": steam_id})
+            if isinstance(data, dict):
+                ok = bool(data.get("ok", True)) and not data.get("error")
+                message = str(data.get("message") or data.get("error") or "")
+            else:
+                ok = True
+        except urllib.error.HTTPError as exc:
+            message = "HTTP %s" % exc.code
+            try:
+                parsed = json.loads(exc.read().decode("utf-8"))
+                message = str(parsed.get("error") or parsed.get("message")
+                              or message)
+            except Exception:
+                pass
+        except Exception:
+            message = "Сервер не ответил"
+        with self._selected_lock:
+            selected = self._selected
+            if not isinstance(selected, dict) or \
+                    str(selected.get("steamId") or "") != steam_id:
+                return
+            selected["teleport"] = {
+                "state": "sent" if ok else "error",
+                "message": message if message else (
+                    "Телепорт отправлен" if ok else "Ошибка"),
+            }
+        self._dbg(f"teleport {steam_id}: {'sent' if ok else 'error'} {message}")
+        self.render()
+        self._write_launcher_state()
 
     def _game_active(self) -> bool:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
@@ -1941,6 +2263,7 @@ class MinimapBackend:
         hud = self._hud_cfg()
         kf = self._killfeed_cfg()
         kf_x, kf_y = self._killfeed_pos()
+        hotkeys = dict(self.cfg.data.get("hotkeys") or {})
         map_path = self._map_path()
         payload = {
             "launcher_visible": bool(self._launcher_visible),
@@ -1961,6 +2284,14 @@ class MinimapBackend:
                 "zoom": round(zoom, 4),
                 "edit": bool(self._edit_mode),
                 "big_map": bool(self._big_mode),
+                "follow": bool(self.follow),
+                "hotkeys": {
+                    "follow": str(hotkeys.get("follow") or ""),
+                    "zoom_in": str(hotkeys.get("zoom_in") or ""),
+                    "zoom_out": str(hotkeys.get("zoom_out") or ""),
+                    "big_map": str(hotkeys.get("big_map") or ""),
+                },
+                "selected": self._selected_state(),
                 "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
@@ -2386,6 +2717,20 @@ class MinimapBackend:
                 self.zoom_map(_as_float(args.get("delta"), 0.0),
                               _opt_float(args.get("sx")),
                               _opt_float(args.get("sy")))
+            elif name == "select_friend":
+                self.select_friend(str(args.get("steamId")
+                                       or args.get("steam_id") or ""))
+            elif name == "clear_selected":
+                self.clear_selected()
+            elif name == "teleport_friend":
+                self.teleport_friend(str(args.get("steamId")
+                                         or args.get("steam_id") or ""))
+            elif name == "toggle_follow":
+                self.toggle_follow()
+            elif name == "zoom_in":
+                self.zoom_by(+1.0)
+            elif name == "zoom_out":
+                self.zoom_by(-1.0)
             elif name == "set_game_only":
                 ui["game_only"] = bool(args.get("value"))
                 self._apply_ui()
@@ -2805,7 +3150,7 @@ class MinimapBackend:
             if self._big_saved is None:
                 x, y = self._map_pos()
                 self._big_saved = (self.size, x, y)
-                side = int(min(right - left, bottom - top) * 0.78)
+                side = int(min(right - left, bottom - top) * 0.90)
                 self.size = max(240, side)
                 height = self._win_height()
                 if height > bottom - top - 40:
@@ -2986,6 +3331,9 @@ class MinimapBackend:
                             self._live_at = time.time()
                         stop.wait(max(3.0, interval * 2))
                         continue
+                    self_id = self._extract_steam_id(me)
+                    if self_id:
+                        self._kf_self_id = self_id
                 data = self._http_json(base + "/api/map/players", headers)
                 with self._live_lock:
                     self._live_payload = data
@@ -3002,6 +3350,17 @@ class MinimapBackend:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    @staticmethod
+    def _http_post_json(url: str, headers: dict, payload: dict) -> dict:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        post_headers = dict(headers)
+        post_headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=body, headers=post_headers,
+                                     method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw.strip() else {}
 
     # -- killfeed: опрос API ------------------------------------------------ #
 
@@ -3288,6 +3647,8 @@ class MinimapBackend:
                     "name": str(item.get("playerName") or "Вы"),
                     "dino": _dino_ru(item.get("dinoClass") or ""),
                     "grow": grow,
+                    "species": _dino_species(item.get("dinoClass") or ""),
+                    "steamId": self._kf_id(item),
                 }
             elif not item.get("isDead"):
                 friends.append({
@@ -3295,9 +3656,14 @@ class MinimapBackend:
                     "name": str(item.get("playerName") or "—"),
                     "dino": _dino_ru(item.get("dinoClass") or ""),
                     "grow": grow,
+                    "species": _dino_species(item.get("dinoClass") or ""),
+                    "steamId": self._kf_id(item),
                 })
         self.self_frac = self_pos
         self._self_info = self_info if self_pos else {}
+        if self._self_info.get("steamId") and not self._kf_self_id:
+            # self steamId из карты (если килл-фид не опрашивает /api/me)
+            self._kf_self_id = str(self._self_info["steamId"])
         self.friends = friends
         self.live_status = "ok" if payload.get("ok") else "error"
 
