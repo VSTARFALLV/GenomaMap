@@ -1967,7 +1967,15 @@ function setOverlayWindowVisible(target, visible, key) {
     if (visible) {
       if (!ready) return; // shown from ready-to-show
       if (!target.isVisible()) {
-        target.showInactive();
+        if (key === 'map' && mapBigActive()) {
+          if (target.isMinimized()) target.restore();
+          target.setAlwaysOnTop(true, 'screen-saver');
+          target.show();
+          target.moveTop();
+          target.focus();
+        } else {
+          target.showInactive();
+        }
         log(`overlay ${key} shown`);
       }
     } else if (target.isVisible()) {
@@ -1992,9 +2000,11 @@ function applyMapBounds(map) {
     mapBigWas = true;
     try {
       if (!target.isFocusable()) target.setFocusable(true);
-      if (!target.isVisible()) target.showInactive();
+      if (target.isMinimized()) target.restore();
+      target.setAlwaysOnTop(true, 'screen-saver');
       if (entering || !target.isFocused()) {
         target.show();
+        target.moveTop();
         target.focus();
         try {
           app.focus({ steal: true });
@@ -2011,6 +2021,7 @@ function applyMapBounds(map) {
       mapBigWas = false;
       try {
         target.setFocusable(false);
+        target.setAlwaysOnTop(true, 'floating');
       } catch (err) {
         /* ignore */
       }
