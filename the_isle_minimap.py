@@ -150,6 +150,94 @@ def virtual_screen() -> Tuple[int, int, int, int]:
     return 0, 0, 1920, 1080
 
 
+# --- фокус окна большой карты поверх игры ---------------------------------- #
+BIG_MAP_WINDOW_TITLE = "GenomaMap Overlay Map"
+SW_SHOW = 5
+SW_RESTORE = 9
+
+
+def find_top_window(title: str) -> int:
+    """hwnd верхнего окна с точным заголовком (0 — не найдено)."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        user32 = ctypes.windll.user32
+        callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        found: List[int] = []
+
+        def callback(hwnd: int, _lparam: int) -> bool:
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value == title:
+                found.append(int(hwnd))
+                return False
+            return True
+
+        user32.EnumWindows(callback_type(callback), 0)
+        return found[0] if found else 0
+    except Exception:
+        return 0
+
+
+def force_window_foreground(hwnd: int) -> bool:
+    """Сделать окно foreground через AttachThreadInput (обход ограничений Win32)."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.GetForegroundWindow.restype = wt.HWND
+        user32.IsHungAppWindow.argtypes = [wt.HWND]
+        user32.IsHungAppWindow.restype = wt.BOOL
+        user32.GetWindowThreadProcessId.argtypes = [
+            wt.HWND, ctypes.POINTER(wt.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wt.DWORD
+        user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+        user32.AttachThreadInput.restype = wt.BOOL
+        user32.SetForegroundWindow.argtypes = [wt.HWND]
+        user32.SetForegroundWindow.restype = wt.BOOL
+        user32.BringWindowToTop.argtypes = [wt.HWND]
+        user32.SetFocus.argtypes = [wt.HWND]
+        user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+        target = wt.HWND(hwnd)
+        if user32.IsIconic(target):
+            user32.ShowWindow(target, SW_RESTORE)
+        else:
+            user32.ShowWindow(target, SW_SHOW)
+        target_tid = int(user32.GetWindowThreadProcessId(target, None) or 0)
+        foreground = user32.GetForegroundWindow()
+        foreground_tid = 0
+        if foreground:
+            # если foreground-приложение зависло, AttachThreadInput может
+            # заблокировать наш поток — не трогаем его
+            try:
+                hung = bool(user32.IsHungAppWindow(foreground))
+            except Exception:
+                hung = False
+            if not hung:
+                foreground_tid = int(
+                    user32.GetWindowThreadProcessId(foreground, None) or 0)
+        current_tid = int(kernel32.GetCurrentThreadId())
+        attached: List[int] = []
+        for tid in (foreground_tid, target_tid):
+            if tid and tid != current_tid and tid not in attached:
+                if user32.AttachThreadInput(current_tid, tid, True):
+                    attached.append(tid)
+        try:
+            user32.BringWindowToTop(target)
+            user32.SetForegroundWindow(target)
+            user32.SetFocus(target)
+        finally:
+            for tid in attached:
+                user32.AttachThreadInput(current_tid, tid, False)
+        return int(user32.GetForegroundWindow() or 0) == int(hwnd)
+    except Exception:
+        return False
+
+
 def process_exe_name(pid: int) -> str:
     """Имя exe по PID (нижний регистр), или пустая строка."""
     kernel32 = ctypes.windll.kernel32
@@ -971,6 +1059,7 @@ class MinimapBackend:
         self._big_saved: Optional[Tuple[int, int, int]] = None
         self._big_mode = False
         self._big_pos: Optional[Tuple[int, int]] = None
+        self._focus_worker_running = False
         self._geom_lock_until = 0.0
         self._quitting = False
         # геометрию материализуем после полей big-map (их использует _map_pos)
@@ -3513,8 +3602,51 @@ class MinimapBackend:
             self._update_visibility()
             self.render()
             self._write_launcher_state()
+            if self._big_mode:
+                # Electron показывает/ресайзит окно; фокус возвращаем чуть позже,
+                # иначе камера игры продолжает двигаться до клика мышью
+                self._kick_big_map_focus()
         except Exception as exc:
             self._dbg(f"big map fail: {exc}")
+
+    def _kick_big_map_focus(self) -> None:
+        """Запустить фоновую попытку сделать окно большой карты foreground."""
+        if sys.platform != "win32":
+            return
+        if getattr(self, "_focus_worker_running", False):
+            return  # предыдущая попытка ещё возится — не плодим потоки
+        try:
+            threading.Thread(target=self._focus_big_map_worker,
+                             name="big-map-focus", daemon=True).start()
+        except Exception as exc:
+            self._dbg(f"big map focus: thread start failed: {exc}")
+
+    def _focus_big_map_worker(self) -> None:
+        """Дождаться окна «GenomaMap Overlay Map» и отобрать фокус у игры.
+
+        Windows не даёт чужому процессу просто так SetForegroundWindow —
+        обходим через AttachThreadInput к потоку текущего foreground-окна.
+        Несколько попыток: Electron может создать/показать окно не сразу.
+        """
+        delays = (0.08, 0.12, 0.15, 0.20, 0.25)
+        self._focus_worker_running = True
+        try:
+            for attempt, delay in enumerate(delays, start=1):
+                time.sleep(delay)
+                if self._quitting or not self._big_mode:
+                    return  # карту уже закрыли — фокус не воруем
+                hwnd = find_top_window(BIG_MAP_WINDOW_TITLE)
+                if not hwnd:
+                    self._dbg(
+                        f"big map focus: window not found, try {attempt}")
+                    continue
+                if force_window_foreground(hwnd):
+                    self._dbg(f"big map focus: ok, try {attempt}")
+                    return
+                self._dbg(f"big map focus: failed, try {attempt}")
+            self._dbg("big map focus: giving up")
+        finally:
+            self._focus_worker_running = False
 
     def toggle_grid(self) -> None:
         self.cfg.data["show_grid"] = not self._grid_enabled()
