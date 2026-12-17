@@ -894,7 +894,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.18.2-beta.1"
+APP_VERSION = "2.19.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (

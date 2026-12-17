@@ -46,6 +46,16 @@ const { pathToFileURL } = require('url');
 const WINDOW_WIDTH = 1200;
 const WINDOW_HEIGHT = 670;
 const WINDOW_BACKGROUND = '#0b0714';
+
+function uiScaleForDisplay() {
+  try {
+    const area = screen.getPrimaryDisplay().workArea;
+    const scale = Math.min(area.width / 1920, area.height / 1080);
+    return Math.max(1, Math.min(2.2, Math.round(scale * 20) / 20));
+  } catch (err) {
+    return 1;
+  }
+}
 const WINDOW_TITLE = 'GenomaMap';
 const STATE_POLL_MS = 100;
 const PREVIEW_POLL_MS = 150;
@@ -615,9 +625,10 @@ function loadRenderer() {
 }
 
 function createWindow() {
+  const uiScale = uiScaleForDisplay();
   win = new BrowserWindow({
-    width: WINDOW_WIDTH,
-    height: WINDOW_HEIGHT,
+    width: Math.round(WINDOW_WIDTH * uiScale),
+    height: Math.round(WINDOW_HEIGHT * uiScale),
     center: true,
     frame: false,
     transparent: false,
@@ -641,6 +652,11 @@ function createWindow() {
 
   win.setMenuBarVisibility(false);
   try {
+    win.webContents.setZoomFactor(uiScale);
+  } catch (err) {
+    log('launcher zoom failed', err && err.message ? err.message : String(err));
+  }
+  try {
     win.setAlwaysOnTop(true, 'screen-saver');
   } catch (err) {
     /* ignore */
@@ -657,6 +673,13 @@ function createWindow() {
     launcherReady = true;
     startWatchers(); // state/preview are pushed while the window is hidden
     if (splashFinished || launcherPendingShow) showLauncher();
+  });
+  win.webContents.on('did-finish-load', () => {
+    try {
+      win.webContents.setZoomFactor(uiScaleForDisplay());
+    } catch (err) {
+      /* ignore */
+    }
   });
 
   // Minimizing must stay minimized: overlay-state polling must not call
@@ -1995,6 +2018,11 @@ function applyMapBounds(map) {
   const bounds = target.getBounds();
   const extra = mapExtraTarget(map);
   const want = mapWindowBounds(map);
+  try {
+    target.webContents.setZoomFactor(map.big_map ? uiScaleForDisplay() : 1);
+  } catch (err) {
+    log('overlay map zoom failed', err && err.message ? err.message : String(err));
+  }
   if (map.big_map) {
     const entering = !mapBigWas;
     mapBigWas = true;
