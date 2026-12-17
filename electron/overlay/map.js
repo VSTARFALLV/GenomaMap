@@ -27,7 +27,6 @@
   const ZOOM_MIN = 1;
   const ZOOM_MAX = 20;
   const VIEW_LOCK_MS = 800;
-  const PANEL_TIMEOUT_MS = 60000;
 
   const DEMO = {
     visible: true,
@@ -89,8 +88,6 @@
     allyDino: document.getElementById('ally-dino'),
     allyGrowth: document.getElementById('ally-growth'),
     allyHint: document.getElementById('ally-hint'),
-    allyTimer: document.getElementById('ally-timer'),
-    allyTimerBar: document.getElementById('ally-timer-bar'),
     teleportBarWrap: document.getElementById('teleport-bar-wrap'),
     teleportBar: document.getElementById('teleport-bar'),
     infoTeleport: document.getElementById('info-teleport'),
@@ -132,7 +129,6 @@
   // big-map ally panel state
   let panelSelected = null;
   let panelSource = 'state'; // 'state' | 'ally' | 'pending' | 'self'
-  let panelDeadline = 0;
   let panelTimer = null;
   let panelHiddenFor = null; // steamId the user closed; do not reopen
   let panelTeleportPending = false;
@@ -395,6 +391,11 @@
 
   function bindMarkerHover() {
     el.markers.addEventListener('mouseover', (event) => {
+      // Big map has permanent labels/clusters; no hover popups over dots.
+      if (state.big_map) {
+        hideTooltip();
+        return;
+      }
       const node = event.target && event.target.closest ? event.target.closest('.marker') : null;
       if (!node) return;
       const index = Number(node.dataset.index);
@@ -754,17 +755,12 @@
     renderParking();
   }
 
-  // Smooth (100 ms) timer animation: card revert countdown + teleport TTL.
+  // Smooth (100 ms) teleport TTL animation. The ally card has no auto-revert
+  // timer: it stays until the user clicks «Вы»/self, closes the big map or
+  // selects another ally.
   function smoothTick() {
     if (!state.big_map || !panelSelected) return;
     const now = Date.now();
-    const remaining = Math.max(0, panelDeadline - now);
-    el.allyTimer.textContent = `${(remaining / 1000).toFixed(1)} с`;
-    el.allyTimerBar.style.width = `${Math.max(0, Math.min(100, (remaining / PANEL_TIMEOUT_MS) * 100))}%`;
-    if (remaining <= 0) {
-      revertToSelf({ sendClear: true });
-      return;
-    }
     const teleport = panelSelected.teleport || {};
     if (teleport.state === 'sent') {
       const ttlMs = Math.max(1, Number(teleport.ttl) || 90) * 1000;
@@ -790,7 +786,6 @@
     panelSource = source || 'state';
     panelHiddenFor = null;
     panelTeleportPending = false;
-    panelDeadline = Date.now() + PANEL_TIMEOUT_MS;
     teleportDeadline = 0;
     fillInfoCard();
   }
@@ -1028,8 +1023,9 @@
     if (!el.center || el.center.clientWidth <= 0) return;
     const availableW = el.center.clientWidth;
     const availableH = el.center.clientHeight;
-    const slotH = el.slot.offsetHeight || 0;
-    const size = Math.max(120, Math.min(availableW, availableH - slotH - 10));
+    // Bottom stats strip is hidden in the big map (stats live in the left card),
+    // so the square map can use the whole centre column.
+    const size = Math.max(120, Math.min(availableW, availableH));
     if (Math.abs(size - lastBigSize) > 0.5) {
       lastBigSize = size;
       el.view.style.width = size + 'px';
@@ -1051,6 +1047,7 @@
   function applyBigChrome() {
     const big = state.big_map === true;
     document.body.classList.toggle('big-map-active', big);
+    if (big) hideTooltip();
     applyHotkeyLabels();
     el.followBtn.classList.toggle('on', state.follow === true);
     el.followBtn.setAttribute('aria-pressed', state.follow === true ? 'true' : 'false');
@@ -1136,6 +1133,9 @@
   // stats area is never clipped and never overlaps the square.
 
   function measureExtra() {
+    // In the big map the stats slot is hidden; never report its (0 px) height
+    // as the normal map's caption/panel area (that would corrupt overlay_geom).
+    if (state.big_map) return;
     const rect = el.slot.getBoundingClientRect();
     const styles = window.getComputedStyle(el.slot);
     const margin = parseFloat(styles.marginTop) || 0;
@@ -1402,7 +1402,7 @@
 
   render();
 
-  // Small debug surface for the beta harness (panel timeout/selection checks).
+  // Small debug surface for the beta harness.
   window.__genomaMap = {
     get state() {
       return state;
@@ -1410,16 +1410,8 @@
     get panel() {
       return panelSelected;
     },
-    get deadline() {
-      return panelDeadline;
-    },
     get hiddenFor() {
       return panelHiddenFor;
-    },
-    expirePanel() {
-      if (!panelSelected) return;
-      panelDeadline = Date.now() - 1;
-      smoothTick();
     }
   };
 })();

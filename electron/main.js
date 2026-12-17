@@ -276,6 +276,7 @@ let lastPreviewSig = null; // "<mtimeMs>:<size>" or null
 
 let stateTimer = null;
 let previewTimer = null;
+let steamCookieTimer = null;
 let staleTimer = null;
 let topmostTimer = null;
 let staleGuardArmedAt = 0;
@@ -398,6 +399,35 @@ function refreshState(force) {
   lastState = state;
   sendToRenderer('state', state);
   log('state -> renderer', state.version || '?', state.map_status || '');
+}
+
+// The Python config may be reset/expired while the Electron Steam session
+// still holds a valid genoma.sid cookie. Re-deliver it when the backend says
+// it is logged out so vitals/live map keep working without a manual relogin.
+let steamCookieSyncAttempted = false;
+async function syncSteamSessionCookie() {
+  if (lastState && lastState.logged_in === true) {
+    steamCookieSyncAttempted = false;
+    return;
+  }
+  if (steamCookieSyncAttempted) return;
+  if (!lastState || lastState.logged_in !== false) return;
+  steamCookieSyncAttempted = true;
+  try {
+    const partition = session.fromPartition(STEAM_PARTITION);
+    const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL });
+    const hit = Array.isArray(cookies)
+      ? cookies.find((cookie) => cookie.name === STEAM_COOKIE_NAME && cookie.value)
+      : null;
+    if (!hit) return;
+    let value = String(hit.value);
+    if (value.indexOf('%') === -1 && value.indexOf(':') !== -1) value = encodeURIComponent(value);
+    const cookie = STEAM_COOKIE_NAME + '=' + value;
+    const delivered = await deliverCommand({ cmd: 'set_cookie', args: { cookie } });
+    log('steam session cookie resync', delivered && delivered.ok ? 'ok' : 'failed');
+  } catch (err) {
+    log('steam session cookie resync failed', err && err.message ? err.message : String(err));
+  }
 }
 
 function refreshPreview(force) {
@@ -2890,16 +2920,19 @@ function startWatchers() {
   // state; only then does the stale guard make sense.
   staleGuardArmedAt = Date.now() + (backendProc ? BACKEND_START_GRACE_MS : STALE_START_DELAY_MS);
   staleTimer = setInterval(checkStaleState, STALE_POLL_MS);
+  steamCookieTimer = setInterval(syncSteamSessionCookie, 5000);
 }
 
 function stopWatchers() {
   if (stateTimer) clearInterval(stateTimer);
   if (previewTimer) clearInterval(previewTimer);
   if (staleTimer) clearInterval(staleTimer);
+  if (steamCookieTimer) clearInterval(steamCookieTimer);
   if (topmostTimer) clearInterval(topmostTimer);
   stateTimer = null;
   previewTimer = null;
   staleTimer = null;
+  steamCookieTimer = null;
   topmostTimer = null;
 }
 

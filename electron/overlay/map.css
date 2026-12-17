@@ -1009,8 +1009,7 @@ body.big-map-active .map-root {
 }
 
 .big-map .stats-slot {
-  flex: 0 0 auto;
-  margin: 8px auto 0;
+  display: none !important;
 }
 
 .big-map .map-view {
@@ -1529,38 +1528,6 @@ body.big-map-active .save-dino {
   width: 100%;
   border-radius: 2px;
   background: linear-gradient(90deg, #7a35d8, #d282ff);
-}
-
-.timer-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.timer-bar {
-  flex: 1 1 auto;
-  height: 4px;
-  border-radius: 2px;
-  overflow: hidden;
-  background: rgba(44, 34, 57, 0.95);
-}
-
-.timer-bar span {
-  display: block;
-  height: 100%;
-  width: 100%;
-  border-radius: 2px;
-  background: linear-gradient(90deg, #ffb86b, #ffe0a8);
-}
-
-.timer-text {
-  flex: 0 0 auto;
-  min-width: 48px;
-  text-align: right;
-  font-size: 9.5px;
-  font-variant-numeric: tabular-nums;
-  color: #c4b6dc;
 }
 
 .ally-hint {
