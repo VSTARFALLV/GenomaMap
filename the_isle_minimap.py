@@ -348,7 +348,7 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-CONFIG_VERSION = 5
+CONFIG_VERSION = 6
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -365,6 +365,7 @@ KF_MIN_MAX = 1
 KF_MAX_MAX = 8
 KF_SCOPES = ("all", "friends", "me")
 KF_STYLES = ("panel", "clean")
+KF_MODES = ("time", "count")
 COLOR_TARGETS = ("hud", "map_stats", "killfeed")
 DEFAULT_COLORS = {
     "hud": "#a855f7",
@@ -445,6 +446,7 @@ DEFAULTS: dict = {
         "show_growth": True,
         "hide_suicides": False,  # не показывать убийства себя собой
         "scope": "all",          # all | friends | me
+        "mode": "time",          # time — по таймеру; count — только вытеснение
         "duration": 8.0,         # сколько секунд висит одна запись (3..30)
         "max": 5,                # максимум записей в окне (1..8)
     },
@@ -631,6 +633,8 @@ def _migrate_config(raw: dict) -> dict:
     killfeed["hide_suicides"] = bool(raw_kf.get("hide_suicides", False))
     scope = str(raw_kf.get("scope") or "all").lower()
     killfeed["scope"] = scope if scope in KF_SCOPES else "all"
+    mode = str(raw_kf.get("mode") or "time").lower()
+    killfeed["mode"] = mode if mode in KF_MODES else "time"
     killfeed["duration"] = round(max(
         KF_MIN_DURATION, min(KF_MAX_DURATION,
                              _as_float(raw_kf.get("duration"), 8.0))), 1)
@@ -1439,6 +1443,8 @@ class MinimapBackend:
         kf["hide_suicides"] = bool(kf.get("hide_suicides", False))
         scope = str(kf.get("scope") or "all").lower()
         kf["scope"] = scope if scope in KF_SCOPES else "all"
+        mode = str(kf.get("mode") or "time").lower()
+        kf["mode"] = mode if mode in KF_MODES else "time"
         kf["duration"] = round(max(
             KF_MIN_DURATION, min(KF_MAX_DURATION,
                                  _as_float(kf.get("duration"), 8.0))), 1)
@@ -1807,12 +1813,44 @@ class MinimapBackend:
             "_recv": time.monotonic(),
         }
 
+    @staticmethod
+    def _kf_is_suicide(raw: dict) -> bool:
+        """Смерть (death) или убийство себя собой (оба id известны)."""
+        killer_id = str(raw.get("_killer_id") or "")
+        victim_id = str(raw.get("_victim_id") or "")
+        return bool(raw.get("death")) or bool(
+            killer_id and victim_id and killer_id == victim_id)
+
+    @staticmethod
+    def _kf_flags(raw: dict, self_id: str,
+                  friend_ids: set) -> Tuple[bool, bool]:
+        killer_id = str(raw.get("_killer_id") or "")
+        victim_id = str(raw.get("_victim_id") or "")
+        is_self = bool(self_id) and self_id in (killer_id, victim_id)
+        is_friend = bool(friend_ids) and (
+            killer_id in friend_ids or victim_id in friend_ids)
+        return is_self, is_friend
+
+    def _killfeed_passes(self, raw: dict, kf: dict, self_id: str,
+                         friend_ids: set) -> bool:
+        """scope + suicide-фильтры (без учёта duration)."""
+        if kf.get("hide_suicides") and self._kf_is_suicide(raw):
+            return False
+        scope = str(kf.get("scope") or "all")
+        if scope == "all":
+            return True
+        is_self, is_friend = self._kf_flags(raw, self_id, friend_ids)
+        if scope == "me":
+            return is_self
+        return bool(is_self or is_friend)
+
     def _killfeed_entries_state(self) -> List[dict]:
         """Отфильтрованные по scope/duration/max записи (новые сверху)."""
         kf = self._killfeed_cfg()
         if not kf.get("enabled"):
             return []
         scope = str(kf.get("scope") or "all")
+        mode = str(kf.get("mode") or "time")
         max_entries = max(KF_MIN_MAX, min(
             KF_MAX_MAX, _as_int(kf.get("max"), 5)))
         duration = max(KF_MIN_DURATION, min(
@@ -1824,7 +1862,8 @@ class MinimapBackend:
             friend_ids = set(self._kf_friend_ids)
         entries: List[dict] = []
         for raw in pool:
-            if now - float(raw.get("_recv") or 0.0) > duration:
+            if mode != "count" and now - float(
+                    raw.get("_recv") or 0.0) > duration:
                 continue
             killer_id = str(raw.get("_killer_id") or "")
             victim_id = str(raw.get("_victim_id") or "")
@@ -1951,6 +1990,7 @@ class MinimapBackend:
                 "style": str(kf.get("style", "panel")),
                 "show_dino": bool(kf.get("show_dino", True)),
                 "show_growth": bool(kf.get("show_growth", True)),
+                "mode": str(kf.get("mode", "time")),
                 "max": max(KF_MIN_MAX, min(
                     KF_MAX_MAX, _as_int(kf.get("max"), 5))),
                 "entries": self._killfeed_entries_state(),
@@ -2414,6 +2454,11 @@ class MinimapBackend:
             elif name == "set_killfeed_hide_suicides":
                 self._killfeed_cfg()["hide_suicides"] = bool(args.get("value"))
                 self._apply_killfeed()
+            elif name == "set_killfeed_mode":
+                mode = str(args.get("value") or "time").lower()
+                self._killfeed_cfg()["mode"] = mode if mode in KF_MODES \
+                    else "time"
+                self._apply_killfeed()
             elif name == "set_color":
                 target = str(args.get("target") or "").strip().lower()
                 value = _normalize_color(args.get("value"), "")
@@ -2487,6 +2532,7 @@ class MinimapBackend:
                 "hide_suicides": bool(kf.get("hide_suicides", False)),
                 "scope": str(kf.get("scope", "all")),
                 "duration": float(kf.get("duration", 8.0)),
+                "mode": str(kf.get("mode", "time")),
                 "max": max(KF_MIN_MAX, min(
                     KF_MAX_MAX, _as_int(kf.get("max"), 5))),
                 "width": max(KF_MIN_WIDTH, min(
@@ -2533,6 +2579,8 @@ class MinimapBackend:
         self.cfg.save()
         if kf.get("enabled"):
             self._service_killfeed()
+        # применить mode/max/scope-фильтры к пулу сразу
+        self._apply_killfeed_updates()
         self.render()
         self._write_launcher_state()
 
@@ -3163,6 +3211,28 @@ class MinimapBackend:
                 if self._kills:
                     self._kills = []
                 self._kf_last_id = 0
+            return
+        if str(kf.get("mode") or "time") == "count":
+            # count: таймера нет. Фильтры (scope/suicide) — ДО капа;
+            # пул обрезаем до max, чтобы старые записи не «воскресли»,
+            # если max потом увеличат.
+            scope = str(kf.get("scope") or "all")
+            with self._kf_lock:
+                pool = list(self._kills)
+                self_id = self._kf_self_id
+                friend_ids = set(self._kf_friend_ids)
+            if scope == "me" and not self_id:
+                return  # фильтр пока не разрешим — не теряем записи
+            if scope == "friends" and not self_id and not friend_ids:
+                return
+            kept = [entry for entry in pool
+                    if self._killfeed_passes(entry, kf, self_id, friend_ids)]
+            max_entries = max(KF_MIN_MAX, min(
+                KF_MAX_MAX, _as_int(kf.get("max"), 5)))
+            kept = kept[:max_entries]
+            with self._kf_lock:
+                if kept != self._kills:
+                    self._kills = kept
             return
         duration = max(KF_MIN_DURATION, min(
             KF_MAX_DURATION, _as_float(kf.get("duration"), 8.0)))
