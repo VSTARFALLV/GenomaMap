@@ -42,6 +42,7 @@ import ctypes
 import ctypes.wintypes as wt
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -1006,6 +1007,16 @@ class MinimapBackend:
         self._selected_lock = threading.Lock()
         self._selected_profile_gen = 0
         self._teleport_at = 0.0
+
+        # сохранение дино (парковка через API Genoma)
+        self._park_lock = threading.Lock()
+        self._park = {
+            "state": "idle", "seconds": 0, "message": "",
+            "dinoClass": "", "grow": None,
+        }
+        self._park_cancel = threading.Event()
+        self._park_gen = 0
+        self._park_last_end = 0.0
 
         # IPC/команды от Electron
         self._ipc_queue: "queue.Queue" = queue.Queue()
@@ -2076,6 +2087,268 @@ class MinimapBackend:
         self.render()
         self._write_launcher_state()
 
+    # -- сохранение дино (парковка через API Genoma) ------------------------ #
+
+    PARK_SECONDS = 20
+    PARK_MOVE_LIMIT = 200.0
+    PARK_COOLDOWN = 3.0
+
+    @staticmethod
+    def _park_error_text(exc: object) -> str:
+        """Текст ошибки сервера как есть (JSON error/message или HTTP-код)."""
+        if isinstance(exc, urllib.error.HTTPError):
+            text = "HTTP %s" % exc.code
+            try:
+                parsed = json.loads(exc.read().decode("utf-8"))
+                return str(parsed.get("error") or parsed.get("message") or text)
+            except Exception:
+                return text
+        if exc is None:
+            return "Сервер не ответил"
+        return str(exc) or "Сервер не ответил"
+
+    def _parking_state(self) -> dict:
+        with self._park_lock:
+            park = dict(self._park)
+        state = str(park.get("state") or "idle")
+        if state not in ("idle", "starting", "countdown", "saving", "done",
+                         "error"):
+            state = "idle"
+        seconds = _as_int(park.get("seconds"), 0)
+        grow = park.get("grow")
+        return {
+            "state": state,
+            "seconds": max(0, seconds) if state == "countdown" else 0,
+            "message": str(park.get("message") or ""),
+            "busy": state in ("starting", "countdown", "saving"),
+            "dinoClass": str(park.get("dinoClass") or ""),
+            "grow": int(grow) if isinstance(grow, (int, float)) else None,
+        }
+
+    def _park_set(self, state: str, seconds: int = 0, message: str = "",
+                  dinoClass: str = "", grow: object = None) -> None:
+        """Сменить фазу парковки и сразу записать state."""
+        if grow is not None:
+            grow = int(grow) if isinstance(grow, (int, float)) else None
+        with self._park_lock:
+            self._park = {
+                "state": state,
+                "seconds": int(seconds),
+                "message": str(message),
+                "dinoClass": str(dinoClass),
+                "grow": grow,
+            }
+        self._dbg(f"parking: {state} {message}".strip())
+        self.render()
+
+    def save_dino(self) -> None:
+        """Начать сохранение дино (парковку): park/begin -> 20с -> park."""
+        live = self.cfg.data.get("live") or {}
+        cookie = str(live.get("cookie") or "").strip()
+        info = self._self_info if isinstance(self._self_info, dict) else {}
+        if not cookie or not (info or self._kf_self_id):
+            self._park_set("error",
+                           message="Нужно войти в Steam и быть в игре")
+            return
+        now = time.monotonic()
+        with self._park_lock:
+            if self._park.get("state") in ("starting", "countdown", "saving"):
+                return  # одна парковка за раз
+            if now - self._park_last_end < self.PARK_COOLDOWN:
+                wait = self.PARK_COOLDOWN - (now - self._park_last_end)
+                self._park = {
+                    "state": "error", "seconds": 0,
+                    "message": "Подождите %.1f с" % wait,
+                    "dinoClass": "", "grow": None,
+                }
+                busy_wait = True
+            else:
+                busy_wait = False
+                self._park_gen += 1
+                generation = self._park_gen
+                self._park_cancel.clear()
+                self._park = {
+                    "state": "starting", "seconds": self.PARK_SECONDS,
+                    "message": "Готовим парковку…", "dinoClass": "",
+                    "grow": None,
+                }
+        if busy_wait:
+            self.render()
+            return
+        self._dbg(f"parking: start generation={generation}")
+        self.render()
+        threading.Thread(target=self._park_worker,
+                         args=(dict(live), generation), daemon=True).start()
+
+    def cancel_save_dino(self) -> None:
+        """Отменить парковку в фазе starting/countdown (до POST park)."""
+        with self._park_lock:
+            state = str(self._park.get("state") or "idle")
+        if state in ("starting", "countdown"):
+            self._park_cancel.set()
+            with self._park_lock:
+                self._park["message"] = "Отмена…"
+            self._dbg("parking: cancel requested")
+            self.render()
+        elif state == "saving":
+            # POST /api/dino/park уже отправлен — отменять поздно
+            with self._park_lock:
+                self._park["message"] = "Парковка уже подтверждается…"
+            self.render()
+
+    @staticmethod
+    def _park_position(data: object) -> Optional[Tuple[float, float, float]]:
+        if not isinstance(data, dict) or not data.get("ok"):
+            return None
+        loc = data.get("location")
+        if not isinstance(loc, dict):
+            return None
+        try:
+            return (float(loc.get("x")), float(loc.get("y")),
+                    float(loc.get("z") or 0.0))
+        except (TypeError, ValueError):
+            return None
+
+    def _park_worker(self, live: dict, generation: int) -> None:
+        base = str(live.get("base_url")
+                   or "https://www.genoma-evrima.ru").rstrip("/")
+        headers = self._live_headers(base, live)
+        terminal = False
+        try:
+            if generation != self._park_gen:
+                return
+            # 1) разрешение на парковку (лимиты/кулдауны сервера)
+            try:
+                begin = self._http_post_json(base + "/api/dino/park/begin",
+                                             headers, {})
+            except urllib.error.HTTPError as exc:
+                self._park_set("error", message=self._park_error_text(exc))
+                terminal = True
+                return
+            except Exception:
+                self._park_set("error", message="Сервер не ответил")
+                terminal = True
+                return
+            if not isinstance(begin, dict) or not begin.get("ok"):
+                message = ""
+                if isinstance(begin, dict):
+                    message = str(begin.get("error") or begin.get("message")
+                                  or "")
+                self._park_set("error",
+                               message=message or "Не удалось начать парковку")
+                terminal = True
+                return
+            # 2) стартовая позиция
+            try:
+                start = self._park_position(
+                    self._http_json(base + "/api/dino/my-position", headers))
+            except urllib.error.HTTPError as exc:
+                self._park_set("error", message=self._park_error_text(exc))
+                terminal = True
+                return
+            except Exception:
+                start = None
+            if start is None:
+                self._park_set("error",
+                               message="Вы не в игре или дино мёртв.")
+                terminal = True
+                return
+            # 3) обратный отсчёт 20 с: следим за позицией
+            self._park_set("countdown", seconds=self.PARK_SECONDS)
+            deadline = time.monotonic() + self.PARK_SECONDS
+            last_seconds = self.PARK_SECONDS
+            while True:
+                remaining = int(math.ceil(deadline - time.monotonic()))
+                if remaining <= 0:
+                    break
+                if self._park_cancel.is_set():
+                    self._park_set("error", message="Отменено")
+                    terminal = True
+                    return
+                if generation != self._park_gen:
+                    return
+                if remaining != last_seconds:
+                    last_seconds = remaining
+                    self._park_set("countdown", seconds=remaining)
+                try:
+                    now_pos = self._park_position(
+                        self._http_json(base + "/api/dino/my-position",
+                                        headers))
+                except Exception:
+                    now_pos = None
+                if now_pos is not None:
+                    dx = now_pos[0] - start[0]
+                    dy = now_pos[1] - start[1]
+                    dz = now_pos[2] - start[2]
+                    if math.sqrt(dx * dx + dy * dy + dz * dz) > \
+                            self.PARK_MOVE_LIMIT:
+                        self._park_set(
+                            "error",
+                            message="Вы сдвинулись — сохранение отменено")
+                        terminal = True
+                        return
+                time.sleep(0.25)
+            if self._park_cancel.is_set():
+                self._park_set("error", message="Отменено")
+                terminal = True
+                return
+            # 4) финальное подтверждение
+            self._park_set("saving", message="Сохраняем…")
+            try:
+                result = self._http_post_json(base + "/api/dino/park",
+                                              headers, {})
+            except urllib.error.HTTPError as exc:
+                self._park_set("error", message=self._park_error_text(exc))
+                terminal = True
+                return
+            except Exception:
+                self._park_set("error", message="Сервер не ответил")
+                terminal = True
+                return
+            if not isinstance(result, dict) or not result.get("ok"):
+                message = ""
+                if isinstance(result, dict):
+                    message = str(result.get("error") or result.get("message")
+                                  or "")
+                self._park_set("error", message=message or "Ошибка парковки")
+                terminal = True
+                return
+            dino_class = _dino_species(result.get("dinoClass")
+                                       or (self._self_info or {}).get("species")
+                                       or "")
+            grow = result.get("grow")
+            if grow is None:
+                grow = (self._self_info or {}).get("grow")
+                try:
+                    grow = int(round(float(grow))) if grow is not None else None
+                except (TypeError, ValueError):
+                    grow = None
+            else:
+                try:
+                    number = float(grow)
+                    grow = int(round(number * 100 if number <= 1.001 else number))
+                except (TypeError, ValueError):
+                    grow = None
+            message = "Сохранён"
+            if dino_class and grow is not None:
+                message = "Сохранён: %s · рост %d%%" % (dino_class, grow)
+            elif dino_class:
+                message = "Сохранён: %s" % dino_class
+            self._park_set("done", message=message,
+                           dinoClass=dino_class, grow=grow)
+            terminal = True
+        except Exception as exc:
+            self._dbg(f"parking failed: {exc}")
+            self._park_set("error", message=self._park_error_text(exc))
+            terminal = True
+        finally:
+            self._park_last_end = time.monotonic()
+            if not terminal:
+                with self._park_lock:
+                    state = str(self._park.get("state") or "idle")
+                if state in ("starting", "countdown", "saving"):
+                    self._park_set("error", message="Парковка прервана")
+
     def _game_active(self) -> bool:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
         return bool(self._game_foreground() or self._launcher_visible)
@@ -2323,6 +2596,7 @@ class MinimapBackend:
                 },
                 "selected": self._selected_state(),
                 "self": self._self_state(),
+                "parking": self._parking_state(),
                 "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
@@ -2756,6 +3030,10 @@ class MinimapBackend:
             elif name == "teleport_friend":
                 self.teleport_friend(str(args.get("steamId")
                                          or args.get("steam_id") or ""))
+            elif name == "save_dino":
+                self.save_dino()
+            elif name == "cancel_save_dino":
+                self.cancel_save_dino()
             elif name == "toggle_follow":
                 self.toggle_follow()
             elif name == "zoom_in":
