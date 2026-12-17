@@ -894,7 +894,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.19.0-beta.1"
+APP_VERSION = "2.19.1-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1656,9 +1656,11 @@ class MinimapBackend:
         x, y = kf.get("x"), kf.get("y")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
             left, top, right, bottom = work_area()
-            # по умолчанию — правый нижний угол (под картой, над HUD-зоной)
-            x = right - width - 24
-            y = bottom - height - 24
+            # по умолчанию — под картой в правой колонке; координаты
+            # считаются от рабочей области, поэтому 2K/4K работают сразу
+            map_x, map_y = self._map_pos()
+            x = map_x + self.size - width
+            y = map_y + self._win_height() + 8
         return self._clamp_killfeed(_as_int(x, 0), _as_int(y, 0), width, height)
 
     def _colors_cfg(self) -> dict:
