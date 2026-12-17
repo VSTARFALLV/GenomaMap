@@ -989,6 +989,10 @@ class MinimapBackend:
         self._server_online: Optional[bool] = None
         self._live_stop = threading.Event()
         self._live_gen = 0
+        self._live_thread_running = False
+        self._vitals_thread_running = False
+        self._vitals_ok_at = 0.0        # monotonic последних валидных виталиев
+        self._live_service_at = 0.0
 
         # killfeed: пул сырых убийств (новые сверху) + кэш скоупа
         self._kf_lock = threading.Lock()
@@ -1771,6 +1775,9 @@ class MinimapBackend:
         species = str(info.get("species") or "")
         kind = _dino_kind(species) if species else ""
         grow = info.get("grow")
+        vitals_age = None
+        if self._vitals_ok_at:
+            vitals_age = max(0, int(time.monotonic() - self._vitals_ok_at))
         return {
             "name": str(info.get("name") or ""),
             "dino": str(info.get("dino") or ""),
@@ -1781,6 +1788,7 @@ class MinimapBackend:
             "kind_long": self._kind_long(kind),
             "steamId": str(info.get("steamId") or self._kf_self_id or ""),
             "vitals": self._vitals_state(),
+            "vitals_age": vitals_age,
         }
 
     def _markers_state(self) -> List[dict]:
@@ -1870,10 +1878,18 @@ class MinimapBackend:
         if state not in ("idle", "sent", "error"):
             state = "idle"
         message = str(tele.get("message") or "")
+        sent_at = tele.get("sentAt")
+        ttl = _as_int(tele.get("ttl"), 90)
+        if ttl <= 0:
+            ttl = 90
         return {
             "state": state,
             "message": message,
             "error": message if state == "error" else "",
+            "ttl": int(ttl),
+            "ttlMs": int(ttl) * 1000,
+            "sentAt": float(sent_at) if isinstance(
+                sent_at, (int, float)) else 0.0,
         }
 
     def _selected_public(self, selected: dict) -> dict:
@@ -2082,6 +2098,9 @@ class MinimapBackend:
                 "state": "sent" if ok else "error",
                 "message": message if message else (
                     "Телепорт отправлен" if ok else "Ошибка"),
+                "sentAt": round(time.time(), 3) if ok else 0.0,
+                "ttl": 90,
+                "ttlMs": 90000,
             }
         self._dbg(f"teleport {steam_id}: {'sent' if ok else 'error'} {message}")
         self.render()
@@ -3034,6 +3053,10 @@ class MinimapBackend:
                 self.save_dino()
             elif name == "cancel_save_dino":
                 self.cancel_save_dino()
+            elif name == "close_big_map":
+                # кнопка «ВЫХОД [M]»: закрыть большую карту, если она открыта
+                if self._big_mode:
+                    self.toggle_big_map()
             elif name == "toggle_follow":
                 self.toggle_follow()
             elif name == "zoom_in":
@@ -3539,11 +3562,36 @@ class MinimapBackend:
         self._live_stop = threading.Event()
         self._live_gen += 1
         generation = self._live_gen
-        threading.Thread(target=self._live_loop,
-                         args=(dict(live), generation), daemon=True).start()
-        threading.Thread(target=self._vitals_loop,
-                         args=(dict(live), generation), daemon=True).start()
+        self._spawn_live_threads(live, generation)
         self._start_killfeed()
+
+    def _spawn_live_threads(self, live: dict, generation: int) -> None:
+        """Запустить недостающие live/vitals-потоки (флаги против дублей)."""
+        if not self._live_thread_running:
+            self._live_thread_running = True
+            threading.Thread(target=self._live_loop,
+                             args=(dict(live), generation),
+                             daemon=True).start()
+        if not self._vitals_thread_running:
+            self._vitals_thread_running = True
+            threading.Thread(target=self._vitals_loop,
+                             args=(dict(live), generation),
+                             daemon=True).start()
+
+    def _service_live(self) -> None:
+        """Гарантировать живой live/vitals-опрос (cookie/login/потеря потока)."""
+        if self._quitting:
+            return
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            return
+        if not live.get("enabled") or not str(live.get("cookie") or "").strip():
+            return
+        if self._live_stop.is_set():
+            return
+        if not self._live_thread_running or not self._vitals_thread_running:
+            self._dbg("live: restarting missing threads")
+        self._spawn_live_threads(live, self._live_gen)
 
     def _restart_live(self) -> None:
         """Перезапустить live-потоки с новым cookie без перезапуска приложения."""
@@ -3602,18 +3650,21 @@ class MinimapBackend:
         base = str(live.get("base_url")
                    or "https://www.genoma-evrima.ru").rstrip("/")
         headers = self._live_headers(base, live)
-        while not stop.is_set():
-            if generation != self._live_gen:
-                return
-            try:
-                data = self._http_json(
-                    base + f"/api/dino/me?t={int(time.time() * 1000)}", headers
-                )
-            except Exception:
-                data = None
-            with self._live_lock:
-                self._vitals_payload = data
-            stop.wait(2.0)
+        try:
+            while not stop.is_set():
+                if generation != self._live_gen:
+                    return
+                try:
+                    data = self._http_json(
+                        base + f"/api/dino/me?t={int(time.time() * 1000)}",
+                        headers)
+                except Exception:
+                    data = None
+                with self._live_lock:
+                    self._vitals_payload = data
+                stop.wait(2.0)
+        finally:
+            self._vitals_thread_running = False
 
     def _live_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
@@ -3627,32 +3678,35 @@ class MinimapBackend:
         }
         interval = max(1.2, _as_float(live.get("interval"), 2.0) or 2.0)
         authed = False
-        while not stop.is_set():
-            if generation != self._live_gen:
-                return
-            try:
-                if not authed:
-                    me = self._http_json(base + "/api/me", headers)
-                    authed = bool(me.get("loggedIn"))
+        try:
+            while not stop.is_set():
+                if generation != self._live_gen:
+                    return
+                try:
                     if not authed:
-                        with self._live_lock:
-                            self._live_error = "auth"
-                            self._live_at = time.time()
-                        stop.wait(max(3.0, interval * 2))
-                        continue
-                    self_id = self._extract_steam_id(me)
-                    if self_id:
-                        self._kf_self_id = self_id
-                data = self._http_json(base + "/api/map/players", headers)
-                with self._live_lock:
-                    self._live_payload = data
-                    self._live_error = None
-                    self._live_at = time.time()
-            except Exception:
-                with self._live_lock:
-                    self._live_error = "net"
-                    self._live_at = time.time()
-            stop.wait(interval)
+                        me = self._http_json(base + "/api/me", headers)
+                        authed = bool(me.get("loggedIn"))
+                        if not authed:
+                            with self._live_lock:
+                                self._live_error = "auth"
+                                self._live_at = time.time()
+                            stop.wait(max(3.0, interval * 2))
+                            continue
+                        self_id = self._extract_steam_id(me)
+                        if self_id:
+                            self._kf_self_id = self_id
+                    data = self._http_json(base + "/api/map/players", headers)
+                    with self._live_lock:
+                        self._live_payload = data
+                        self._live_error = None
+                        self._live_at = time.time()
+                except Exception:
+                    with self._live_lock:
+                        self._live_error = "net"
+                        self._live_at = time.time()
+                stop.wait(interval)
+        finally:
+            self._live_thread_running = False
 
     @staticmethod
     def _http_json(url: str, headers: dict) -> dict:
@@ -3912,15 +3966,58 @@ class MinimapBackend:
                 if len(kept) != len(self._kills):
                     self._kills = kept[:200]
 
-    def _parse_vitals(self, payload: dict) -> Optional[dict]:
-        if not isinstance(payload, dict) or "state" not in payload:
+    @staticmethod
+    def _num_or_none(value: object) -> Optional[float]:
+        """Число из int/float/строки ("78", "0.78", "78%"), иначе None."""
+        if value is None or isinstance(value, bool):
             return None
-        if payload.get("state") != "alive":
+        if isinstance(value, (int, float)):
+            return float(value)
+        text = str(value).strip().replace(",", ".").replace("%", "")
+        if not text:
             return None
-        out = {}
-        for key in ("health", "stamina", "hunger", "thirst"):
-            value = payload.get(key)
-            out[key] = float(value) if isinstance(value, (int, float)) else None
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            return None
+
+    def _parse_vitals(self, payload: object) -> Optional[dict]:
+        """Разобрать ответ /api/dino/me.
+
+        Возвращает:
+        - dict с полями health/stamina/thirst/hunger (значения или None);
+        - None, если дино мёртв/оффлайн (state != alive) — виталии сбрасываем;
+        - {} (пусто), если данных нет вовсе — старые виталии не трогаем.
+        """
+        if not isinstance(payload, dict):
+            return {}
+        data = payload
+        # на случай вложенного ответа: {ok,dino:{...}} / {data:{...}} / {player:{...}}
+        for key in ("dino", "data", "player", "me", "result"):
+            nested = data.get(key)
+            if isinstance(nested, dict) and any(
+                    field in nested for field in
+                    ("health", "stamina", "hunger", "thirst", "state")):
+                data = nested
+                break
+        state = str(data.get("state") or "").strip().lower()
+        fields = ("health", "stamina", "hunger", "thirst")
+        has_values = any(data.get(field) is not None for field in fields) or \
+            data.get("food") is not None or data.get("foodValue") is not None
+        if not state and not has_values:
+            return {}  # ошибка/пустой ответ — не затираем последние виталии
+        if state and state != "alive":
+            return None  # мёртв/оффлайн
+        out: dict = {}
+        for key in fields:
+            value = data.get(key)
+            if value is None and key == "hunger":
+                value = data.get("food")
+                if value is None:
+                    value = data.get("foodValue")
+            out[key] = self._num_or_none(value)
+        if not any(value is not None for value in out.values()):
+            return {}  # state=alive без чисел — считаем ответ неполным
         return out
 
     def _apply_live_payload(self, payload: dict) -> None:
@@ -3988,7 +4085,17 @@ class MinimapBackend:
             self.live_status = error
         if vitals is not None and vitals is not self._vitals_seen:
             self._vitals_seen = vitals
-            self.vitals = self._parse_vitals(vitals)
+            parsed = self._parse_vitals(vitals)
+            if parsed is None:
+                if self.vitals is not None:
+                    self._dbg("vitals: dino dead/offline -> clear")
+                self.vitals = None
+                self._vitals_ok_at = 0.0
+            elif parsed:
+                self.vitals = parsed
+                self._vitals_ok_at = time.monotonic()
+            else:
+                self._dbg("vitals: empty payload, keep last")
 
     def _apply_cookie(self, cookie: str) -> None:
         live = self.cfg.data.get("live")
@@ -4023,6 +4130,9 @@ class MinimapBackend:
             if now - self._kf_check_at > 1.0:
                 self._kf_check_at = now
                 self._service_killfeed()
+            if now - self._live_service_at > 1.0:
+                self._live_service_at = now
+                self._service_live()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
                 self._launcher_state_at = now
