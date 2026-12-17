@@ -1669,7 +1669,7 @@ function createMapWindow(map) {
 
   try {
     target.setMenuBarVisibility(false);
-    target.setAlwaysOnTop(true, 'floating');
+    target.setAlwaysOnTop(true, 'screen-saver');
     // Non-resizable frameless windows get an implicit minimum track size on
     // Windows that would block programmatic shrinking (HUD content height,
     // map resize handle). Clear it so setSize() can go both ways.
@@ -2021,7 +2021,7 @@ function applyMapBounds(map) {
       mapBigWas = false;
       try {
         target.setFocusable(false);
-        target.setAlwaysOnTop(true, 'floating');
+        target.setAlwaysOnTop(true, 'screen-saver');
       } catch (err) {
         /* ignore */
       }
