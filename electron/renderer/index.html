@@ -410,11 +410,23 @@
                 <span class="switch" id="switch-kf-enabled"><span class="knob"></span></span>
               </div>
               <div class="divider"></div>
-              <div class="section-label tight">Стиль панели</div>
-              <div class="seg" id="seg-kf-style">
-                <span class="seg-indicator"></span>
-                <button data-action="set_killfeed_style" data-value="panel">Панель</button>
-                <button data-action="set_killfeed_style" data-value="clean">Без фона</button>
+              <div class="kf-mode-row">
+                <div class="kf-inline-setting">
+                  <div class="section-label tight">Стиль панели</div>
+                  <div class="seg" id="seg-kf-style">
+                    <span class="seg-indicator"></span>
+                    <button data-action="set_killfeed_style" data-value="panel">Панель</button>
+                    <button data-action="set_killfeed_style" data-value="clean">Без фона</button>
+                  </div>
+                </div>
+                <div class="kf-inline-setting">
+                  <div class="section-label tight">Режим списка</div>
+                  <div class="seg" id="seg-kf-mode">
+                    <span class="seg-indicator"></span>
+                    <button data-action="set_killfeed_mode" data-value="time">По времени</button>
+                    <button data-action="set_killfeed_mode" data-value="count">По количеству</button>
+                  </div>
+                </div>
               </div>
               <div class="section-label">Фильтр событий</div>
               <div class="seg seg-three" id="seg-kf-scope">
@@ -448,7 +460,7 @@
 
             <div class="card kf-params-card">
               <div class="card-title accent-red">ПАРАМЕТРЫ</div>
-              <div class="kf-slider">
+              <div class="kf-slider" id="kf-duration-block">
                 <div class="kf-slider-head">
                   <span>Длительность показа</span>
                   <div class="value-pill compact editable" data-edit-field="killfeed_duration" title="Кликните, чтобы ввести значение">
@@ -458,7 +470,8 @@
                 </div>
                 <input type="range" id="kf-duration-range" min="3" max="60" step="1" value="8" data-slider="killfeed_duration">
               </div>
-              <div class="kf-slider">
+              <div class="kf-mode-hint" id="kf-mode-hint">Киллы не исчезают по таймеру — только при превышении количества</div>
+              <div class="kf-slider" id="kf-max-block">
                 <div class="kf-slider-head">
                   <span>Количество в списке</span>
                   <div class="value-pill compact editable" data-edit-field="killfeed_max" title="Кликните, чтобы ввести значение">

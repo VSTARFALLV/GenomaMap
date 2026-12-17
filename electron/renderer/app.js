@@ -59,7 +59,7 @@
     },
     killfeed: {
       enabled: true, style: "panel", show_dino: true, show_growth: true,
-      hide_suicides: true, scope: "all", duration: 8, max: 5, width: 320,
+      hide_suicides: true, mode: "time", scope: "all", duration: 8, max: 5, width: 320,
     },
     colors: {
       hud: "#a855f7",
@@ -137,6 +137,7 @@
         : base.colors[target];
     }
     if (!["panel", "clean"].includes(out.killfeed.style)) out.killfeed.style = "panel";
+    if (!["time", "count"].includes(out.killfeed.mode)) out.killfeed.mode = "time";
     if (!["all", "friends", "me"].includes(out.killfeed.scope)) out.killfeed.scope = "all";
     out.killfeed.enabled = !!out.killfeed.enabled;
     out.killfeed.show_dino = !!out.killfeed.show_dino;
@@ -686,6 +687,7 @@
     const kf = state.killfeed;
     setSwitch($("#switch-kf-enabled"), kf.enabled);
     setSeg($("#seg-kf-style"), kf.style);
+    setSeg($("#seg-kf-mode"), kf.mode);
     setSeg($("#seg-kf-scope"), kf.scope);
     setSwitch($("#switch-kf-dino"), kf.show_dino);
     setSwitch($("#switch-kf-growth"), kf.show_growth);
@@ -694,6 +696,15 @@
     $("#kf-duration-value").textContent = kf.duration + " с";
     setRange($("#kf-max-range"), kf.max);
     $("#kf-max-value").textContent = String(kf.max);
+    const countMode = kf.mode === "count";
+    const durationBlock = $("#kf-duration-block");
+    const durationRange = $("#kf-duration-range");
+    const hint = $("#kf-mode-hint");
+    if (durationBlock) durationBlock.style.display = countMode ? "none" : "block";
+    if (durationRange) durationRange.disabled = countMode;
+    if (hint) hint.style.display = countMode ? "block" : "none";
+    const maxBlock = $("#kf-max-block");
+    if (maxBlock) maxBlock.classList.toggle("max-emphasis", countMode);
     renderKillfeedPreview();
   }
 
@@ -709,6 +720,7 @@
       return true;
     }).slice(0, kf.max);
 
+    const countMode = kf.mode === "count";
     demo.className = "kf-demo" + (kf.style === "clean" ? " clean" : "");
     demo.style.setProperty("--kc", state.colors.killfeed);
     backdrop.classList.toggle("off", !kf.enabled);
@@ -722,8 +734,11 @@
           ${kf.show_growth && item.growth > 0 ? `<span class="kf-growth">+${item.growth}%</span>` : ""}
         </div>`).join("")
       : `<div class="kf-empty">Нет событий для этого фильтра</div>`;
-    $("#kf-caption").textContent =
-      `Длительность: ${kf.duration} с · строк: ${entries.length} / ${kf.max}`;
+    const caption = $("#kf-caption");
+    caption.classList.toggle("count-mode", countMode);
+    caption.textContent = countMode
+      ? `Без таймера · строк: ${entries.length} / ${kf.max} · удаляются лишние`
+      : `Таймер: ${kf.duration} с · строк: ${entries.length} / ${kf.max}`;
   }
 
   function render() {
@@ -900,6 +915,11 @@
       case "set_killfeed_style": {
         const value = el.dataset.value;
         optimistic("killfeed.style", value, "set_killfeed_style", { value });
+        break;
+      }
+      case "set_killfeed_mode": {
+        const value = el.dataset.value;
+        optimistic("killfeed.mode", value, "set_killfeed_mode", { value });
         break;
       }
       case "set_killfeed_show_dino": {
