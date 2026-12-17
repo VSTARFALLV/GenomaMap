@@ -2870,6 +2870,34 @@ function githubJson(url) {
   });
 }
 
+// Resolve the latest stable release without the GitHub REST API (which is
+// rate-limited for anonymous clients). /releases/latest redirects to the tag
+// page and already ignores prereleases and drafts.
+function latestStableRelease() {
+  return new Promise((resolve, reject) => {
+    const request = https.get(
+      'https://github.com/VSTARFALLV/GenomaMap/releases/latest',
+      { headers: { 'User-Agent': 'GenomaMap' }, timeout: 8000 },
+      (response) => {
+        const location = response.headers && response.headers.location;
+        response.resume();
+        if (response.statusCode >= 300 && response.statusCode < 400 && location) {
+          const match = String(location).match(/\/tag\/([^/?#]+)/);
+          resolve({
+            tag_name: match ? decodeURIComponent(match[1]) : '',
+            html_url: location,
+            prerelease: false
+          });
+          return;
+        }
+        reject(new Error('github http ' + response.statusCode));
+      }
+    );
+    request.on('timeout', () => request.destroy(new Error('github timeout')));
+    request.on('error', reject);
+  });
+}
+
 async function checkRelease() {
   const now = Date.now();
   if (updateCache && now - updateCacheAt < 60 * 1000) return updateCache;
@@ -2884,20 +2912,7 @@ async function checkRelease() {
     error: 'network'
   };
   try {
-    const list = await githubJson(
-      'https://api.github.com/repos/VSTARFALLV/GenomaMap/releases?per_page=30'
-    );
-    const stable = (Array.isArray(list) ? list : [])
-      .filter((item) => item && item.tag_name && !item.prerelease && !item.draft)
-      .sort((a, b) => {
-        const left = versionParts(a.tag_name) || [0, 0, 0];
-        const right = versionParts(b.tag_name) || [0, 0, 0];
-        for (let i = 0; i < 3; i += 1) {
-          if (left[i] !== right[i]) return right[i] - left[i];
-        }
-        return 0;
-      });
-    const latest = stable[0] || null;
+    const latest = await latestStableRelease();
     if (!latest) {
       updateCache = fallback;
       updateCacheAt = now;
@@ -2955,9 +2970,7 @@ ipcMain.handle('genoma:open-latest-release', async () => {
   try {
     // /releases/latest ignores prereleases and drafts: this is the actual
     // latest stable release, even when the client itself is old.
-    const latest = await githubJson(
-      'https://api.github.com/repos/VSTARFALLV/GenomaMap/releases/latest'
-    );
+    const latest = await latestStableRelease();
     const url = latest && latest.html_url ? String(latest.html_url) : fallback;
     if (/^https:\/\/github\.com\/VSTARFALLV\/GenomaMap(\/|$)/i.test(url)) {
       await shell.openExternal(url);
