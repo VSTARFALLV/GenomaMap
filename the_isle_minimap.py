@@ -894,7 +894,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.20.0-beta.1"
+APP_VERSION = "2.21.0-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1077,6 +1077,7 @@ class MinimapBackend:
         self._live_error: Optional[str] = None
         self._live_at = 0.0
         self._server_online: Optional[bool] = None
+        self._account_verified: Optional[bool] = None
         self._live_stop = threading.Event()
         self._live_gen = 0
         self._live_thread_running = False
@@ -3331,9 +3332,7 @@ class MinimapBackend:
                     KF_MAX_WIDTH, _as_int(kf.get("width"), KF_DEFAULT_WIDTH))),
             },
             "colors": self._colors_cfg(),
-            "logged_in": bool(str(
-                (self.cfg.data.get("live") or {}).get("cookie") or ""
-            ).strip()),
+            "logged_in": self._account_verified is True,
             "server_online": self._server_online,
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
@@ -3878,11 +3877,13 @@ class MinimapBackend:
                         me = self._http_json(base + "/api/me", headers)
                         authed = bool(me.get("loggedIn"))
                         if not authed:
+                            self._account_verified = False
                             with self._live_lock:
                                 self._live_error = "auth"
                                 self._live_at = time.time()
                             stop.wait(max(3.0, interval * 2))
                             continue
+                        self._account_verified = True
                         self_id = self._extract_steam_id(me)
                         if self_id:
                             self._kf_self_id = self_id
@@ -3892,6 +3893,7 @@ class MinimapBackend:
                         self._live_error = None
                         self._live_at = time.time()
                 except Exception:
+                    self._account_verified = False
                     with self._live_lock:
                         self._live_error = "net"
                         self._live_at = time.time()
@@ -4062,6 +4064,7 @@ class MinimapBackend:
                     if not authed:
                         me = self._http_json(base + "/api/me", headers)
                         if not isinstance(me, dict) or not me.get("loggedIn"):
+                            self._account_verified = False
                             with self._kf_lock:
                                 self._kills = []
                                 self._kf_last_id = 0
@@ -4069,6 +4072,7 @@ class MinimapBackend:
                             stop.wait(30.0)
                             continue
                         authed = True
+                        self._account_verified = True
                         self._kf_self_id = self._extract_steam_id(me)
                         self._kf_self_at = now
                         try:
@@ -4295,6 +4299,7 @@ class MinimapBackend:
             self.cfg.data["live"] = live
         live["enabled"] = True
         live["cookie"] = cookie
+        self._account_verified = None
         self.cfg.save()
         self._notice("Cookie получен — подключаюсь", 3)
         self._live_error = None

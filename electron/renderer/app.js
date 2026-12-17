@@ -302,7 +302,7 @@
     $("#page-title").classList.toggle("red", page === "killfeed");
     $("#page-sub").classList.toggle("red", page === "killfeed");
 
-    const info = serverInfo(state.server_online);
+    const info = serverInfo(state.logged_in);
     setDot($("#chip-server-dot"), info.dot);
     $("#chip-server-text").textContent = info.long;
     $("#chip-server-text").style.color = info.color;
@@ -1409,6 +1409,9 @@
     }
     if (typeof api.onPreview === "function") {
       try { api.onPreview((url) => setPreview(url)); } catch (err) { /* ignore */ }
+    }
+    if (typeof api.onOpenCookie === "function") {
+      try { api.onOpenCookie(() => openCookieLogin()); } catch (err) { /* ignore */ }
     }
   } else {
     mockPreview();

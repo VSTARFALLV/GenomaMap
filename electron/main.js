@@ -65,6 +65,7 @@ const STALE_START_DELAY_MS = 600;
 const TOPMOST_MS = 1000;
 const TCP_TIMEOUT_MS = 450;
 const RENDERER_INDEX = path.join(__dirname, 'renderer', 'index.html');
+const LOGIN_ERROR_PAGE = path.join(__dirname, 'renderer', 'login-error.html');
 const RENDERER_SPLASH = path.join(__dirname, 'renderer', 'splash.html');
 
 // Splash: small transparent always-on-top window, shown for the animation,
@@ -1164,8 +1165,37 @@ function steamLogin() {
         return { action: 'deny' };
       });
       loginWin.webContents.on('will-attach-webview', (event) => event.preventDefault());
+      let loginErrorShown = false;
+      const showLoginError = (code, description, failedUrl) => {
+        if (settled || loginErrorShown) return;
+        loginErrorShown = true;
+        loginWin.loadFile(LOGIN_ERROR_PAGE, {
+          query: {
+            code: String(code || ''),
+            desc: String(description || ''),
+            url: String(failedUrl || '').slice(0, 300)
+          }
+        }).catch(() => {});
+      };
+      loginWin.webContents.on('will-navigate', (event, targetUrl) => {
+        if (targetUrl === 'genomap://retry') {
+          event.preventDefault();
+          loginErrorShown = false;
+          loginWin.loadURL(STEAM_LOGIN_URL).catch(() => {});
+        } else if (targetUrl === 'genomap://browser') {
+          event.preventDefault();
+          shell.openExternal(STEAM_LOGIN_URL).catch(() => {});
+        } else if (targetUrl === 'genomap://cookie') {
+          event.preventDefault();
+          sendToRenderer('login:open-cookie', {});
+          complete({ ok: false, cancelled: true });
+        }
+      });
       loginWin.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
-        if (isMainFrame) log('steam login did-fail-load', errorCode, errorDescription, validatedUrl);
+        if (!isMainFrame) return;
+        log('steam login did-fail-load', errorCode, errorDescription, validatedUrl);
+        if (String(validatedUrl || '').startsWith('file://')) return;
+        showLoginError(errorCode, errorDescription, validatedUrl);
       });
 
       const pollCookie = async () => {

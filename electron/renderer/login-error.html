@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Steam не загрузился</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 50% 20%, #241735, #0b0714 70%);
+      color: #f0e9ff; font-family: "Segoe UI", sans-serif;
+    }
+    .card { width: min(92vw, 520px); padding: 26px 26px 22px; border-radius: 16px;
+      background: linear-gradient(170deg, rgba(28,20,42,.98), rgba(11,8,17,.98));
+      border: 1px solid rgba(146,102,208,.55); box-shadow: 0 20px 60px rgba(0,0,0,.6); }
+    h1 { margin: 0 0 10px; font-size: 20px; letter-spacing: .04em; }
+    p { margin: 0 0 14px; font-size: 13px; line-height: 1.55; color: #b9a8d6; }
+    code { color: #ff9fb0; font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
+    .actions { display: grid; gap: 8px; margin-top: 18px; }
+    a.btn { display: block; padding: 11px 14px; border-radius: 10px; text-align: center;
+      text-decoration: none; font-size: 13px; font-weight: 600; }
+    a.primary { background: linear-gradient(160deg,#b45cf5,#7a35d8); color: #fff; }
+    a.secondary { background: #1a1328; border: 1px solid rgba(146,102,208,.6); color: #e8ddff; }
+    a.ghost { color: #c7b7e2; border: 1px solid rgba(146,102,208,.35); }
+    .hint { margin-top: 14px; font-size: 11px; color: #8f80ab; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Steam не загрузился</h1>
+    <p id="error-text">Не удалось открыть страницу входа Steam.</p>
+    <p>Попробуйте ещё раз, откройте вход в обычном браузере или используйте вход по cookie из лаунчера.</p>
+    <div class="actions">
+      <a class="btn primary" href="genomap://retry">Повторить</a>
+      <a class="btn secondary" href="genomap://browser">Открыть в браузере</a>
+      <a class="btn ghost" href="genomap://cookie">Вход по cookie</a>
+    </div>
+    <div class="hint">Ошибка: <code id="error-code">—</code></div>
+  </div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const code = params.get('code') || '';
+    const desc = params.get('desc') || '';
+    const url = params.get('url') || '';
+    document.getElementById('error-code').textContent = [code, desc].filter(Boolean).join(' · ') || '—';
+    if (url) document.getElementById('error-text').textContent = 'Не удалось открыть: ' + url;
+  </script>
+</body>
+</html>

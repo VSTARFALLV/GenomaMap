@@ -99,6 +99,10 @@ contextBridge.exposeInMainWorld('genoma', {
     return ipcRenderer.invoke('genoma:import-cookie', typeof cookie === 'string' ? cookie : '');
   },
 
+  onOpenCookie(callback) {
+    return subscribe('login:open-cookie', callback);
+  },
+
   resetConfig() {
     return ipcRenderer.invoke('genoma:reset-config');
   },
