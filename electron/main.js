@@ -1275,6 +1275,27 @@ function normalizeSelf(raw) {
   };
 }
 
+const PARKING_STATES = new Set(['idle', 'starting', 'countdown', 'saving', 'done', 'error']);
+
+function normalizeParking(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const state = PARKING_STATES.has(String(source.state).toLowerCase())
+    ? String(source.state).toLowerCase()
+    : 'idle';
+  const secondsValue = source.seconds !== null && source.seconds !== undefined
+    ? Number(source.seconds) : NaN;
+  const growValue = source.grow !== null && source.grow !== undefined
+    ? Number(source.grow) : NaN;
+  return {
+    state,
+    seconds: Number.isFinite(secondsValue) ? Math.max(0, Math.round(secondsValue)) : 0,
+    message: typeof source.message === 'string' ? source.message.slice(0, 400) : '',
+    busy: source.busy === true,
+    dinoClass: typeof source.dinoClass === 'string' ? source.dinoClass.slice(0, 80) : '',
+    grow: Number.isFinite(growValue) ? Math.round(clampNumber(growValue, 0, 100)) : null
+  };
+}
+
 function overlayMapPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
@@ -1310,7 +1331,8 @@ function overlayMapPayload(state) {
     follow: map.follow === true,
     hotkeys: mapHotkeysPayload(source),
     selected: normalizeSelected(map.selected),
-    self: normalizeSelf(map.self)
+    self: normalizeSelf(map.self),
+    parking: normalizeParking(map.parking)
   };
 }
 

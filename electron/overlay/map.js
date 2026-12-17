@@ -91,6 +91,16 @@
     infoStatus: document.getElementById('info-status'),
     infoHint: document.getElementById('info-hint'),
     infoTimer: document.getElementById('info-timer'),
+    parking: document.getElementById('parking'),
+    parkingTitle: document.getElementById('parking-title'),
+    parkingSeconds: document.getElementById('parking-seconds'),
+    parkingText: document.getElementById('parking-text'),
+    parkingCancel: document.getElementById('parking-cancel'),
+    parkingRepeat: document.getElementById('parking-repeat'),
+    saveBtn: document.getElementById('save-dino'),
+    modal: document.getElementById('parking-modal'),
+    pmCancel: document.getElementById('pm-cancel'),
+    pmConfirm: document.getElementById('pm-confirm'),
     followBtn: document.getElementById('set-follow'),
     zoomOutBtn: document.getElementById('set-zoom-out'),
     zoomInBtn: document.getElementById('set-zoom-in'),
@@ -98,6 +108,11 @@
     zoomOutKey: document.getElementById('set-zoom-out-key'),
     zoomInKey: document.getElementById('set-zoom-in-key'),
     closeKey: document.getElementById('set-close-key')
+  };
+
+  const PARKING_STATES = new Set(['idle', 'starting', 'countdown', 'saving', 'done', 'error']);
+  const EMPTY_PARKING = {
+    state: 'idle', seconds: 0, message: '', busy: false, dinoClass: '', grow: null
   };
 
   let state = normalize(DEMO);
@@ -118,6 +133,9 @@
   let panelTeleportPending = false;
   let panelPendingUntil = 0; // while waiting for select_friend state
   let labelsKey = ''; // cache: labels are DOM-stable so clicks are not lost
+  let parkingOptimisticUntil = 0; // show "Подготовка…" right after save_dino
+  let parkingLocalHide = false; // done banner auto-hidden after ~5 s
+  let parkingHideTimer = null;
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -192,6 +210,7 @@
       },
       selected: normalizeSelected(source.selected),
       self: normalizeSelfClient(source.self),
+      parking: normalizeParkingClient(source.parking),
       markers: (Array.isArray(source.markers) ? source.markers : []).map((marker) => {
         const item = marker && typeof marker === 'object' ? marker : {};
         return Object.assign({}, item, {
@@ -240,6 +259,20 @@
         : Number(raw.growth),
       kind: typeof raw.kind === 'string' ? raw.kind : 'unknown',
       vitals: raw.vitals && typeof raw.vitals === 'object' ? raw.vitals : null
+    };
+  }
+
+  function normalizeParkingClient(raw) {
+    if (!raw || typeof raw !== 'object') return Object.assign({}, EMPTY_PARKING);
+    const state = PARKING_STATES.has(String(raw.state)) ? String(raw.state) : 'idle';
+    return {
+      state,
+      seconds: Number.isFinite(Number(raw.seconds)) ? Math.max(0, Math.round(Number(raw.seconds))) : 0,
+      message: typeof raw.message === 'string' ? raw.message : '',
+      busy: raw.busy === true,
+      dinoClass: typeof raw.dinoClass === 'string' ? raw.dinoClass : '',
+      grow: raw.grow === null || raw.grow === undefined || !Number.isFinite(Number(raw.grow))
+        ? null : Math.round(Number(raw.grow))
     };
   }
 
@@ -508,6 +541,7 @@
   }
 
   function fillInfoCard() {
+    renderParking();
     const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
     const data = ally || selfCardData();
     const isAlly = Boolean(ally);
@@ -557,6 +591,125 @@
       el.infoStatus.textContent = '';
       el.infoStatus.classList.remove('error');
     }
+  }
+
+  /* ------------------------------------------------- save dino / parking */
+
+  function effectiveParking() {
+    const parking = state.parking || Object.assign({}, EMPTY_PARKING);
+    if (parking.state === 'idle' && Date.now() < parkingOptimisticUntil) {
+      return Object.assign({}, parking, { state: 'starting', busy: true });
+    }
+    return parking;
+  }
+
+  function parkingBusy(parking) {
+    return parking.busy === true
+      || parking.state === 'starting'
+      || parking.state === 'countdown'
+      || parking.state === 'saving';
+  }
+
+  function renderParking() {
+    const parking = effectiveParking();
+    const allyMode = Boolean(panelSelected && panelSource !== 'self');
+    // The backend reports a user cancellation as state=error message="Отменено".
+    const cancelled = parking.state === 'error' && /^отмен/i.test((parking.message || '').trim());
+    const doneBannerVisible = parking.state === 'done' && !parkingLocalHide;
+    const available = !allyMode && !parkingBusy(parking) && !doneBannerVisible;
+    el.saveBtn.hidden = allyMode;
+    el.saveBtn.disabled = !available;
+    el.saveBtn.textContent = 'Сохранить динозавра';
+
+    if (cancelled) {
+      parkingLocalHide = false;
+      if (parkingHideTimer) {
+        clearTimeout(parkingHideTimer);
+        parkingHideTimer = null;
+      }
+      el.parking.hidden = true;
+      return;
+    }
+
+    if (parking.state === 'done') {
+      if (!parkingLocalHide && !parkingHideTimer) {
+        parkingHideTimer = setTimeout(() => {
+          parkingHideTimer = null;
+          parkingLocalHide = true;
+          renderParking();
+        }, 5000);
+      }
+    } else {
+      parkingLocalHide = false;
+      if (parkingHideTimer) {
+        clearTimeout(parkingHideTimer);
+        parkingHideTimer = null;
+      }
+    }
+
+    const show = parking.state !== 'idle' && !(parking.state === 'done' && parkingLocalHide);
+    el.parking.hidden = !show;
+    if (!show) return;
+
+    el.parking.className = 'parking state-' + parking.state;
+    el.parkingSeconds.textContent = '';
+    el.parkingCancel.hidden = true;
+    el.parkingRepeat.hidden = true;
+    if (parking.state === 'countdown') {
+      el.parkingTitle.textContent = 'Не двигайтесь!';
+      el.parkingSeconds.textContent = String(parking.seconds);
+      el.parkingText.textContent = 'Сохранение отменится, если вы сдвинетесь.';
+      el.parkingCancel.hidden = false;
+      return;
+    }
+    if (parking.state === 'starting') {
+      el.parkingTitle.textContent = 'Подготовка…';
+      el.parkingText.textContent = 'Запрос на сохранение отправлен на сервер.';
+      el.parkingCancel.hidden = false;
+      return;
+    }
+    if (parking.state === 'saving') {
+      el.parkingTitle.textContent = 'Сохраняем…';
+      el.parkingText.textContent = 'Слот сохраняется на сервере.';
+      return;
+    }
+    if (parking.state === 'done') {
+      el.parkingTitle.textContent = 'Сохранён';
+      const dino = parking.dinoClass || 'динозавр';
+      el.parkingText.textContent = parking.grow === null
+        ? `Сохранён: ${dino}`
+        : `Сохранён: ${dino} · рост ${parking.grow}%`;
+      return;
+    }
+    if (parking.state === 'error') {
+      el.parkingTitle.textContent = 'Ошибка сохранения';
+      el.parkingText.textContent = parking.message || 'Сервер отклонил сохранение.';
+      el.parkingRepeat.hidden = false;
+    }
+  }
+
+  function openParkingModal() {
+    if (!state.big_map) return;
+    if (panelSelected && panelSource !== 'self') return;
+    if (parkingBusy(effectiveParking())) return;
+    el.modal.hidden = false;
+  }
+
+  function closeParkingModal() {
+    el.modal.hidden = true;
+  }
+
+  function confirmParking() {
+    closeParkingModal();
+    parkingOptimisticUntil = Date.now() + 2500;
+    sendCommand('save_dino', {});
+    renderParking();
+  }
+
+  function cancelParkingRun() {
+    parkingOptimisticUntil = 0;
+    sendCommand('cancel_save_dino', {});
+    renderParking();
   }
 
   function tickPanelTimer() {
@@ -847,6 +1000,8 @@
     if (!big) {
       if (panelSelected) revertToSelf({ sendClear: false });
       panelHiddenFor = null;
+      closeParkingModal();
+      parkingOptimisticUntil = 0;
     }
     fillInfoCard();
     scheduleBigLayout();
@@ -1152,6 +1307,20 @@
   el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
   el.infoTeleport.addEventListener('click', onTeleportClick);
+  el.saveBtn.addEventListener('click', openParkingModal);
+  el.pmCancel.addEventListener('click', closeParkingModal);
+  el.pmConfirm.addEventListener('click', confirmParking);
+  el.parkingCancel.addEventListener('click', cancelParkingRun);
+  el.parkingRepeat.addEventListener('click', openParkingModal);
+  el.modal.addEventListener('click', (event) => {
+    if (event.target === el.modal) closeParkingModal();
+  });
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !el.modal.hidden) {
+      event.preventDefault();
+      closeParkingModal();
+    }
+  });
   el.view.addEventListener('mousedown', onPanDown);
   el.view.addEventListener('wheel', onWheel, { passive: false });
   el.root.addEventListener('contextmenu', (event) => event.preventDefault());

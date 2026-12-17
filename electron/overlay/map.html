@@ -54,6 +54,21 @@
         <div id="info-status" class="info-status"></div>
       </div>
 
+      <div id="parking" class="parking" hidden>
+        <div class="parking-head">
+          <span class="parking-dot"></span>
+          <span class="parking-title" id="parking-title">Подготовка…</span>
+          <span class="parking-seconds" id="parking-seconds"></span>
+        </div>
+        <div class="parking-text" id="parking-text"></div>
+        <div class="parking-actions">
+          <button id="parking-cancel" class="parking-btn" type="button">Отменить</button>
+          <button id="parking-repeat" class="parking-btn" type="button" hidden>Повторить</button>
+        </div>
+      </div>
+
+      <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
+
       <div class="info-hint" id="info-hint">Нажмите на союзника, чтобы посмотреть его характеристики</div>
       <div class="info-timer" id="info-timer"></div>
     </aside>
@@ -93,6 +108,17 @@
       <div class="set-hint"><b class="set-key" id="set-close-key">[M]</b> — закрыть</div>
       <div class="set-foot">GenomaMap · большая карта</div>
     </aside>
+  </div>
+
+  <div id="parking-modal" class="parking-modal" hidden>
+    <div class="parking-modal-card" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+      <div class="pm-title" id="pm-title">Сохранить динозавра?</div>
+      <div class="pm-text">Динозавр будет сохранён в слот. Не двигайтесь 20 секунд, иначе сохранение отменится.</div>
+      <div class="pm-actions">
+        <button id="pm-cancel" class="pm-btn ghost" type="button">Отмена</button>
+        <button id="pm-confirm" class="pm-btn primary" type="button">Сохранить</button>
+      </div>
+    </div>
   </div>
 
   <script src="map.js"></script>

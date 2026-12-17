@@ -1116,6 +1116,267 @@ body.big-map-active .map-root {
   cursor: pointer;
 }
 
+/* ======================= SAVE DINO (parking) ======================= */
+
+.save-dino {
+  display: none;
+  margin-top: 11px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(96, 216, 160, 0.55);
+  background: linear-gradient(160deg, rgba(26, 68, 52, 0.96), rgba(12, 34, 26, 0.96));
+  color: #d8ffe9;
+  font: 600 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(40, 180, 120, 0.18);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+}
+
+body.big-map-active .save-dino {
+  display: block;
+}
+
+.save-dino[hidden] {
+  display: none !important;
+}
+
+.save-dino:hover:not(:disabled) {
+  border-color: rgba(120, 240, 180, 0.85);
+  box-shadow: 0 0 16px rgba(74, 222, 128, 0.28);
+  filter: brightness(1.06);
+}
+
+.save-dino:disabled {
+  cursor: default;
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+.parking {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 11px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(20, 14, 30, 0.92);
+  border: 1px solid rgba(146, 102, 208, 0.45);
+}
+
+.parking[hidden] {
+  display: none !important;
+}
+
+.parking-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.parking-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffb86b;
+  box-shadow: 0 0 8px rgba(255, 184, 107, 0.8);
+}
+
+.parking-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffd9a8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.parking-seconds {
+  flex: 0 0 auto;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  text-shadow: 0 0 12px rgba(255, 184, 107, 0.45);
+}
+
+.parking-text {
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #b9a8d6;
+  overflow-wrap: anywhere;
+}
+
+.parking-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.parking-btn {
+  flex: 1 1 0;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  background: rgba(28, 20, 42, 0.95);
+  color: #d9cdf0;
+  font: 600 10px "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+
+.parking-btn:hover {
+  border-color: rgba(210, 130, 255, 0.8);
+}
+
+.parking-btn[hidden] {
+  display: none !important;
+}
+
+#parking-cancel {
+  border-color: rgba(255, 120, 140, 0.45);
+  color: #ffb3bb;
+}
+
+#parking-cancel:hover {
+  border-color: rgba(255, 120, 140, 0.85);
+}
+
+.parking.state-countdown {
+  border-color: rgba(255, 184, 107, 0.55);
+  background: linear-gradient(160deg, rgba(60, 40, 20, 0.55), rgba(22, 15, 24, 0.95));
+}
+
+.parking.state-countdown .parking-dot {
+  animation: parking-pulse 1s ease-in-out infinite;
+}
+
+@keyframes parking-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.parking.state-done {
+  border-color: rgba(74, 222, 128, 0.65);
+  background: linear-gradient(160deg, rgba(24, 60, 42, 0.7), rgba(12, 30, 22, 0.95));
+}
+
+.parking.state-done .parking-dot {
+  background: #4ade80;
+  box-shadow: 0 0 9px rgba(74, 222, 128, 0.9);
+}
+
+.parking.state-done .parking-title {
+  color: #a8e8bd;
+}
+
+.parking.state-done .parking-text {
+  color: #c7f5d6;
+  font-size: 10px;
+}
+
+.parking.state-error {
+  border-color: rgba(255, 77, 94, 0.7);
+  background: linear-gradient(160deg, rgba(64, 18, 26, 0.6), rgba(24, 10, 14, 0.95));
+}
+
+.parking.state-error .parking-dot {
+  background: #ff4d5e;
+  box-shadow: 0 0 9px rgba(255, 77, 94, 0.9);
+}
+
+.parking.state-error .parking-title {
+  color: #ff9aa4;
+}
+
+.parking.state-error .parking-text {
+  color: #ffc2c8;
+  font-size: 10px;
+}
+
+/* confirmation / progress modal */
+
+.parking-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 2, 7, 0.66);
+}
+
+.parking-modal[hidden] {
+  display: none !important;
+}
+
+.parking-modal-card {
+  width: 430px;
+  max-width: 88vw;
+  padding: 18px 18px 16px;
+  border-radius: 16px;
+  background: linear-gradient(170deg, rgba(30, 21, 45, 0.99), rgba(12, 9, 18, 0.99));
+  border: 1px solid rgba(146, 102, 208, 0.65);
+  box-shadow:
+    0 0 26px rgba(168, 85, 247, 0.2),
+    0 26px 60px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.pm-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.pm-text {
+  margin-top: 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #c4b6dc;
+}
+
+.pm-actions {
+  margin-top: 17px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pm-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 9px;
+  font: 600 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.pm-btn.ghost {
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  background: rgba(24, 17, 36, 0.9);
+  color: #d9cdf0;
+}
+
+.pm-btn.ghost:hover {
+  border-color: rgba(210, 130, 255, 0.8);
+}
+
+.pm-btn.primary {
+  border: 1px solid rgba(120, 240, 180, 0.65);
+  background: linear-gradient(160deg, #2f9c6d, #196044);
+  color: #ffffff;
+  box-shadow: 0 8px 20px rgba(40, 180, 120, 0.26);
+}
+
+.pm-btn.primary:hover {
+  filter: brightness(1.08);
+}
+
 /* Info card: only vitals (HP/stamina/water/food); no battle stats. */
 .ally-stats,
 .info-species {
