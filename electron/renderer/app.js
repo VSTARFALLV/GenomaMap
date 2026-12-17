@@ -519,11 +519,11 @@
     } else if (state.logged_in) {
       status.className = "login-status on";
       setDot($("#login-dot"), "green");
-      text.textContent = "Войдено";
+    text.textContent = "Вход осуществлен";
     } else {
       status.className = "login-status off";
       setDot($("#login-dot"), "dim");
-      text.textContent = "Не войдено";
+    text.textContent = "Вход не осуществлен";
     }
   }
 
@@ -868,6 +868,61 @@
     }
   }
 
+  function openCookieLogin() {
+    const modal = $("#cookie-modal");
+    if (!modal) return;
+    modal.classList.add("open");
+    modal.setAttribute("aria-hidden", "false");
+    const status = $("#cookie-status");
+    if (status) { status.textContent = ""; status.className = "settings-status"; }
+    const input = $("#cookie-input");
+    if (input) {
+      input.value = "";
+      setTimeout(() => { try { input.focus(); } catch (err) { /* ignore */ } }, 50);
+    }
+  }
+
+  function closeCookieLogin() {
+    const modal = $("#cookie-modal");
+    if (!modal) return;
+    modal.classList.remove("open");
+    modal.setAttribute("aria-hidden", "true");
+  }
+
+  async function submitCookieLogin() {
+    const input = $("#cookie-input");
+    const status = $("#cookie-status");
+    const submit = $("#cookie-submit");
+    if (!input || !status) return;
+    const value = String(input.value || "").trim();
+    if (!value) {
+      status.textContent = "Вставьте cookie";
+      status.className = "settings-status error";
+      return;
+    }
+    const bridge = window.genoma;
+    if (!bridge || typeof bridge.importCookie !== "function") {
+      status.textContent = "Импорт cookie недоступен";
+      status.className = "settings-status error";
+      return;
+    }
+    if (submit) submit.disabled = true;
+    status.textContent = "Проверяем cookie…";
+    status.className = "settings-status busy";
+    try {
+      const result = await Promise.resolve(bridge.importCookie(value));
+      if (!result || result.ok !== true) throw new Error(result && result.error ? result.error : "Не удалось");
+      status.textContent = "Вход выполнен";
+      status.className = "settings-status ok";
+      setTimeout(closeCookieLogin, 700);
+    } catch (err) {
+      status.textContent = err && err.message ? err.message : "Не удалось войти по cookie";
+      status.className = "settings-status error";
+    } finally {
+      if (submit) submit.disabled = false;
+    }
+  }
+
   async function runReset(kind) {
     if (settingsBusy) return;
     const isConfig = kind === "config";
@@ -915,6 +970,15 @@
         break;
       case "settings_close":
         closeSettings();
+        break;
+      case "cookie_open":
+        openCookieLogin();
+        break;
+      case "cookie_close":
+        closeCookieLogin();
+        break;
+      case "cookie_submit":
+        submitCookieLogin();
         break;
       case "reset_config":
         runReset("config");
@@ -1210,6 +1274,7 @@
 
   document.addEventListener("click", (event) => {
     if (event.target && event.target.id === "settings-modal") closeSettings();
+    if (event.target && event.target.id === "cookie-modal") closeCookieLogin();
   });
 
   document.addEventListener("input", (event) => {
@@ -1227,6 +1292,12 @@
     if (settingsOpen && event.key === "Escape") {
       event.preventDefault();
       closeSettings();
+      return;
+    }
+    if ($("#cookie-modal") && $("#cookie-modal").classList.contains("open")
+        && event.key === "Escape") {
+      event.preventDefault();
+      closeCookieLogin();
       return;
     }
     if (capturing) {

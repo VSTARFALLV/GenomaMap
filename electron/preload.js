@@ -95,6 +95,10 @@ contextBridge.exposeInMainWorld('genoma', {
     return ipcRenderer.invoke('genoma:steam-login');
   },
 
+  importCookie(cookie) {
+    return ipcRenderer.invoke('genoma:import-cookie', typeof cookie === 'string' ? cookie : '');
+  },
+
   resetConfig() {
     return ipcRenderer.invoke('genoma:reset-config');
   },

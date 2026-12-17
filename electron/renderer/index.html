@@ -242,13 +242,16 @@
               <div class="account-row">
                 <button class="btn steam" id="steam-btn" data-action="login">
                   <svg class="btn-ic"><use href="#i-steam"/></svg>
-                  <span id="steam-btn-label">Войти через Steam</span>
-                </button>
-                <span class="login-status off" id="login-status">
-                  <span class="dot dim" id="login-dot"></span>
-                  <span id="login-status-text">Не войдено</span>
-                </span>
-              </div>
+                <span id="steam-btn-label">Войти через Steam</span>
+              </button>
+              <span class="login-status off" id="login-status">
+                <span class="dot dim" id="login-dot"></span>
+                <span id="login-status-text">Вход не осуществлен</span>
+              </span>
+              <button class="steam-alt" data-action="cookie_open" type="button">
+                Не открывается Steam? Вход по cookie
+              </button>
+            </div>
             </div>
           </div>
 
@@ -549,6 +552,28 @@
 
     </div>
   </main>
+</div>
+
+<div class="modal-backdrop" id="cookie-modal" aria-hidden="true">
+  <div class="settings-modal cookie-modal" role="dialog" aria-modal="true" aria-labelledby="cookie-title">
+    <div class="settings-head">
+      <div class="settings-title" id="cookie-title">ВХОД ПО COOKIE</div>
+      <button class="icon-btn settings-close" data-action="cookie_close" title="Закрыть">
+        <svg class="close-ic"><use href="#i-cross"/></svg>
+      </button>
+    </div>
+    <div class="cookie-desc">
+      Если окно Steam не открывается: войдите на <b>genoma-evrima.ru</b> в браузере,
+      откройте DevTools → Application → Cookies → <b>genoma.sid</b>, скопируйте значение
+      и вставьте сюда. Cookie сохранится только локально.
+    </div>
+    <textarea id="cookie-input" class="cookie-input" spellcheck="false"
+      placeholder="genoma.sid=... или только значение cookie"></textarea>
+    <div class="cookie-actions">
+      <button class="settings-action" data-action="cookie_submit" id="cookie-submit">Войти</button>
+    </div>
+    <div class="settings-status" id="cookie-status"></div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="settings-modal" aria-hidden="true">

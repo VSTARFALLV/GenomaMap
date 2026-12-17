@@ -1126,6 +1126,13 @@ function steamLogin() {
       });
       steamLoginWin = loginWin;
       loginWin.setMenuBarVisibility(false);
+      try {
+        const browserUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+        loginWin.webContents.setUserAgent(browserUa);
+        partition.setUserAgent(browserUa);
+      } catch (err) {
+        log('steam login user-agent failed', err && err.message ? err.message : String(err));
+      }
 
       loginWin.once('ready-to-show', () => {
         if (readyFallback) clearTimeout(readyFallback);
@@ -3612,6 +3619,23 @@ ipcMain.handle('genoma:quit', async () => {
 ipcMain.handle('genoma:steam-login', async () => {
   try {
     return await steamLogin();
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('genoma:import-cookie', async (_event, rawCookie) => {
+  let value = String(rawCookie == null ? '' : rawCookie).trim();
+  if (!value) return { ok: false, error: 'Пустая cookie' };
+  if (!value.startsWith(STEAM_COOKIE_NAME + '=')) {
+    value = STEAM_COOKIE_NAME + '=' + value.replace(/^genoma\.sid\s*=\s*/i, '');
+  }
+  if (value.length < 12) return { ok: false, error: 'Cookie слишком короткая' };
+  try {
+    const delivered = await deliverCommand({ cmd: 'set_cookie', args: { cookie: value } });
+    return delivered && delivered.ok
+      ? { ok: true }
+      : { ok: false, error: (delivered && delivered.error) || 'Не удалось сохранить cookie' };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
