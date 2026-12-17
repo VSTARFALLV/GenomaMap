@@ -35,7 +35,7 @@
  */
 
 const { app, BrowserWindow, ipcMain, screen, session, globalShortcut, shell } = require('electron');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const https = require('https');
 const net = require('net');
@@ -2900,19 +2900,32 @@ function terminateBackend() {
   const { child, pid, shell } = pending;
   try {
     if (!child || child.killed) return;
-    if (shell && pid) {
-      // Killing the cmd.exe wrapper would leave the real process behind.
-      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+    if (process.platform === 'win32' && pid) {
+      // PyInstaller onefile is a parent + child pair and a cmd.exe wrapper is
+      // another layer on top: always kill the whole tree.
+      spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore'
       });
-      killer.on('error', () => {});
     } else {
       child.kill();
     }
     log('backend killed', { pid: pid || null });
   } catch (err) {
     log('backend kill failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function killAllBackendProcesses() {
+  if (process.platform !== 'win32') return;
+  try {
+    spawnSync('taskkill', ['/F', '/T', '/IM', 'GenomaMapBackend.exe'], {
+      windowsHide: true,
+      stdio: 'ignore'
+    });
+    log('reset: killed all GenomaMapBackend.exe');
+  } catch (err) {
+    log('reset: bulk backend kill failed', err && err.message ? err.message : String(err));
   }
 }
 
@@ -3139,11 +3152,15 @@ function resetPrepare(kind) {
 }
 
 function relaunchAndExit(kind) {
+  killAllBackendProcesses();
   const args = process.argv.slice(1);
+  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  const relaunchTarget = portableExe || process.execPath;
+  const relaunchArgs = portableExe ? [] : args;
   log('reset: relaunching app', { kind, args });
   let relaunched = false;
   try {
-    app.relaunch({ args });
+    app.relaunch({ execPath: relaunchTarget, args: relaunchArgs });
     relaunched = true;
   } catch (err) {
     log('reset: app.relaunch failed', err && err.message ? err.message : String(err));
@@ -3153,7 +3170,7 @@ function relaunchAndExit(kind) {
     try {
       const env = Object.assign({}, process.env);
       delete env.ELECTRON_RUN_AS_NODE;
-      const child = spawn(process.execPath, args, {
+      const child = spawn(relaunchTarget, relaunchArgs, {
         detached: true,
         stdio: 'ignore',
         cwd: process.cwd(),
