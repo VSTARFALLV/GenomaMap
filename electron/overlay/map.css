@@ -1377,6 +1377,260 @@ body.big-map-active .save-dino {
   filter: brightness(1.08);
 }
 
+/* ======================= TASK-33: ally block / own block / exit ======================= */
+
+.ally-block {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+  padding: 9px 10px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 184, 107, 0.38);
+  background: linear-gradient(170deg, rgba(42, 30, 18, 0.6), rgba(20, 14, 24, 0.85));
+}
+
+.ally-block[hidden] {
+  display: none !important;
+}
+
+.ally-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ally-flag {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #ffd9a8;
+}
+
+.ally-kind {
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #cbb8ec;
+}
+
+.ally-kind[data-kind="carnivore"] { color: #ff9aa4; }
+.ally-kind[data-kind="herbivore"] { color: #a8e8bd; }
+.ally-kind[data-kind="omnivore"] { color: #f7d488; }
+
+.ally-top {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 7px;
+}
+
+.ally-media {
+  position: relative;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 40%, rgba(255, 184, 107, 0.16), transparent 65%),
+    rgba(9, 7, 14, 0.95);
+  border: 1px solid rgba(255, 184, 107, 0.35);
+}
+
+.ally-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ally-img[hidden] {
+  display: none;
+}
+
+.ally-fallback {
+  position: absolute;
+  inset: 0;
+}
+
+.ally-fallback .sil {
+  position: absolute;
+  inset: 7px;
+  display: none;
+  fill: rgba(255, 196, 140, 0.8);
+  filter: drop-shadow(0 0 7px rgba(255, 160, 80, 0.4));
+}
+
+.ally-fallback[data-kind="carnivore"] .sil-carn,
+.ally-fallback[data-kind="herbivore"] .sil-herb,
+.ally-fallback[data-kind="omnivore"] .sil-omni {
+  display: block;
+}
+
+.ally-fallback[data-kind="unknown"] .sil-omni {
+  display: block;
+  opacity: 0.45;
+}
+
+.ally-id {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ally-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ally-dino {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #d9c9b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ally-meta {
+  margin-top: 4px;
+}
+
+.ally-growth {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffe9c8;
+}
+
+.ally-growth small {
+  font-size: 9px;
+  font-weight: 500;
+  color: #a99ac4;
+}
+
+.tbar {
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(44, 34, 57, 0.95);
+}
+
+.tbar[hidden] {
+  display: none !important;
+}
+
+.tbar span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #7a35d8, #d282ff);
+}
+
+.timer-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.timer-bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(44, 34, 57, 0.95);
+}
+
+.timer-bar span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #ffb86b, #ffe0a8);
+}
+
+.timer-text {
+  flex: 0 0 auto;
+  min-width: 48px;
+  text-align: right;
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  color: #c4b6dc;
+}
+
+.ally-hint {
+  flex: 0 0 auto;
+  margin-bottom: 2px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(18, 13, 28, 0.7);
+  border: 1px dashed rgba(146, 102, 208, 0.35);
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #9c8fb6;
+}
+
+.ally-hint[hidden] {
+  display: none !important;
+}
+
+.own-block {
+  flex: 0 0 auto;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(146, 102, 208, 0.25);
+}
+
+.own-head {
+  margin-bottom: 7px;
+}
+
+.own-flag {
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: #a99ac4;
+}
+
+.settings-card .save-dino {
+  margin-top: 2px;
+}
+
+.settings-card .parking {
+  margin-top: 5px;
+}
+
+.exit-big {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 38px;
+  margin-top: 4px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 110, 130, 0.5);
+  background: linear-gradient(160deg, rgba(70, 24, 34, 0.95), rgba(34, 12, 18, 0.95));
+  color: #ffd9de;
+  font: 600 10px "Segoe UI", sans-serif;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+
+.exit-big:hover {
+  border-color: rgba(255, 130, 150, 0.85);
+  box-shadow: 0 0 14px rgba(255, 77, 94, 0.22);
+}
+
+.exit-big .set-key {
+  color: #ffb3bb;
+}
+
 /* Info card: only vitals (HP/stamina/water/food); no battle stats. */
 .ally-stats,
 .info-species {

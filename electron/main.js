@@ -577,7 +577,7 @@ function createWindow() {
     resizable: false,
     maximizable: false,
     fullscreenable: false,
-    alwaysOnTop: false,
+    alwaysOnTop: true,
     roundedCorners: false,
     backgroundColor: WINDOW_BACKGROUND,
     show: false,
@@ -593,6 +593,11 @@ function createWindow() {
   });
 
   win.setMenuBarVisibility(false);
+  try {
+    win.setAlwaysOnTop(true, 'screen-saver');
+  } catch (err) {
+    /* ignore */
+  }
 
   // The Python host looks the launcher up by the exact title "GenomaMap".
   win.on('page-title-updated', (event) => {
@@ -1238,7 +1243,11 @@ function normalizeSelected(raw) {
       state: teleState === 'sent' || teleState === 'error' ? teleState : 'idle',
       error: typeof teleport.error === 'string' && teleport.error
         ? teleport.error.slice(0, 160)
-        : (typeof teleport.message === 'string' ? teleport.message.slice(0, 160) : '')
+        : (typeof teleport.message === 'string' ? teleport.message.slice(0, 160) : ''),
+      ttl: Number.isFinite(Number(teleport.ttl))
+        ? Math.max(0, Math.min(600, Math.round(Number(teleport.ttl))))
+        : null,
+      sentAt: Number.isFinite(Number(teleport.sentAt)) ? Number(teleport.sentAt) : 0
     },
     vitals: normalizeVitals(raw.vitals)
   };

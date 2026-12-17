@@ -16,61 +16,61 @@
         <span id="info-mode" class="info-mode">ВЫ</span>
       </div>
 
-      <div class="info-top">
-        <div class="info-media">
-          <img id="info-img" class="info-img" alt="" hidden>
-          <div id="info-fallback" class="info-fallback" data-kind="unknown">
-            <svg class="sil sil-carn" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 34c6-3 9-9 9-15 0-3 2-5 5-5h9l4-5 7 2 3 6 8 3c4 2 6 5 6 9 0 6-5 9-11 9h-7l-6 6-3-6H17l-5 6-2-6-4-4z"/></svg>
-            <svg class="sil sil-herb" viewBox="0 0 64 48" aria-hidden="true"><path d="M8 36c4-4 8-8 9-14 1-5 4-8 9-8 4 0 7 2 8 5l9 1c5 1 9 5 9 10 0 5-4 8-9 8h-6l-3 7-4-7H20l-5 6-2-8H8z"/></svg>
-            <svg class="sil sil-omni" viewBox="0 0 64 48" aria-hidden="true"><path d="M7 35c5-4 8-9 8-15 0-4 3-7 7-7h7l5-4 6 3 2 6 9 2c5 2 8 6 8 10 0 5-4 8-9 8h-8l-5 7-3-7H18l-4 6-3-7-4-2z"/></svg>
-            <div class="info-fallback-label" id="info-fallback-label">?</div>
+      <div id="ally-block" class="ally-block" hidden>
+        <div class="ally-head">
+          <span class="ally-flag">СОЮЗНИК</span>
+          <span id="ally-kind" class="ally-kind">—</span>
+        </div>
+        <div class="ally-top">
+          <div class="ally-media">
+            <img id="ally-img" class="ally-img" alt="" hidden>
+            <div id="ally-fallback" class="ally-fallback" data-kind="unknown">
+              <svg class="sil sil-carn" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 34c6-3 9-9 9-15 0-3 2-5 5-5h9l4-5 7 2 3 6 8 3c4 2 6 5 6 9 0 6-5 9-11 9h-7l-6 6-3-6H17l-5 6-2-6-4-4z"/></svg>
+              <svg class="sil sil-herb" viewBox="0 0 64 48" aria-hidden="true"><path d="M8 36c4-4 8-8 9-14 1-5 4-8 9-8 4 0 7 2 8 5l9 1c5 1 9 5 9 10 0 5-4 8-9 8h-6l-3 7-4-7H20l-5 6-2-8H8z"/></svg>
+              <svg class="sil sil-omni" viewBox="0 0 64 48" aria-hidden="true"><path d="M7 35c5-4 8-9 8-15 0-4 3-7 7-7h7l5-4 6 3 2 6 9 2c5 2 8 6 8 10 0 5-4 8-9 8h-8l-5 7-3-7H18l-4 6-3-7-4-2z"/></svg>
+              <div class="info-fallback-label" id="ally-fallback-label">?</div>
+            </div>
           </div>
-        </div>
-        <div class="info-id">
-          <div class="info-name" id="info-name">—</div>
-          <div class="info-dino" id="info-dino">—</div>
-          <div class="info-meta">
-            <span id="info-kind" class="info-kind">—</span>
-            <span id="info-growth" class="info-growth">—</span>
+          <div class="ally-id">
+            <div class="ally-name" id="ally-name">—</div>
+            <div class="ally-dino" id="ally-dino">—</div>
+            <div class="ally-meta"><span id="ally-growth" class="ally-growth">—</span></div>
           </div>
-        </div>
-      </div>
-
-      <div class="vitals" id="info-vitals"></div>
-
-      <div class="info-ally" id="info-ally" hidden>
-        <div class="ally-stats">
-          <div class="as-item"><b id="info-kills">0</b><span>Убийства</span></div>
-          <div class="as-item"><b id="info-deaths">0</b><span>Смерти</span></div>
-          <div class="as-item"><b id="info-kd">0.0</b><span>K/D</span></div>
-          <div class="as-item"><b id="info-playtime">—</b><span>В игре</span></div>
-        </div>
-        <div class="info-species">
-          <span class="is-label">Топ вид</span>
-          <b id="info-top">—</b>
-          <span class="is-sub" id="info-top-sub"></span>
         </div>
         <button id="info-teleport" class="info-teleport" type="button">Телепорт к союзнику</button>
         <div id="info-status" class="info-status"></div>
-      </div>
-
-      <div id="parking" class="parking" hidden>
-        <div class="parking-head">
-          <span class="parking-dot"></span>
-          <span class="parking-title" id="parking-title">Подготовка…</span>
-          <span class="parking-seconds" id="parking-seconds"></span>
-        </div>
-        <div class="parking-text" id="parking-text"></div>
-        <div class="parking-actions">
-          <button id="parking-cancel" class="parking-btn" type="button">Отменить</button>
-          <button id="parking-repeat" class="parking-btn" type="button" hidden>Повторить</button>
+        <div class="tbar" id="teleport-bar-wrap" hidden><span id="teleport-bar"></span></div>
+        <div class="timer-wrap">
+          <div class="timer-bar"><span id="ally-timer-bar"></span></div>
+          <span id="ally-timer" class="timer-text">60.0 с</span>
         </div>
       </div>
 
-      <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
+      <div id="ally-hint" class="ally-hint">Нажмите на союзника, чтобы посмотреть его характеристики</div>
 
-      <div class="info-hint" id="info-hint">Нажмите на союзника, чтобы посмотреть его характеристики</div>
-      <div class="info-timer" id="info-timer"></div>
+      <div class="own-block">
+        <div class="own-head"><span class="own-flag">МОЙ ДИНО</span></div>
+        <div class="info-top">
+          <div class="info-media">
+            <img id="info-img" class="info-img" alt="" hidden>
+            <div id="info-fallback" class="info-fallback" data-kind="unknown">
+              <svg class="sil sil-carn" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 34c6-3 9-9 9-15 0-3 2-5 5-5h9l4-5 7 2 3 6 8 3c4 2 6 5 6 9 0 6-5 9-11 9h-7l-6 6-3-6H17l-5 6-2-6-4-4z"/></svg>
+              <svg class="sil sil-herb" viewBox="0 0 64 48" aria-hidden="true"><path d="M8 36c4-4 8-8 9-14 1-5 4-8 9-8 4 0 7 2 8 5l9 1c5 1 9 5 9 10 0 5-4 8-9 8h-6l-3 7-4-7H20l-5 6-2-8H8z"/></svg>
+              <svg class="sil sil-omni" viewBox="0 0 64 48" aria-hidden="true"><path d="M7 35c5-4 8-9 8-15 0-4 3-7 7-7h7l5-4 6 3 2 6 9 2c5 2 8 6 8 10 0 5-4 8-9 8h-8l-5 7-3-7H18l-4 6-3-7-4-2z"/></svg>
+              <div class="info-fallback-label" id="info-fallback-label">?</div>
+            </div>
+          </div>
+          <div class="info-id">
+            <div class="info-name" id="info-name">—</div>
+            <div class="info-dino" id="info-dino">—</div>
+            <div class="info-meta">
+              <span id="info-kind" class="info-kind">—</span>
+              <span id="info-growth" class="info-growth">—</span>
+            </div>
+          </div>
+        </div>
+        <div class="vitals" id="info-vitals"></div>
+      </div>
     </aside>
 
     <main id="big-center" class="big-center">
@@ -105,7 +105,25 @@
         <button id="set-zoom-out" class="set-btn" type="button">− <b class="set-key" id="set-zoom-out-key">[F2]</b></button>
         <button id="set-zoom-in" class="set-btn" type="button">+ <b class="set-key" id="set-zoom-in-key">[F3]</b></button>
       </div>
-      <div class="set-hint"><b class="set-key" id="set-close-key">[M]</b> — закрыть</div>
+
+      <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
+
+      <div id="parking" class="parking" hidden>
+        <div class="parking-head">
+          <span class="parking-dot"></span>
+          <span class="parking-title" id="parking-title">Подготовка…</span>
+          <span class="parking-seconds" id="parking-seconds"></span>
+        </div>
+        <div class="parking-text" id="parking-text"></div>
+        <div class="parking-actions">
+          <button id="parking-cancel" class="parking-btn" type="button">Отменить</button>
+          <button id="parking-repeat" class="parking-btn" type="button" hidden>Повторить</button>
+        </div>
+      </div>
+
+      <button id="exit-big-map" class="exit-big" type="button">
+        <span>ВЫХОД</span><b class="set-key" id="set-close-key">[M]</b>
+      </button>
       <div class="set-foot">GenomaMap · большая карта</div>
     </aside>
   </div>

@@ -80,17 +80,22 @@
     infoKind: document.getElementById('info-kind'),
     infoGrowth: document.getElementById('info-growth'),
     infoVitals: document.getElementById('info-vitals'),
-    infoAlly: document.getElementById('info-ally'),
-    infoKills: document.getElementById('info-kills'),
-    infoDeaths: document.getElementById('info-deaths'),
-    infoKd: document.getElementById('info-kd'),
-    infoPlaytime: document.getElementById('info-playtime'),
-    infoTop: document.getElementById('info-top'),
-    infoTopSub: document.getElementById('info-top-sub'),
+    allyBlock: document.getElementById('ally-block'),
+    allyImg: document.getElementById('ally-img'),
+    allyFallback: document.getElementById('ally-fallback'),
+    allyFallbackLabel: document.getElementById('ally-fallback-label'),
+    allyKind: document.getElementById('ally-kind'),
+    allyName: document.getElementById('ally-name'),
+    allyDino: document.getElementById('ally-dino'),
+    allyGrowth: document.getElementById('ally-growth'),
+    allyHint: document.getElementById('ally-hint'),
+    allyTimer: document.getElementById('ally-timer'),
+    allyTimerBar: document.getElementById('ally-timer-bar'),
+    teleportBarWrap: document.getElementById('teleport-bar-wrap'),
+    teleportBar: document.getElementById('teleport-bar'),
     infoTeleport: document.getElementById('info-teleport'),
     infoStatus: document.getElementById('info-status'),
-    infoHint: document.getElementById('info-hint'),
-    infoTimer: document.getElementById('info-timer'),
+    exitBtn: document.getElementById('exit-big-map'),
     parking: document.getElementById('parking'),
     parkingTitle: document.getElementById('parking-title'),
     parkingSeconds: document.getElementById('parking-seconds'),
@@ -136,6 +141,7 @@
   let parkingOptimisticUntil = 0; // show "Подготовка…" right after save_dino
   let parkingLocalHide = false; // done banner auto-hidden after ~5 s
   let parkingHideTimer = null;
+  let teleportDeadline = 0; // smooth "запрос отправлен" TTL countdown
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -241,7 +247,10 @@
       self: raw.self === true,
       teleport: {
         state: teleport.state === 'sent' || teleport.state === 'error' ? teleport.state : 'idle',
-        error: typeof teleport.error === 'string' ? teleport.error : ''
+        error: typeof teleport.error === 'string' ? teleport.error : '',
+        ttl: teleport.ttl === null || teleport.ttl === undefined || !Number.isFinite(Number(teleport.ttl))
+          ? null : Math.max(0, Math.min(600, Math.round(Number(teleport.ttl)))),
+        sentAt: Number.isFinite(Number(teleport.sentAt)) ? Number(teleport.sentAt) : 0
       },
       vitals: raw.vitals && typeof raw.vitals === 'object' ? raw.vitals : null
     };
@@ -474,6 +483,27 @@
     el.infoImg.src = `https://www.genoma-evrima.ru/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
+  function applyAllyImage(source) {
+    const species = slugifySpecies(source);
+    const kind = source.kind && KIND_LABELS[source.kind] ? source.kind : 'unknown';
+    el.allyFallback.dataset.kind = kind;
+    el.allyFallbackLabel.textContent = (source.dino || source.name || '?').slice(0, 1).toUpperCase();
+    if (!species) {
+      el.allyImg.hidden = true;
+      el.allyFallback.hidden = false;
+      return;
+    }
+    el.allyImg.onload = () => {
+      el.allyImg.hidden = false;
+      el.allyFallback.hidden = true;
+    };
+    el.allyImg.onerror = () => {
+      el.allyImg.hidden = true;
+      el.allyFallback.hidden = false;
+    };
+    el.allyImg.src = `https://www.genoma-evrima.ru/images/dinos/${encodeURIComponent(species)}.png`;
+  }
+
   function normalizeVitalsClient(raw) {
     const out = {};
     const source = raw && typeof raw === 'object' ? raw : {};
@@ -543,54 +573,68 @@
   function fillInfoCard() {
     renderParking();
     const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
-    const data = ally || selfCardData();
-    const isAlly = Boolean(ally);
-    el.infoMode.textContent = isAlly ? 'СОЮЗНИК' : 'ВЫ';
-    el.infoMode.classList.toggle('ally', isAlly);
-    el.infoName.textContent = data.name || '—';
-    el.infoDino.textContent = data.dino || '—';
-    const kind = data.kind && KIND_LABELS[data.kind] ? data.kind : 'unknown';
-    el.infoKind.textContent = KIND_LABELS[kind];
-    el.infoKind.dataset.kind = kind;
-    el.infoGrowth.innerHTML = data.growth === null || data.growth === undefined
-      ? '<small>рост</small> —'
-      : `${Math.round(data.growth)}% <small>рост</small>`;
-    applyInfoImage(data);
-    renderVitals(ally ? ally.vitals : data.vitals);
+    const own = selfCardData();
+    el.infoMode.textContent = ally ? 'СОЮЗНИК' : 'ВЫ';
+    el.infoMode.classList.toggle('ally', Boolean(ally));
 
-    if (!isAlly) {
-      el.infoAlly.hidden = true;
-      el.infoHint.hidden = false;
-      el.infoTimer.textContent = '';
+    // Own character block is ALWAYS rendered from map.self (own vitals, never
+    // overwritten by the ally's empty vitals).
+    el.infoName.textContent = own.name || '—';
+    el.infoDino.textContent = own.dino || '—';
+    const ownKind = own.kind && KIND_LABELS[own.kind] ? own.kind : 'unknown';
+    el.infoKind.textContent = KIND_LABELS[ownKind];
+    el.infoKind.dataset.kind = ownKind;
+    el.infoGrowth.innerHTML = own.growth === null || own.growth === undefined
+      ? '<small>рост</small> —'
+      : `${Math.round(own.growth)}% <small>рост</small>`;
+    applyInfoImage(own);
+    renderVitals(own.vitals);
+
+    if (!ally) {
+      el.allyBlock.hidden = true;
+      el.allyHint.hidden = false;
+      el.teleportBarWrap.hidden = true;
+      teleportDeadline = 0;
       return;
     }
 
-    el.infoAlly.hidden = false;
-    el.infoHint.hidden = true;
-    el.infoKills.textContent = String(ally.kills || 0);
-    el.infoDeaths.textContent = String(ally.deaths || 0);
-    el.infoKd.textContent = Number(ally.kd || 0).toFixed(1);
-    el.infoPlaytime.textContent = ally.playtime || '—';
-    const top = formatTopSpecies(ally);
-    el.infoTop.textContent = top.name;
-    el.infoTopSub.textContent = top.sub;
-    const teleport = ally.teleport || { state: 'idle', error: '' };
+    el.allyBlock.hidden = false;
+    el.allyHint.hidden = true;
+    el.allyName.textContent = ally.name || '—';
+    el.allyDino.textContent = ally.dino || '—';
+    const allyKind = ally.kind && KIND_LABELS[ally.kind] ? ally.kind : 'unknown';
+    el.allyKind.textContent = KIND_LABELS[allyKind];
+    el.allyKind.dataset.kind = allyKind;
+    el.allyGrowth.innerHTML = ally.growth === null || ally.growth === undefined
+      ? '<small>рост</small> —'
+      : `${Math.round(ally.growth)}% <small>рост</small>`;
+    applyAllyImage(ally);
+
+    const teleport = ally.teleport || { state: 'idle', error: '', ttl: null };
     const sent = teleport.state === 'sent';
     el.infoTeleport.disabled = sent || panelTeleportPending || !ally.steamId;
     el.infoTeleport.textContent = 'Телепорт к союзнику';
     if (teleport.state === 'error') {
       el.infoStatus.textContent = teleport.error || 'Не удалось телепортироваться';
       el.infoStatus.classList.add('error');
+      teleportDeadline = 0;
     } else if (sent) {
-      el.infoStatus.textContent = 'Запрос на телепорт отправлен';
       el.infoStatus.classList.remove('error');
+      if (!teleportDeadline) {
+        const ttlMs = Math.max(1, Number(teleport.ttl) || 90) * 1000;
+        const sentAtMs = Number(teleport.sentAt) > 0 ? Number(teleport.sentAt) * 1000 : 0;
+        teleportDeadline = sentAtMs ? sentAtMs + ttlMs : Date.now() + ttlMs;
+      }
     } else if (panelTeleportPending) {
       el.infoStatus.textContent = 'Отправка запроса…';
       el.infoStatus.classList.remove('error');
+      teleportDeadline = 0;
     } else {
       el.infoStatus.textContent = '';
       el.infoStatus.classList.remove('error');
+      teleportDeadline = 0;
     }
+    smoothTick();
   }
 
   /* ------------------------------------------------- save dino / parking */
@@ -612,12 +656,11 @@
 
   function renderParking() {
     const parking = effectiveParking();
-    const allyMode = Boolean(panelSelected && panelSource !== 'self');
     // The backend reports a user cancellation as state=error message="Отменено".
     const cancelled = parking.state === 'error' && /^отмен/i.test((parking.message || '').trim());
     const doneBannerVisible = parking.state === 'done' && !parkingLocalHide;
-    const available = !allyMode && !parkingBusy(parking) && !doneBannerVisible;
-    el.saveBtn.hidden = allyMode;
+    const available = !parkingBusy(parking) && !doneBannerVisible;
+    el.saveBtn.hidden = false;
     el.saveBtn.disabled = !available;
     el.saveBtn.textContent = 'Сохранить динозавра';
 
@@ -690,7 +733,6 @@
 
   function openParkingModal() {
     if (!state.big_map) return;
-    if (panelSelected && panelSource !== 'self') return;
     if (parkingBusy(effectiveParking())) return;
     el.modal.hidden = false;
   }
@@ -712,17 +754,35 @@
     renderParking();
   }
 
-  function tickPanelTimer() {
-    if (!panelSelected) return;
-    const remaining = Math.max(0, Math.ceil((panelDeadline - Date.now()) / 1000));
-    el.infoTimer.textContent = `к своей карточке: ${remaining} с`;
-    if (remaining <= 0) revertToSelf({ sendClear: true });
-  }
-
-  function startPanelTimer() {
-    if (panelTimer) clearInterval(panelTimer);
-    tickPanelTimer();
-    panelTimer = setInterval(tickPanelTimer, 500);
+  // Smooth (100 ms) timer animation: card revert countdown + teleport TTL.
+  function smoothTick() {
+    if (!state.big_map || !panelSelected) return;
+    const now = Date.now();
+    const remaining = Math.max(0, panelDeadline - now);
+    el.allyTimer.textContent = `${(remaining / 1000).toFixed(1)} с`;
+    el.allyTimerBar.style.width = `${Math.max(0, Math.min(100, (remaining / PANEL_TIMEOUT_MS) * 100))}%`;
+    if (remaining <= 0) {
+      revertToSelf({ sendClear: true });
+      return;
+    }
+    const teleport = panelSelected.teleport || {};
+    if (teleport.state === 'sent') {
+      const ttlMs = Math.max(1, Number(teleport.ttl) || 90) * 1000;
+      if (!teleportDeadline) teleportDeadline = now + ttlMs;
+      const tRemaining = Math.max(0, teleportDeadline - now);
+      if (tRemaining > 0) {
+        el.infoStatus.textContent = `Запрос отправлен · ${(tRemaining / 1000).toFixed(1)} с`;
+        el.infoStatus.classList.remove('error');
+        el.teleportBarWrap.hidden = false;
+        el.teleportBar.style.width = `${Math.max(0, Math.min(100, (tRemaining / ttlMs) * 100))}%`;
+      } else {
+        el.infoStatus.textContent = 'Запрос отправлен';
+        el.infoStatus.classList.remove('error');
+        el.teleportBarWrap.hidden = true;
+      }
+    } else {
+      el.teleportBarWrap.hidden = true;
+    }
   }
 
   function showAlly(selected, source) {
@@ -731,17 +791,14 @@
     panelHiddenFor = null;
     panelTeleportPending = false;
     panelDeadline = Date.now() + PANEL_TIMEOUT_MS;
+    teleportDeadline = 0;
     fillInfoCard();
-    startPanelTimer();
   }
 
   function revertToSelf(options) {
     const opts = options || {};
     const was = panelSelected;
-    if (panelTimer) {
-      clearInterval(panelTimer);
-      panelTimer = null;
-    }
+    teleportDeadline = 0;
     panelSelected = null;
     panelSource = 'state';
     panelTeleportPending = false;
@@ -1307,6 +1364,7 @@
   el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
   el.infoTeleport.addEventListener('click', onTeleportClick);
+  el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
   el.saveBtn.addEventListener('click', openParkingModal);
   el.pmCancel.addEventListener('click', closeParkingModal);
   el.pmConfirm.addEventListener('click', confirmParking);
@@ -1336,6 +1394,10 @@
     scheduleBigLayout();
   }).observe(el.slot);
   new ResizeObserver(() => scheduleBigLayout()).observe(el.center);
+  // Smooth client-side timer animation (card revert + teleport request TTL).
+  setInterval(() => {
+    if (state.big_map) smoothTick();
+  }, 100);
   new ResizeObserver(() => scheduleExtraMeasure()).observe(el.slot);
 
   render();
@@ -1357,7 +1419,7 @@
     expirePanel() {
       if (!panelSelected) return;
       panelDeadline = Date.now() - 1;
-      tickPanelTimer();
+      smoothTick();
     }
   };
 })();
