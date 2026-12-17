@@ -14,6 +14,8 @@
  *   - Steam login in its own persistent session (persist:genoma-steam):
  *     opens the OAuth page, watches the genoma.sid cookie and forwards it to
  *     the Python host via the set_cookie command;
+ *   - reset actions (renderer settings): wipe config.json + runtime files, or
+ *     clear the Steam session and live.cookie, then relaunch the app;
  *   - quit when the host stops refreshing the state file (stale guard);
  *   - single instance lock.
  *
@@ -204,8 +206,23 @@ const cmdPath = cli.cmd || path.join(BASE_DIR, 'launcher_cmd.json');
 const previewPath = cli.preview || path.join(BASE_DIR, 'launcher_preview.png');
 const overlayPath = cli.overlay || path.join(BASE_DIR, 'overlay_state.json');
 const geomPath = cli.geom || path.join(BASE_DIR, 'overlay_geom.json');
+const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
 const splashPath = cli.splash || RENDERER_SPLASH;
 const logPath = cli.log || null;
+
+// Reset buttons: files removed by "сбросить настройки" and the settle delay
+// between killing the backend and touching its files.
+const RESET_RUNTIME_FILES = [
+  'launcher_state.json',
+  'launcher_cmd.json',
+  'launcher_preview.png',
+  'overlay_state.json',
+  'overlay_geom.json'
+];
+const RESET_SETTLE_MS = 300;
+const RESET_STEAM_STORAGES = ['cookies', 'localstorage', 'sessionstorage', 'cachestorage', 'indexdb'];
+const RESET_STEAM_STORAGE_FALLBACK = ['cookies', 'localstorage', 'cachestorage', 'indexdb'];
+let resetInProgress = false;
 
 // A Python host that spawned us (dev mode) passes --state/--overlay; it owns
 // the backend, so we never spawn one in that case. The packaged build has no
@@ -1598,7 +1615,7 @@ function createMapWindow(map) {
 
   try {
     target.setMenuBarVisibility(false);
-    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setAlwaysOnTop(true, 'floating');
     // Non-resizable frameless windows get an implicit minimum track size on
     // Windows that would block programmatic shrinking (HUD content height,
     // map resize handle). Clear it so setSize() can go both ways.
@@ -3047,6 +3064,226 @@ function requestClose() {
   setTimeout(hardExit, 1800);
 }
 
+// ------------------------------------------------------------- reset actions
+// Settings buttons in the launcher renderer:
+//   reset-config -> wipe config.json + runtime files, relaunch (Steam session
+//                   is intentionally kept);
+//   reset-steam  -> clear the persist:genoma-steam storage and live.cookie in
+//                   config.json, relaunch (user has to log in again).
+// Both flows terminate the Python backend first so it cannot re-write the
+// files we delete, then wait RESET_SETTLE_MS, do the work and relaunch.
+function resetRuntimePaths() {
+  const targets = new Set();
+  for (const name of RESET_RUNTIME_FILES) targets.add(path.resolve(path.join(BASE_DIR, name)));
+  for (const value of [statePath, cmdPath, previewPath, overlayPath, geomPath]) {
+    if (value) targets.add(path.resolve(value));
+  }
+  return Array.from(targets);
+}
+
+function resetRemoveFiles(paths) {
+  const removed = [];
+  const failed = [];
+  for (const source of paths) {
+    for (const target of [source, source + '.tmp']) {
+      let exists = false;
+      try {
+        exists = fs.existsSync(target);
+      } catch (err) {
+        failed.push({ file: target, error: err && err.message ? err.message : String(err) });
+        continue;
+      }
+      if (!exists) continue;
+      try {
+        fs.rmSync(target, { force: true });
+        removed.push(target);
+      } catch (err) {
+        failed.push({ file: target, error: err && err.message ? err.message : String(err) });
+      }
+    }
+  }
+  log('reset: files removed', { removed, failed });
+  return { removed, failed };
+}
+
+function resetPrepare(kind) {
+  if (resetInProgress) {
+    log('reset ignored: already in progress', { kind });
+    return false;
+  }
+  resetInProgress = true;
+  log('reset started', { kind, baseDir: BASE_DIR });
+  // Freeze everything: no watchers, no splash/login/overlay windows, no backend.
+  shuttingDown = true;
+  stopWatchers();
+  stopOverlayWatcher();
+  if (steamLoginCancel) {
+    try {
+      steamLoginCancel();
+    } catch (err) {
+      /* ignore */
+    }
+  }
+  disposeSplash();
+  closeOverlayWindows();
+  if (win && !win.isDestroyed()) {
+    try {
+      win.hide();
+    } catch (err) {
+      /* ignore */
+    }
+  }
+  // Immediate, non-graceful kill: a graceful quit could flush config.json again.
+  stopBackend(false);
+  return true;
+}
+
+function relaunchAndExit(kind) {
+  const args = process.argv.slice(1);
+  log('reset: relaunching app', { kind, args });
+  let relaunched = false;
+  try {
+    app.relaunch({ args });
+    relaunched = true;
+  } catch (err) {
+    log('reset: app.relaunch failed', err && err.message ? err.message : String(err));
+  }
+  if (!relaunched) {
+    // Fallback so the user is never left without a launcher.
+    try {
+      const env = Object.assign({}, process.env);
+      delete env.ELECTRON_RUN_AS_NODE;
+      const child = spawn(process.execPath, args, {
+        detached: true,
+        stdio: 'ignore',
+        cwd: process.cwd(),
+        env
+      });
+      child.unref();
+      log('reset: fallback spawn', { pid: child.pid || null });
+    } catch (spawnErr) {
+      log('reset: fallback spawn failed', spawnErr && spawnErr.message ? spawnErr.message : String(spawnErr));
+    }
+  }
+  // app.exit skips before-quit/will-quit, so the removed files are not touched
+  // again and windows cannot hold the exit up.
+  setTimeout(() => {
+    try {
+      app.exit(0);
+    } catch (err) {
+      process.exit(0);
+    }
+  }, 60);
+}
+
+function resetConfigAction() {
+  if (!resetPrepare('config')) return { ok: false, busy: true };
+  setTimeout(() => {
+    try {
+      terminateBackend(); // belt and braces in case stopBackend had nothing to kill
+    } catch (err) {
+      /* ignore */
+    }
+    resetRemoveFiles([CONFIG_PATH].concat(resetRuntimePaths()));
+    relaunchAndExit('config');
+  }, RESET_SETTLE_MS);
+  return { ok: true, pending: true };
+}
+
+async function clearSteamSessionData() {
+  try {
+    const partition = session.fromPartition(STEAM_PARTITION);
+    try {
+      await partition.clearStorageData({ storages: RESET_STEAM_STORAGES });
+      log('reset steam: storage cleared', { storages: RESET_STEAM_STORAGES });
+    } catch (err) {
+      log('reset steam: first clear failed, retrying with supported storages', err && err.message ? err.message : String(err));
+      await partition.clearStorageData({ storages: RESET_STEAM_STORAGE_FALLBACK });
+      log('reset steam: storage cleared (fallback list)', { storages: RESET_STEAM_STORAGE_FALLBACK });
+    }
+    try {
+      await partition.cookies.flushStore();
+    } catch (err) {
+      /* not fatal */
+    }
+    try {
+      const remaining = await partition.cookies.get({});
+      log('reset steam: cookies remaining after clear', Array.isArray(remaining) ? remaining.length : null);
+    } catch (err) {
+      /* not fatal */
+    }
+    return { ok: true };
+  } catch (err) {
+    log('reset steam: clearStorageData failed', err && err.message ? err.message : String(err));
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function removeLiveCookieFromConfig() {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(CONFIG_PATH, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      log('reset steam: config.json is missing, nothing to edit');
+      return { ok: true, skipped: true };
+    }
+    log('reset steam: config.json read failed', err && err.message ? err.message : String(err));
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+  let data = null;
+  try {
+    data = JSON.parse(raw);
+  } catch (err) {
+    log('reset steam: config.json is not valid JSON, left untouched', err && err.message ? err.message : String(err));
+    return { ok: false, invalid: true };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    log('reset steam: config.json has unexpected shape, left untouched');
+    return { ok: false, invalid: true };
+  }
+  const live = data.live;
+  let changed = false;
+  if (live && typeof live === 'object' && !Array.isArray(live)
+    && Object.prototype.hasOwnProperty.call(live, 'cookie')) {
+    delete live.cookie; // keep enabled/base_url/interval/ua and all other settings
+    changed = true;
+  }
+  if (!changed) {
+    log('reset steam: live.cookie is already absent');
+    return { ok: true, changed: false };
+  }
+  try {
+    const tmp = CONFIG_PATH + '.tmp';
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    // Same JSON formatting as the Python Config.save(): UTF-8, 2-space indent.
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmp, CONFIG_PATH);
+  } catch (err) {
+    log('reset steam: config.json write failed', err && err.message ? err.message : String(err));
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+  log('reset steam: live.cookie removed from config.json');
+  return { ok: true, changed: true };
+}
+
+function resetSteamAction() {
+  if (!resetPrepare('steam')) return { ok: false, busy: true };
+  setTimeout(async () => {
+    try {
+      terminateBackend();
+    } catch (err) {
+      /* ignore */
+    }
+    const cleared = await clearSteamSessionData();
+    const config = removeLiveCookieFromConfig();
+    log('reset steam: finished', { cleared, config });
+    relaunchAndExit('steam');
+  }, RESET_SETTLE_MS);
+  return { ok: true, pending: true };
+}
+
 // ---------------------------------------------------------------- IPC wiring
 ipcMain.handle('genoma:send', async (_event, cmd, args) => {
   const name = normalizeCommand(cmd);
@@ -3266,6 +3503,24 @@ ipcMain.handle('genoma:steam-login', async () => {
   try {
     return await steamLogin();
   } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('genoma:reset-config', async () => {
+  try {
+    return resetConfigAction();
+  } catch (err) {
+    log('reset config failed', err && err.message ? err.message : String(err));
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('genoma:reset-steam', async () => {
+  try {
+    return resetSteamAction();
+  } catch (err) {
+    log('reset steam failed', err && err.message ? err.message : String(err));
     return { ok: false, error: err && err.message ? err.message : String(err) };
   }
 });

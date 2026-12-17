@@ -460,7 +460,7 @@ body {
   display: none;
   background:
     radial-gradient(circle at 50% 40%, rgba(48, 30, 78, 0.30), transparent 64%),
-    #05040a;
+    rgba(3, 2, 7, 0.72);
 }
 
 body.big-map-active .big-backdrop {

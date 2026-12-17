@@ -93,6 +93,8 @@
   let capturing = null;
   let loginPending = false;
   let loginPendingTimer = null;
+  let settingsOpen = false;
+  let settingsBusy = false;
   let previewUrl = null;
   let updateInfo = { phase: "idle", latest: "", url: "", current: "", error: "" };
   const pending = new Map();
@@ -833,6 +835,67 @@
       });
   }
 
+  function setSettingsStatus(text, tone) {
+    const status = $("#settings-status");
+    if (!status) return;
+    status.textContent = text;
+    status.className = "settings-status" + (tone ? " " + tone : "");
+  }
+
+  function setSettingsBusy(busy) {
+    settingsBusy = busy;
+    $$("#settings-modal .settings-action").forEach((btn) => {
+      btn.disabled = busy;
+    });
+  }
+
+  function openSettings() {
+    settingsOpen = true;
+    const modal = $("#settings-modal");
+    if (modal) {
+      modal.classList.add("open");
+      modal.setAttribute("aria-hidden", "false");
+    }
+    setSettingsStatus("", "");
+  }
+
+  function closeSettings() {
+    settingsOpen = false;
+    const modal = $("#settings-modal");
+    if (modal) {
+      modal.classList.remove("open");
+      modal.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  async function runReset(kind) {
+    if (settingsBusy) return;
+    const isConfig = kind === "config";
+    const message = isConfig
+      ? "Сбросить конфиг? Приложение перезапустится."
+      : "Сбросить вход в Steam? Сохранённая сессия и cookie будут удалены.";
+    let confirmed = false;
+    try { confirmed = window.confirm(message); } catch (err) { confirmed = false; }
+    if (!confirmed) return;
+    const bridge = window.genoma;
+    const method = isConfig ? "resetConfig" : "resetSteam";
+    if (!bridge || typeof bridge[method] !== "function") {
+      setSettingsStatus("Сброс недоступен", "error");
+      return;
+    }
+    setSettingsBusy(true);
+    setSettingsStatus(isConfig ? "Сбрасываем конфиг…" : "Сбрасываем вход в Steam…", "busy");
+    try {
+      const result = await Promise.resolve(bridge[method]());
+      if (result && result.ok === false) throw new Error(result.error || "reset failed");
+      setSettingsStatus(isConfig ? "Конфиг сброшен" : "Вход в Steam сброшен", "ok");
+    } catch (err) {
+      setSettingsStatus("Не удалось выполнить сброс", "error");
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
+
   function handleAction(el) {
     const action = el.dataset.action;
     switch (action) {
@@ -846,6 +909,18 @@
         if (api && typeof api.minimize === "function") {
           try { api.minimize(); } catch (err) { /* ignore */ }
         }
+        break;
+      case "settings":
+        openSettings();
+        break;
+      case "settings_close":
+        closeSettings();
+        break;
+      case "reset_config":
+        runReset("config");
+        break;
+      case "reset_steam":
+        runReset("steam");
         break;
       case "quit":
         send("quit", {});
@@ -1133,6 +1208,10 @@
     handleAction(el);
   });
 
+  document.addEventListener("click", (event) => {
+    if (event.target && event.target.id === "settings-modal") closeSettings();
+  });
+
   document.addEventListener("input", (event) => {
     const input = event.target;
     if (!input.matches('input[type="range"]')) return;
@@ -1143,6 +1222,11 @@
   document.addEventListener("keydown", (event) => {
     if (event.target.closest && (event.target.closest(".edit-input")
         || event.target.closest(".hex-input"))) {
+      return;
+    }
+    if (settingsOpen && event.key === "Escape") {
+      event.preventDefault();
+      closeSettings();
       return;
     }
     if (capturing) {

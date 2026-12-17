@@ -11,6 +11,10 @@
  *   quit()        -> ask the Python host to quit, then close
  *   steamLogin()  -> Promise<{ok:true}|{ok:false,cancelled:true}|{ok:false,error}>
  *                    opens the Steam OAuth window in its own session
+ *   resetConfig() -> Promise<{ok:true,pending}|{ok:false,...}>
+ *                    kill backend, delete config.json + runtime files, relaunch
+ *   resetSteam()  -> Promise<{ok:true,pending}|{ok:false,...}>
+ *                    clear Steam session + live.cookie, relaunch
  *   platform      -> process.platform
  *
  * Overlay windows (electron/overlay/*) use the same bridge plus window.genoma.overlay:
@@ -89,6 +93,14 @@ contextBridge.exposeInMainWorld('genoma', {
 
   steamLogin() {
     return ipcRenderer.invoke('genoma:steam-login');
+  },
+
+  resetConfig() {
+    return ipcRenderer.invoke('genoma:reset-config');
+  },
+
+  resetSteam() {
+    return ipcRenderer.invoke('genoma:reset-steam');
   },
 
   overlay: {
