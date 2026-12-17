@@ -653,7 +653,7 @@ body.big-map-active .big-hint {
 
 .ally-panel {
   position: fixed;
-  right: 20px;
+  left: 20px;
   top: 50%;
   transform: translateY(-50%);
   z-index: 6;
