@@ -93,6 +93,32 @@
     infoTeleport: document.getElementById('info-teleport'),
     infoStatus: document.getElementById('info-status'),
     exitBtn: document.getElementById('exit-big-map'),
+    parkedBlock: document.getElementById('parked-block'),
+    parkedCount: document.getElementById('parked-count'),
+    parkedStatus: document.getElementById('parked-status'),
+    parkedList: document.getElementById('parked-list'),
+    parkedDetails: document.getElementById('parked-details'),
+    parkedImg: document.getElementById('parked-img'),
+    parkedFallback: document.getElementById('parked-fallback'),
+    parkedFallbackLabel: document.getElementById('parked-fallback-label'),
+    parkedName: document.getElementById('parked-name'),
+    parkedSpecies: document.getElementById('parked-species'),
+    parkedKind: document.getElementById('parked-kind'),
+    parkedGrow: document.getElementById('parked-grow'),
+    parkedPrime: document.getElementById('parked-prime'),
+    parkedRebirths: document.getElementById('parked-rebirths'),
+    parkedMutCount: document.getElementById('parked-mut-count'),
+    parkedMutations: document.getElementById('parked-mutations'),
+    parkedSlot: document.getElementById('parked-slot'),
+    parkedLocation: document.getElementById('parked-location'),
+    parkedLoad: document.getElementById('parked-load'),
+    parkedAction: document.getElementById('parked-action'),
+    toggleParked: document.getElementById('toggle-parked'),
+    loadModal: document.getElementById('load-modal'),
+    lmTitle: document.getElementById('lm-title'),
+    lmText: document.getElementById('lm-text'),
+    lmCancel: document.getElementById('lm-cancel'),
+    lmConfirm: document.getElementById('lm-confirm'),
     parking: document.getElementById('parking'),
     parkingTitle: document.getElementById('parking-title'),
     parkingSeconds: document.getElementById('parking-seconds'),
@@ -138,6 +164,8 @@
   let parkingLocalHide = false; // done banner auto-hidden after ~5 s
   let parkingHideTimer = null;
   let teleportDeadline = 0; // smooth "запрос отправлен" TTL countdown
+  let parkedSelectedId = ''; // selected saved-dino slot in parked mode
+  let loadModalItem = null; // parked item awaiting load confirmation
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -213,6 +241,9 @@
       selected: normalizeSelected(source.selected),
       self: normalizeSelfClient(source.self),
       parking: normalizeParkingClient(source.parking),
+      parked_mode: source.parked_mode === true,
+      parked: normalizeParkedClient(source.parked),
+      parked_markers: normalizeParkedMarkersClient(source.parked_markers),
       markers: (Array.isArray(source.markers) ? source.markers : []).map((marker) => {
         const item = marker && typeof marker === 'object' ? marker : {};
         return Object.assign({}, item, {
@@ -265,6 +296,64 @@
       kind: typeof raw.kind === 'string' ? raw.kind : 'unknown',
       vitals: raw.vitals && typeof raw.vitals === 'object' ? raw.vitals : null
     };
+  }
+
+  function normalizeParkedClient(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const action = source.action && typeof source.action === 'object' ? source.action : {};
+    const actionStates = ['idle', 'loading', 'done', 'error'];
+    const items = Array.isArray(source.items) ? source.items : [];
+    return {
+      available: source.available === true,
+      loading: source.loading === true,
+      error: typeof source.error === 'string' ? source.error : '',
+      action: {
+        state: actionStates.includes(String(action.state)) ? String(action.state) : 'idle',
+        message: typeof action.message === 'string' ? action.message : ''
+      },
+      items: items.map((item) => {
+        const value = item && typeof item === 'object' ? item : {};
+        return {
+          id: value.id !== undefined && value.id !== null ? String(value.id) : '',
+          dino: typeof value.dino === 'string' ? value.dino : '',
+          dinoClass: typeof value.dinoClass === 'string' ? value.dinoClass : '',
+          species: typeof value.species === 'string' ? value.species : '',
+          kind: typeof value.kind === 'string' ? value.kind : 'unknown',
+          grow: value.grow === null || value.grow === undefined || !Number.isFinite(Number(value.grow))
+            ? null : Math.round(Number(value.grow)),
+          prime: value.prime === true,
+          rebirths: Number.isFinite(Number(value.rebirths)) ? Math.max(0, Math.round(Number(value.rebirths))) : 0,
+          mutations: Array.isArray(value.mutations)
+            ? value.mutations.map((m) => String(m)).filter(Boolean) : [],
+          slotName: typeof value.slotName === 'string' ? value.slotName : '',
+          dinoLabel: typeof value.dinoLabel === 'string' ? value.dinoLabel : '',
+          locked: value.locked === true,
+          lockReason: typeof value.lockReason === 'string' ? value.lockReason : '',
+          fx: Number.isFinite(Number(value.fx)) ? Number(value.fx) : null,
+          fy: Number.isFinite(Number(value.fy)) ? Number(value.fy) : null,
+          has_location: value.has_location === true,
+          wx: Number.isFinite(Number(value.wx)) ? Number(value.wx) : null,
+          wy: Number.isFinite(Number(value.wy)) ? Number(value.wy) : null
+        };
+      })
+    };
+  }
+
+  function normalizeParkedMarkersClient(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((marker) => {
+      const value = marker && typeof marker === 'object' ? marker : {};
+      return {
+        id: value.id !== undefined && value.id !== null ? String(value.id) : '',
+        fx: Number(value.fx),
+        fy: Number(value.fy),
+        dino: typeof value.dino === 'string' ? value.dino : '',
+        grow: value.grow === null || value.grow === undefined || !Number.isFinite(Number(value.grow))
+          ? null : Math.round(Number(value.grow)),
+        rebirths: Number.isFinite(Number(value.rebirths)) ? Math.max(0, Math.round(Number(value.rebirths))) : 0,
+        kind: typeof value.kind === 'string' ? value.kind : 'unknown'
+      };
+    });
   }
 
   function normalizeParkingClient(raw) {
@@ -354,22 +443,25 @@
   function renderMarkers(view) {
     const alive = new Set();
     const radius = markerSize(view.zoom);
-    for (let index = 0; index < state.markers.length; index += 1) {
-      const marker = state.markers[index] || {};
-      const id = `${index}:${marker.name || ''}`;
+    const markers = activeMarkers();
+    for (let index = 0; index < markers.length; index += 1) {
+      const marker = markers[index] || {};
+      const id = marker.parked ? `p:${marker.id}` : `${index}:${marker.name || ''}`;
       alive.add(id);
       let node = markerNodes.get(id);
       if (!node) {
         node = document.createElement('div');
-        node.className = 'marker' + (marker.self ? ' self' : '');
+        node.className = 'marker' + (marker.self ? ' self' : '') + (marker.parked ? ' parked' : '');
         node.dataset.index = String(index);
         markerNodes.set(id, node);
         el.markers.appendChild(node);
       }
-      const color = marker.self ? '#40d8f0' : (marker.color || '#8ef07a');
+      node.classList.toggle('parked', marker.parked === true);
+      const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
       node.style.setProperty('--mc', color);
       node.style.setProperty('--ms', (marker.self ? radius + 3 : radius) + 'px');
       node.dataset.steamId = marker.steamId || '';
+      node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
       node.dataset.kind = marker.kind || 'unknown';
       node.classList.toggle('kind-carnivore', marker.kind === 'carnivore');
       node.classList.toggle('kind-herbivore', marker.kind === 'herbivore');
@@ -387,6 +479,34 @@
       node.remove();
       markerNodes.delete(id);
     }
+  }
+
+  // In parked mode the map shows only parked (white) dinos + the self marker;
+  // ally markers/labels are hidden entirely.
+  function activeMarkers() {
+    if (state.big_map && state.parked_mode === true) {
+      const list = [];
+      const self = state.markers.find((marker) => marker.self);
+      if (self) list.push(self);
+      for (const marker of state.parked_markers) {
+        if (!Number.isFinite(Number(marker.fx)) || !Number.isFinite(Number(marker.fy))) continue;
+        list.push({
+          fx: marker.fx,
+          fy: marker.fy,
+          name: marker.dino || '?',
+          dino: marker.dino || '',
+          grow: marker.grow,
+          self: false,
+          kind: marker.kind || 'unknown',
+          parked: true,
+          id: marker.id,
+          rebirths: marker.rebirths || 0,
+          steamId: ''
+        });
+      }
+      return list;
+    }
+    return state.markers;
   }
 
   function bindMarkerHover() {
@@ -574,9 +694,16 @@
   function fillInfoCard() {
     renderParking();
     const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
+    const parkedMode = state.parked_mode === true;
+    el.toggleParked.classList.toggle('on', parkedMode);
+    if (!parkedMode) {
+      parkedSelectedId = '';
+      parkedListKey = '';
+      if (!el.loadModal.hidden) closeLoadModal();
+    }
     const own = selfCardData();
-    el.infoMode.textContent = ally ? 'СОЮЗНИК' : 'ВЫ';
-    el.infoMode.classList.toggle('ally', Boolean(ally));
+    el.infoMode.textContent = parkedMode ? 'СПИСОК' : (ally ? 'СОЮЗНИК' : 'ВЫ');
+    el.infoMode.classList.toggle('ally', Boolean(ally) && !parkedMode);
 
     // Own character block is ALWAYS rendered from map.self (own vitals, never
     // overwritten by the ally's empty vitals).
@@ -590,6 +717,16 @@
       : `${Math.round(own.growth)}% <small>рост</small>`;
     applyInfoImage(own);
     renderVitals(own.vitals);
+
+    if (parkedMode) {
+      el.allyBlock.hidden = true;
+      el.allyHint.hidden = true;
+      el.teleportBarWrap.hidden = true;
+      el.parkedBlock.hidden = false;
+      renderParkedBlock();
+      return;
+    }
+    el.parkedBlock.hidden = true;
 
     if (!ally) {
       el.allyBlock.hidden = true;
@@ -636,6 +773,232 @@
       teleportDeadline = 0;
     }
     smoothTick();
+  }
+
+  /* ------------------------------------------------- parked / saved dinos */
+
+  let parkedListKey = '';
+
+  function dinoImageUrl(species) {
+    return `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
+  }
+
+  function parkedImageSpecies(item) {
+    const direct = typeof item.species === 'string' ? item.species.trim().toLowerCase() : '';
+    if (direct) return direct.replace(/[^a-z0-9_]+/g, '');
+    const cls = typeof item.dinoClass === 'string' ? item.dinoClass.toLowerCase() : '';
+    return cls.replace(/[^a-z0-9_]+/g, '');
+  }
+
+  function kindOf(item) {
+    return item && item.kind && KIND_LABELS[item.kind] ? item.kind : 'unknown';
+  }
+
+  function applyParkedDetailsImage(item) {
+    const species = parkedImageSpecies(item);
+    const kind = kindOf(item);
+    el.parkedFallback.dataset.kind = kind;
+    el.parkedFallbackLabel.textContent = (item.dino || item.dinoLabel || '?').slice(0, 1).toUpperCase();
+    if (!species) {
+      el.parkedImg.hidden = true;
+      el.parkedFallback.hidden = false;
+      return;
+    }
+    el.parkedImg.onload = () => {
+      el.parkedImg.hidden = false;
+      el.parkedFallback.hidden = true;
+    };
+    el.parkedImg.onerror = () => {
+      el.parkedImg.hidden = true;
+      el.parkedFallback.hidden = false;
+    };
+    el.parkedImg.src = dinoImageUrl(species);
+  }
+
+  function rebuildParkedList(items) {
+    el.parkedList.innerHTML = '';
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'parked-row' + (item.id === parkedSelectedId ? ' active' : '');
+      row.dataset.parkedId = item.id;
+
+      const thumb = document.createElement('div');
+      thumb.className = 'parked-thumb kind-' + kindOf(item);
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      const fallback = document.createElement('div');
+      fallback.className = 'thumb-fb';
+      fallback.textContent = (item.dino || item.dinoLabel || '?').slice(0, 1).toUpperCase();
+      const species = parkedImageSpecies(item);
+      if (species) {
+        img.src = dinoImageUrl(species);
+        img.onerror = () => {
+          img.style.display = 'none';
+          fallback.style.display = 'flex';
+        };
+        fallback.style.display = 'none';
+      } else {
+        img.style.display = 'none';
+        fallback.style.display = 'flex';
+      }
+      thumb.appendChild(img);
+      thumb.appendChild(fallback);
+
+      const main = document.createElement('div');
+      main.className = 'parked-row-main';
+      const name = document.createElement('div');
+      name.className = 'parked-row-name';
+      name.textContent = item.dinoLabel || item.dino || '—';
+      const sub = document.createElement('div');
+      sub.className = 'parked-row-sub';
+      const grow = document.createElement('span');
+      grow.textContent = item.grow === null ? '—' : item.grow + '%';
+      sub.appendChild(grow);
+      if (item.prime) {
+        const star = document.createElement('span');
+        star.className = 'star';
+        star.textContent = '★ прайм';
+        sub.appendChild(star);
+      }
+      if (item.rebirths) {
+        const rb = document.createElement('span');
+        rb.textContent = '↻' + item.rebirths;
+        sub.appendChild(rb);
+      }
+      if (item.mutations.length) {
+        const mut = document.createElement('span');
+        mut.textContent = '✦' + item.mutations.length;
+        sub.appendChild(mut);
+      }
+      main.appendChild(name);
+      main.appendChild(sub);
+      row.appendChild(thumb);
+      row.appendChild(main);
+      if (item.locked) {
+        const lock = document.createElement('span');
+        lock.className = 'parked-row-lock';
+        lock.textContent = '🔒';
+        lock.title = item.lockReason || 'Недоступен';
+        row.appendChild(lock);
+      }
+      row.addEventListener('click', () => selectParked(item.id));
+      el.parkedList.appendChild(row);
+    }
+  }
+
+  function fillParkedDetails(item, parked) {
+    el.parkedName.textContent = item.dinoLabel || item.dino || '—';
+    el.parkedSpecies.textContent = item.species || item.dinoClass || '—';
+    el.parkedKind.textContent = KIND_LABELS[kindOf(item)];
+    el.parkedGrow.textContent = item.grow === null ? '—' : item.grow + '%';
+    el.parkedPrime.textContent = item.prime ? '★' : '—';
+    el.parkedRebirths.textContent = String(item.rebirths || 0);
+    el.parkedMutCount.textContent = String(item.mutations.length);
+    el.parkedMutations.innerHTML = item.mutations.length
+      ? item.mutations.map((mutation) => `<span class="mut-chip">${escapeHtml(mutation)}</span>`).join('')
+      : '—';
+    el.parkedSlot.textContent = item.slotName || '—';
+    el.parkedLocation.textContent = item.has_location && item.fx !== null && item.fy !== null
+      ? `на карте · ${Math.round(item.fx * 100)}% / ${Math.round(item.fy * 100)}%`
+      : (item.has_location ? 'на карте' : '—');
+    applyParkedDetailsImage(item);
+
+    const action = parked.action || { state: 'idle', message: '' };
+    const loading = action.state === 'loading' || parked.loading === true;
+    el.parkedLoad.disabled = item.locked === true || loading || !item.id;
+    el.parkedLoad.textContent = item.locked ? 'Недоступен' : (loading ? 'Загрузка…' : 'Загрузить в игру');
+    el.parkedAction.classList.remove('error');
+    if (item.locked) {
+      el.parkedAction.textContent = item.lockReason || 'Загрузка недоступна';
+      el.parkedAction.classList.add('error');
+    } else if (action.state === 'error') {
+      el.parkedAction.textContent = action.message || parked.error || 'Ошибка загрузки';
+      el.parkedAction.classList.add('error');
+    } else if (action.state === 'done') {
+      el.parkedAction.textContent = action.message || 'Дино загружен';
+    } else if (loading) {
+      el.parkedAction.textContent = parked.loading ? 'Загрузка списка…' : 'Загрузка…';
+    } else if (parked.error) {
+      el.parkedAction.textContent = parked.error;
+      el.parkedAction.classList.add('error');
+    } else {
+      el.parkedAction.textContent = '';
+    }
+  }
+
+  function renderParkedBlock() {
+    const parked = state.parked || {
+      available: false, loading: false, error: '', action: { state: 'idle', message: '' }, items: []
+    };
+    const items = Array.isArray(parked.items) ? parked.items : [];
+    el.parkedCount.textContent = String(items.length);
+
+    let statusText = '';
+    let statusClass = 'parked-status';
+    if (parked.error) {
+      statusText = parked.error;
+      statusClass += ' error';
+    } else if (parked.loading) {
+      statusText = 'Загрузка списка…';
+    } else if (!parked.available || !items.length) {
+      statusText = 'Нет сохранённых динозавров';
+    }
+    el.parkedStatus.hidden = !statusText;
+    if (statusText) {
+      el.parkedStatus.className = statusClass;
+      el.parkedStatus.textContent = statusText;
+    }
+
+    if (parkedSelectedId && !items.some((item) => item.id === parkedSelectedId)) parkedSelectedId = '';
+    if (!parkedSelectedId && items.length) parkedSelectedId = items[0].id;
+    const selected = items.find((item) => item.id === parkedSelectedId) || null;
+
+    const listKey = items.map((item) => [item.id, item.dino, item.dinoLabel, item.grow, item.prime,
+      item.rebirths, item.mutations.length, item.locked].join(':')).join('|')
+      + '#' + parkedSelectedId + '#' + items.length;
+    if (listKey !== parkedListKey) {
+      parkedListKey = listKey;
+      rebuildParkedList(items);
+    }
+
+    if (!selected) {
+      el.parkedDetails.hidden = true;
+      return;
+    }
+    el.parkedDetails.hidden = false;
+    fillParkedDetails(selected, parked);
+  }
+
+  function selectParked(id) {
+    if (!id) return;
+    parkedSelectedId = String(id);
+    parkedListKey = '';
+    fillInfoCard();
+    const row = el.parkedList.querySelector(`[data-parked-id="${String(id).replace(/"/g, '')}"]`);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openLoadModal() {
+    const items = (state.parked && state.parked.items) || [];
+    const item = items.find((entry) => entry.id === parkedSelectedId);
+    if (!item || item.locked) return;
+    loadModalItem = item;
+    el.lmTitle.textContent = `Загрузить ${item.dinoLabel || item.dino || 'динозавра'} в игру?`;
+    el.lmText.textContent = 'Текущий динозавр будет убран в меню выбора.';
+    el.loadModal.hidden = false;
+  }
+
+  function closeLoadModal() {
+    el.loadModal.hidden = true;
+    loadModalItem = null;
+  }
+
+  function confirmLoadParked() {
+    const item = loadModalItem;
+    closeLoadModal();
+    if (!item) return;
+    sendCommand('load_parked', { id: item.id });
   }
 
   /* ------------------------------------------------- save dino / parking */
@@ -843,10 +1206,14 @@
     if (!node) return;
     event.preventDefault();
     event.stopPropagation();
-    const marker = state.markers[Number(node.dataset.index)];
+    const marker = activeMarkers()[Number(node.dataset.index)];
     if (!marker) return;
     if (marker.self) {
       revertToSelf({ sendClear: true });
+      return;
+    }
+    if (marker.parked) {
+      if (marker.id) selectParked(marker.id);
       return;
     }
     if (marker.steamId) selectAlly(marker.steamId);
@@ -871,8 +1238,8 @@
 
   function buildMarkerGroups(view) {
     const allies = [];
-    state.markers.forEach((marker) => {
-      if (marker.self || !marker.steamId) return;
+    activeMarkers().forEach((marker) => {
+      if (marker.self || (!marker.steamId && !marker.parked)) return;
       const pos = markerScreenPos(marker, view);
       if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
       if (pos.x < -10 || pos.y < -10 || pos.x > view.size + 10 || pos.y > view.size + 10) return;
@@ -904,7 +1271,9 @@
     }
     const key = [
       Math.round(view.size), view.left.toFixed(4), view.top.toFixed(4), view.zoom.toFixed(3),
-      state.markers.map((marker) => `${marker.self ? 's' : 'a'}:${marker.steamId}:${marker.name}:${marker.dino}:${marker.fx}:${marker.fy}`).join('|')
+      activeMarkers().map((marker) => `${marker.self ? 's' : (marker.parked ? 'p' : 'a')}:`
+        + `${marker.steamId || ''}:${marker.id || ''}:${marker.name}:${marker.dino}:${marker.grow}:`
+        + `${marker.rebirths || 0}:${marker.fx}:${marker.fy}`).join('|')
     ].join('#');
     if (key === labelsKey && el.labels.childElementCount) return;
     labelsKey = key;
@@ -933,27 +1302,44 @@
     for (const group of buildMarkerGroups(view)) {
       const node = document.createElement('div');
       const multi = group.items.length > 1;
-      node.className = 'mlabel' + (multi ? ' multi' : '');
+      const parked = group.items[0].marker.parked === true;
+      node.className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '');
       node.dataset.steamId = group.items[0].marker.steamId || '';
+      node.dataset.parkedId = parked ? (group.items[0].marker.id || '') : '';
       if (multi) {
         node.innerHTML = group.items.slice(0, 6).map((item) => (
-          `<div class="ml-row" data-steam-id="${escapeHtml(item.marker.steamId || '')}">`
-          + `<div class="ml-name">${escapeHtml(item.marker.name || '—')}</div>`
-          + `<div class="ml-dino">${escapeHtml(item.marker.dino || '')}</div></div>`
+          `<div class="ml-row" data-steam-id="${escapeHtml(item.marker.steamId || '')}"`
+          + ` data-parked-id="${escapeHtml(item.marker.parked ? (item.marker.id || '') : '')}">`
+          + `<div class="ml-name">${escapeHtml(item.marker.parked ? (item.marker.dino || '—') : (item.marker.name || '—'))}</div>`
+          + `<div class="ml-dino">${escapeHtml(item.marker.parked
+            ? `${item.marker.grow === null || item.marker.grow === undefined ? '—' : item.marker.grow + '%'}`
+              + `${item.marker.rebirths ? ' · ↻' + item.marker.rebirths : ''}`
+            : (item.marker.dino || ''))}</div></div>`
         )).join('');
         node.addEventListener('click', (event) => {
           event.stopPropagation();
           const row = event.target.closest ? event.target.closest('.ml-row') : null;
+          if (parked) {
+            const parkedId = (row && row.dataset.parkedId) || node.dataset.parkedId;
+            if (parkedId) selectParked(parkedId);
+            return;
+          }
           const steamId = (row && row.dataset.steamId) || node.dataset.steamId;
           if (steamId) selectAlly(steamId);
         });
       } else {
         const marker = group.items[0].marker;
-        node.innerHTML = `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
-          + `<div class="ml-dino">${escapeHtml(marker.dino || '')}</div>`;
+        node.innerHTML = parked
+          ? `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
+            + `<div class="ml-dino">${marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%'}`
+            + `${marker.rebirths ? ' · ↻' + marker.rebirths : ''}</div>`
+          : `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
+            + `<div class="ml-dino">${escapeHtml(marker.dino || '')}</div>`;
         node.addEventListener('click', (event) => {
           event.stopPropagation();
-          if (marker.steamId) selectAlly(marker.steamId);
+          if (parked) {
+            if (marker.id) selectParked(marker.id);
+          } else if (marker.steamId) selectAlly(marker.steamId);
         });
       }
       node.addEventListener('mousedown', (event) => event.stopPropagation());
@@ -1365,6 +1751,16 @@
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
   el.infoTeleport.addEventListener('click', onTeleportClick);
   el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
+  el.toggleParked.addEventListener('click', () => {
+    closeLoadModal();
+    sendCommand('set_parked_mode', { value: state.parked_mode !== true });
+  });
+  el.parkedLoad.addEventListener('click', openLoadModal);
+  el.lmCancel.addEventListener('click', closeLoadModal);
+  el.lmConfirm.addEventListener('click', confirmLoadParked);
+  el.loadModal.addEventListener('click', (event) => {
+    if (event.target === el.loadModal) closeLoadModal();
+  });
   el.saveBtn.addEventListener('click', openParkingModal);
   el.pmCancel.addEventListener('click', closeParkingModal);
   el.pmConfirm.addEventListener('click', confirmParking);
@@ -1374,9 +1770,14 @@
     if (event.target === el.modal) closeParkingModal();
   });
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !el.modal.hidden) {
-      event.preventDefault();
-      closeParkingModal();
+    if (event.key === 'Escape') {
+      if (!el.loadModal.hidden) {
+        event.preventDefault();
+        closeLoadModal();
+      } else if (!el.modal.hidden) {
+        event.preventDefault();
+        closeParkingModal();
+      }
     }
   });
   el.view.addEventListener('mousedown', onPanDown);

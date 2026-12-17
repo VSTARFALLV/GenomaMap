@@ -16,6 +16,47 @@
         <span id="info-mode" class="info-mode">ВЫ</span>
       </div>
 
+      <div id="parked-block" class="parked-block" hidden>
+        <div class="parked-head">
+          <span class="ally-flag">СОХРАНЁННЫЕ ДИНО</span>
+          <span id="parked-count" class="parked-count">0</span>
+        </div>
+        <div id="parked-status" class="parked-status" hidden></div>
+        <div id="parked-list" class="parked-list"></div>
+        <div id="parked-details" class="parked-details" hidden>
+          <div class="parked-details-top">
+            <div class="parked-media">
+              <img id="parked-img" class="parked-img" alt="" hidden>
+              <div id="parked-fallback" class="parked-fallback" data-kind="unknown">
+                <svg class="sil sil-carn" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 34c6-3 9-9 9-15 0-3 2-5 5-5h9l4-5 7 2 3 6 8 3c4 2 6 5 6 9 0 6-5 9-11 9h-7l-6 6-3-6H17l-5 6-2-6-4-4z"/></svg>
+                <svg class="sil sil-herb" viewBox="0 0 64 48" aria-hidden="true"><path d="M8 36c4-4 8-8 9-14 1-5 4-8 9-8 4 0 7 2 8 5l9 1c5 1 9 5 9 10 0 5-4 8-9 8h-6l-3 7-4-7H20l-5 6-2-8H8z"/></svg>
+                <svg class="sil sil-omni" viewBox="0 0 64 48" aria-hidden="true"><path d="M7 35c5-4 8-9 8-15 0-4 3-7 7-7h7l5-4 6 3 2 6 9 2c5 2 8 6 8 10 0 5-4 8-9 8h-8l-5 7-3-7H18l-4 6-3-7-4-2z"/></svg>
+                <div class="info-fallback-label" id="parked-fallback-label">?</div>
+              </div>
+            </div>
+            <div class="parked-id">
+              <div id="parked-name" class="parked-name">—</div>
+              <div id="parked-species" class="parked-species">—</div>
+              <div id="parked-kind" class="parked-kind">—</div>
+            </div>
+          </div>
+          <div class="parked-stats">
+            <div class="ps-item"><b id="parked-grow">—</b><span>рост</span></div>
+            <div class="ps-item"><b id="parked-prime">—</b><span>прайм</span></div>
+            <div class="ps-item"><b id="parked-rebirths">0</b><span>перерождения</span></div>
+            <div class="ps-item"><b id="parked-mut-count">0</b><span>мутации</span></div>
+          </div>
+          <div class="parked-muts-box">
+            <span class="as-label">Мутации</span>
+            <div id="parked-mutations" class="parked-mutations">—</div>
+          </div>
+          <div class="parked-line"><span class="as-label">Слот</span><b id="parked-slot">—</b></div>
+          <div class="parked-line"><span class="as-label">Локация</span><span id="parked-location">—</span></div>
+          <button id="parked-load" class="info-teleport parked-load" type="button">Загрузить в игру</button>
+          <div id="parked-action" class="parked-action"></div>
+        </div>
+      </div>
+
       <div id="ally-block" class="ally-block" hidden>
         <div class="ally-head">
           <span class="ally-flag">СОЮЗНИК</span>
@@ -117,6 +158,11 @@
         </div>
       </div>
 
+      <button id="toggle-parked" class="load-parked" type="button">
+        <span class="load-parked-dot"></span>
+        <span class="load-parked-label">Загрузить динозавров</span>
+      </button>
+
       <button id="exit-big-map" class="exit-big" type="button">
         <span>ВЫХОД</span><b class="set-key" id="set-close-key">[M]</b>
       </button>
@@ -131,6 +177,17 @@
       <div class="pm-actions">
         <button id="pm-cancel" class="pm-btn ghost" type="button">Отмена</button>
         <button id="pm-confirm" class="pm-btn primary" type="button">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="load-modal" class="parking-modal" hidden>
+    <div class="parking-modal-card" role="dialog" aria-modal="true" aria-labelledby="lm-title">
+      <div class="pm-title" id="lm-title">Загрузить динозавра в игру?</div>
+      <div class="pm-text" id="lm-text">Текущий динозавр будет убран в меню выбора.</div>
+      <div class="pm-actions">
+        <button id="lm-cancel" class="pm-btn ghost" type="button">Отмена</button>
+        <button id="lm-confirm" class="pm-btn primary" type="button">Загрузить</button>
       </div>
     </div>
   </div>

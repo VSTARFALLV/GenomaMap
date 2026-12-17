@@ -1474,6 +1474,90 @@ function normalizeParking(raw) {
   };
 }
 
+const PARKED_ACTIONS = new Set(['idle', 'loading', 'done', 'error']);
+
+function normalizeMutationName(value) {
+  if (typeof value === 'string') return value.slice(0, 80);
+  if (value && typeof value === 'object') {
+    const name = value.name || value.title || value.label || value.displayName;
+    if (typeof name === 'string') return name.slice(0, 80);
+  }
+  return '';
+}
+
+function normalizeParkedItem(raw) {
+  const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const growValue = item.grow !== null && item.grow !== undefined ? Number(item.grow) : NaN;
+  const rebirths = Number.isFinite(Number(item.rebirths)) ? Math.max(0, Math.round(Number(item.rebirths))) : 0;
+  const primeValue = item.prime === true
+    ? true
+    : (Number.isFinite(Number(item.prime)) && Number(item.prime) > 0
+      ? Math.round(Number(item.prime))
+      : false);
+  const mutations = Array.isArray(item.mutations)
+    ? item.mutations.map(normalizeMutationName).filter(Boolean).slice(0, 24)
+    : [];
+  const fx = Number(item.fx);
+  const fy = Number(item.fy);
+  return {
+    id: typeof item.id === 'string' ? item.id.slice(0, 64) : String(item.id !== undefined ? item.id : '').slice(0, 64),
+    dino: typeof item.dino === 'string' ? item.dino.slice(0, 80) : '',
+    dinoClass: typeof item.dinoClass === 'string' ? item.dinoClass.slice(0, 80) : '',
+    species: typeof item.species === 'string'
+      ? item.species.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '')
+      : '',
+    kind: normalizeDinoKind(item.kind_long !== undefined ? item.kind_long : item.kind),
+    grow: Number.isFinite(growValue) ? Math.round(clampNumber(growValue, 0, 100)) : null,
+    prime: primeValue,
+    rebirths,
+    mutations,
+    slotName: typeof item.slotName === 'string' ? item.slotName.slice(0, 80) : '',
+    dinoLabel: typeof item.dinoLabel === 'string' ? item.dinoLabel.slice(0, 80) : '',
+    locked: item.locked === true,
+    lockReason: typeof item.lockReason === 'string' ? item.lockReason.slice(0, 160) : '',
+    fx: Number.isFinite(fx) ? clampNumber(fx, -1, 2) : null,
+    fy: Number.isFinite(fy) ? clampNumber(fy, -1, 2) : null,
+    has_location: item.has_location === true,
+    wx: Number.isFinite(Number(item.wx)) ? Number(item.wx) : null,
+    wy: Number.isFinite(Number(item.wy)) ? Number(item.wy) : null
+  };
+}
+
+function normalizeParked(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const action = source.action && typeof source.action === 'object' ? source.action : {};
+  const actionState = PARKED_ACTIONS.has(String(action.state).toLowerCase())
+    ? String(action.state).toLowerCase() : 'idle';
+  const items = Array.isArray(source.items) ? source.items : [];
+  return {
+    available: source.available === true,
+    loading: source.loading === true,
+    error: typeof source.error === 'string' ? source.error.slice(0, 400) : '',
+    action: {
+      state: actionState,
+      message: typeof action.message === 'string' ? action.message.slice(0, 400) : ''
+    },
+    items: items.slice(0, 200).map(normalizeParkedItem)
+  };
+}
+
+function normalizeParkedMarkers(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 200).map((source) => {
+    const marker = source && typeof source === 'object' ? source : {};
+    const grow = Number(marker.grow);
+    return {
+      id: typeof marker.id === 'string' ? marker.id.slice(0, 64) : String(marker.id !== undefined ? marker.id : '').slice(0, 64),
+      fx: Number.isFinite(Number(marker.fx)) ? clampNumber(Number(marker.fx), -1, 2) : null,
+      fy: Number.isFinite(Number(marker.fy)) ? clampNumber(Number(marker.fy), -1, 2) : null,
+      dino: typeof marker.dino === 'string' ? marker.dino.slice(0, 80) : '',
+      grow: Number.isFinite(grow) ? Math.round(clampNumber(grow, 0, 100)) : null,
+      rebirths: Number.isFinite(Number(marker.rebirths)) ? Math.max(0, Math.round(Number(marker.rebirths))) : 0,
+      kind: normalizeDinoKind(marker.kind_long !== undefined ? marker.kind_long : marker.kind)
+    };
+  });
+}
+
 function overlayMapPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
@@ -1510,7 +1594,10 @@ function overlayMapPayload(state) {
     hotkeys: mapHotkeysPayload(source),
     selected: normalizeSelected(map.selected),
     self: normalizeSelf(map.self),
-    parking: normalizeParking(map.parking)
+    parking: normalizeParking(map.parking),
+    parked_mode: map.parked_mode === true,
+    parked: normalizeParked(map.parked),
+    parked_markers: normalizeParkedMarkers(map.parked_markers)
   };
 }
 
