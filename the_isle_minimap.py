@@ -1750,6 +1750,28 @@ class MinimapBackend:
             value /= 100.0
         return round(min(max(value, 0.0), 1.0), 4)
 
+    def _vitals_state(self) -> dict:
+        """HP/стамина/вода/еда (0..1 или null), общий для self/markers/selected."""
+        return {key: self._stat_value(key) for key, _label, _color in self.STATS}
+
+    def _self_state(self) -> dict:
+        """Инфо своего дино для карточки на большой карте (task-29)."""
+        info = self._self_info if isinstance(self._self_info, dict) else {}
+        species = str(info.get("species") or "")
+        kind = _dino_kind(species) if species else ""
+        grow = info.get("grow")
+        return {
+            "name": str(info.get("name") or ""),
+            "dino": str(info.get("dino") or ""),
+            "species": species.lower(),
+            "grow": int(grow) if isinstance(grow, (int, float)) else None,
+            "growth": int(grow) if isinstance(grow, (int, float)) else None,
+            "kind": kind,
+            "kind_long": self._kind_long(kind),
+            "steamId": str(info.get("steamId") or self._kf_self_id or ""),
+            "vitals": self._vitals_state(),
+        }
+
     def _markers_state(self) -> List[dict]:
         out: List[dict] = []
         kind_long = {"carn": "carnivore", "herb": "herbivore",
@@ -1776,6 +1798,7 @@ class MinimapBackend:
                 "dino": str(item.get("dino") or ""),
                 "grow": int(item.get("grow") or 0),
                 "self": False,
+                "vitals": None,
             }
             entry.update(extra(item))
             out.append(entry)
@@ -1788,6 +1811,7 @@ class MinimapBackend:
                 "dino": str(info.get("dino") or ""),
                 "grow": int(info.get("grow") or 0),
                 "self": True,
+                "vitals": self._vitals_state(),
             }
             entry.update(extra(info, str(self._kf_self_id or "")))
             out.append(entry)
@@ -1801,6 +1825,7 @@ class MinimapBackend:
                     "dino": "",
                     "grow": 0,
                     "self": True,
+                    "vitals": self._vitals_state(),
                 }
                 entry.update(extra({}, str(self._kf_self_id or "")))
                 out.append(entry)
@@ -1856,6 +1881,8 @@ class MinimapBackend:
             first = str(top[0].get("dino") or "")
         out["top_species"] = first or str(out.get("dino") or "")
         out["teleport"] = self._selected_teleport(selected)
+        # vitals: только для себя (союзник — null)
+        out["vitals"] = self._vitals_state() if out.get("self") else None
         return out
 
     def _selected_state(self) -> Optional[dict]:
@@ -1895,6 +1922,7 @@ class MinimapBackend:
             "playtimeHours": 0,
             "topSpecies": [],
             "teleport": {"state": "idle", "message": ""},
+            "vitals": None,
         }
 
     @staticmethod
@@ -2233,14 +2261,16 @@ class MinimapBackend:
         """Пересчитать map.visible / hud.visible с учётом game_only и задержки."""
         previous = (self._map_visible, self._hud_visible)
         now = time.time()
-        if not self.map_started:
+        if self._editor_open:
+            # GUI-редактор геометрии всегда видит карту: даже при game_only,
+            # неактивной игре и выключенной карте (map_started) — иначе
+            # нечего редактировать и окно карты не создаётся.
+            visible = True
+            self._hide_at = None
+        elif not self.map_started:
             visible = False
             self._hide_at = None
         elif not self.ui.get("game_only"):
-            visible = True
-            self._hide_at = None
-        elif self._editor_open:
-            # редактор геометрии должен видеть свои окна
             visible = True
             self._hide_at = None
         elif self._game_active():
@@ -2292,6 +2322,7 @@ class MinimapBackend:
                     "big_map": str(hotkeys.get("big_map") or ""),
                 },
                 "selected": self._selected_state(),
+                "self": self._self_state(),
                 "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
