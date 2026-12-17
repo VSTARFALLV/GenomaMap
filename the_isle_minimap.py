@@ -633,8 +633,7 @@ def _migrate_config(raw: dict) -> dict:
     raw_live = raw.get("live")
     if not isinstance(raw_live, dict):
         raw_live = {}
-    base_url = str(raw_live.get("base_url")
-                   or DEFAULTS["live"]["base_url"]).strip()
+    base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
     if not base_url.startswith(("http://", "https://")):
         base_url = DEFAULTS["live"]["base_url"]
     if "genoma-evrima.ru" in base_url:
@@ -899,7 +898,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.22.0"
+APP_VERSION = "2.22.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
