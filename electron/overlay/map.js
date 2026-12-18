@@ -907,7 +907,7 @@
     const action = parked.action || { state: 'idle', message: '' };
     const loading = action.state === 'loading' || parked.loading === true;
     el.parkedLoad.disabled = item.locked === true || loading || !item.id;
-    el.parkedLoad.textContent = item.locked ? 'Недоступен' : (loading ? 'Загрузка…' : 'Загрузить в игру');
+    el.parkedLoad.textContent = item.locked ? 'Недоступен' : (loading ? 'Распаковка…' : 'Распаковать динозавра');
     el.parkedAction.classList.remove('error');
     if (item.locked) {
       el.parkedAction.textContent = item.lockReason || 'Загрузка недоступна';
@@ -984,7 +984,7 @@
     const item = items.find((entry) => entry.id === parkedSelectedId);
     if (!item || item.locked) return;
     loadModalItem = item;
-    el.lmTitle.textContent = `Загрузить ${item.dinoLabel || item.dino || 'динозавра'} в игру?`;
+    el.lmTitle.textContent = `Распаковать ${item.dinoLabel || item.dino || 'динозавра'}?`;
     el.lmText.textContent = 'Текущий динозавр будет убран в меню выбора.';
     el.loadModal.hidden = false;
   }

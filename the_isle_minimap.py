@@ -898,7 +898,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.0-beta.1"
+APP_VERSION = "2.23.1-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2678,10 +2678,16 @@ class MinimapBackend:
         items: Optional[List[dict]] = None
         error = ""
         auth_fail = False
+        data = None
         try:
-            data = self._http_json(
-                base + "/api/dino/inventory?t=%d"
-                % int(time.time() * 1000), headers)
+            me = self._http_json(base + "/api/me", headers)
+            if not isinstance(me, dict) or not me.get("loggedIn"):
+                error = "Нужно войти в Steam"
+                auth_fail = True
+            else:
+                data = self._http_json(
+                    base + "/api/dino/inventory?t=%d"
+                    % int(time.time() * 1000), headers)
         except urllib.error.HTTPError as exc:
             error = self._park_error_text(exc)
             auth_fail = exc.code in (401, 403)
