@@ -21,8 +21,6 @@
   ];
   const BIND_RIGHT = [
     ["settings", "Открыть лаунчер"],
-    ["calibrate", "Калибровка"],
-    ["toggle_grid", "Сетка координат"],
     ["quit", "Выход"],
   ];
 
@@ -48,6 +46,7 @@
     map_started: false,
     edit_mode: false,
     game_only: false,
+    disable_minimap: false,
     hide_delay: 1.5,
     stats: { health: true, stamina: true, thirst: true, hunger: true },
     style: "bars",
@@ -71,9 +70,9 @@
     logged_in: false,
     base_url: "https://www.genoma-evrima.ru",
     hotkeys: {
-      toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
-      zoom_out: "F2", calibrate: "F11", follow: "F1",
-      settings: "VK:45", big_map: "M", toggle_grid: "F4", quit: "F12",
+      toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "+",
+      zoom_out: "-", follow: "F1",
+      settings: "VK:45", big_map: "M", quit: "F12",
     },
     map_status: "Карта выключена",
     version: "1.12",
@@ -83,7 +82,7 @@
   const VK_LABELS = {
     32: "Space", 9: "Tab", 13: "Enter", 27: "Esc", 38: "↑", 40: "↓",
     37: "←", 39: "→", 36: "Home", 35: "End", 45: "Ins", 46: "Del",
-    33: "PgUp", 34: "PgDn",
+    33: "PgUp", 34: "PgDn", 187: "+", 189: "-", 107: "+", 109: "-",
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -158,6 +157,7 @@
     out.game_only = !!out.game_only;
     out.show_stats = !!out.show_stats;
     out.logged_in = !!out.logged_in;
+    out.disable_minimap = !!out.disable_minimap;
     out.base_url = String(out.base_url || "").indexOf("genoma-evrima.ru") !== -1
       ? "https://www.genoma-evrima.ru"
       : "https://genoma-evrima.online";
@@ -311,9 +311,10 @@
     $("#chip-server-text").textContent = info.long;
     $("#chip-server-text").style.color = info.color;
 
-    const started = !!state.map_started;
+    const started = !!state.map_started && !state.disable_minimap;
     setDot($("#chip-map-dot"), started ? "purple" : "dim");
-    $("#chip-map-text").textContent = state.map_status || (started ? "Карта показана" : "Карта выключена");
+    $("#chip-map-text").textContent = state.map_status
+      || (state.disable_minimap ? "Миникарта отключена" : (started ? "Карта показана" : "Карта выключена"));
     $("#chip-map-text").style.color = started ? "#d282ff" : "#a08cc4";
   }
 
@@ -488,16 +489,24 @@
   }
 
   function renderMap() {
-    const started = !!state.map_started;
-    $("#hero-headline").textContent = started ? "Миникарта активна" : "Миникарта выключена";
+    const disabled = !!state.disable_minimap;
+    const started = !!state.map_started && !disabled;
+    $("#hero-headline").textContent = disabled
+      ? "Миникарта отключена"
+      : (started ? "Миникарта активна" : "Миникарта выключена");
     $(".hero-card").classList.toggle("off", !started);
-    $("#hero-sub").textContent = started
-      ? "Карта открыта поверх игры"
-      : "Нажмите «Запустить карту» или F8";
-    $("#cta-map-label").textContent = started ? "Закрыть миникарту" : "Запустить карту";
+    $("#hero-sub").textContent = disabled
+      ? "Меню по M и HUD продолжат работать"
+      : (started ? "Карта открыта поверх игры" : "Нажмите «Запустить карту» или F8");
+    $("#cta-map-label").textContent = disabled
+      ? "Миникарта отключена"
+      : (started ? "Закрыть миникарту" : "Запустить карту");
+    const cta = $("#cta-map");
+    if (cta) cta.disabled = disabled;
     const use = $("#cta-map-icon use");
     if (use) use.setAttribute("href", started ? "#i-stop" : "#i-play");
     setSwitch($("#switch-game-only"), state.game_only);
+    setSwitch($("#switch-minimap-off"), disabled);
 
     const delay = Math.max(0, Math.min(5, Number(state.hide_delay) || 0));
     setRange($("#delay-range"), delay);
@@ -1060,6 +1069,7 @@
         startSteamLogin();
         break;
       case "toggle_map": {
+        if (state.disable_minimap) break;
         const value = !state.map_started;
         pendingPatch("map_started", value);
         pendingPatch("map_status", value ? "Карта показана" : "Карта выключена");
@@ -1076,6 +1086,11 @@
       case "set_game_only": {
         const value = !state.game_only;
         optimistic("game_only", value, "set_game_only", { value });
+        break;
+      }
+      case "set_disable_minimap": {
+        const value = !state.disable_minimap;
+        optimistic("disable_minimap", value, "set_disable_minimap", { value });
         break;
       }
       case "set_show_stats": {

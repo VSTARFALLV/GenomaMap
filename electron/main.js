@@ -1373,8 +1373,8 @@ function mapHotkeysPayload(source) {
   };
   return {
     follow: pick('follow', 'F1'),
-    zoom_out: pick('zoom_out', 'F2'),
-    zoom_in: pick('zoom_in', 'F3'),
+    zoom_out: pick('zoom_out', '-'),
+    zoom_in: pick('zoom_in', '+'),
     big_map: pick('big_map', 'M')
   };
 }
@@ -1590,7 +1590,6 @@ function overlayMapPayload(state) {
     zoom: clampNumber(numberOr(map.zoom, 1), 1, 20),
     edit: map.edit === true,
     big_map: map.big_map === true,
-    grid: map.grid !== false,
     markers: markers.slice(0, 200).map(normalizeMarker),
     stats: stats.slice(0, 8).map(normalizeStat),
     show_stats: map.show_stats !== false,

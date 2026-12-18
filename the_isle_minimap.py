@@ -79,6 +79,12 @@ VK: Dict[str, int] = {
     "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
 }
 VK.update({chr(ord("A") + i): 0x41 + i for i in range(26)})
+# Символьные клавиши зума: "+" и "-" (основной ряд; равенство/подчёркивание —
+# та же физическая клавиша). Numpad +/- обрабатываются как алиасы в опросе.
+VK.update({
+    "+": 0xBB, "=": 0xBB, "-": 0xBD, "_": 0xBD,
+    "NUMPAD+": 0x6B, "NUMPAD-": 0x6D,
+})
 
 
 def vk_for_name(name: object) -> int | None:
@@ -439,7 +445,7 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-CONFIG_VERSION = 6
+CONFIG_VERSION = 7
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -486,20 +492,14 @@ DEFAULTS: dict = {
     "corner": "tr",          # br | bl | tr | tl
     "top_inset": 56,         # отступ сверху, чтобы не закрывать Ping/FPS
     "margin": 16,
-    "show_grid": False,
-    "show_axis": False,      # подписи координат по краям (для Electron-сетки)
-    "grid_letters": "ABCDEFGHIJ",
-    "grid_rows": 10,
     "hotkeys": {
         "toggle_visible": "F8",
         "toggle_interactive": "F9",
-        "zoom_in": "F3",
-        "zoom_out": "F2",
-        "calibrate": "F11",
+        "zoom_in": "+",
+        "zoom_out": "-",
         "follow": "F1",
     "settings": "VK:45",
         "big_map": "M",
-        "toggle_grid": "F4",
         "quit": "F12",
     },
     # Калибровка карты: fx = ax + bx * wx,  fy = ay + by * wy
@@ -524,6 +524,7 @@ DEFAULTS: dict = {
     "follow": True,
     "ui": {
         "game_only": False,
+        "disable_minimap": False,
         "hide_delay": 1.5,
         "stats": {"health": True, "stamina": False, "thirst": False, "hunger": False},
         "style": "bars",
@@ -608,13 +609,8 @@ def _migrate_config(raw: dict) -> dict:
     data["corner"] = corner if corner in ("br", "bl", "tr", "tl") else "tr"
     data["top_inset"] = max(0, min(400, _as_int(raw.get("top_inset"), 56)))
     data["margin"] = max(0, min(200, _as_int(raw.get("margin"), 16)))
-    data["show_grid"] = bool(raw.get("show_grid", False))
-    data["show_axis"] = bool(raw.get("show_axis", False))
-    letters = str(raw.get("grid_letters") or "ABCDEFGHIJ")[:26]
-    data["grid_letters"] = letters or "ABCDEFGHIJ"
-    data["grid_rows"] = max(1, min(26, _as_int(raw.get("grid_rows"), 10)))
 
-    # --- бинды (login из протокола убран) ---
+    # --- бинды (login, калибровка и сетка убраны) ---
     raw_hot = raw.get("hotkeys")
     if not isinstance(raw_hot, dict):
         raw_hot = {}
@@ -622,6 +618,11 @@ def _migrate_config(raw: dict) -> dict:
     for action, default in DEFAULTS["hotkeys"].items():
         value = raw_hot.get(action, default)
         hotkeys[action] = "" if value is None else str(value)
+    # v7: зум по умолчанию переехал с F3/F2 на + и -.
+    if hotkeys.get("zoom_in") == "F3":
+        hotkeys["zoom_in"] = "+"
+    if hotkeys.get("zoom_out") == "F2":
+        hotkeys["zoom_out"] = "-"
     data["hotkeys"] = hotkeys
 
     # --- калибровка (важнее всего не потерять) ---
@@ -673,6 +674,7 @@ def _migrate_config(raw: dict) -> dict:
         raw_stats = {}
     ui = json.loads(json.dumps(DEFAULTS["ui"]))
     ui["game_only"] = bool(raw_ui.get("game_only", False))
+    ui["disable_minimap"] = bool(raw_ui.get("disable_minimap", False))
     ui["hide_delay"] = round(max(0.0, min(
         5.0, _as_float(raw_ui.get("hide_delay"), 1.5))), 1)
     ui["style"] = "numbers" if str(raw_ui.get("style")) == "numbers" else "bars"
@@ -907,7 +909,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.4-beta.1"
+APP_VERSION = "2.23.5-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1233,6 +1235,7 @@ class MinimapBackend:
             ui = {}
             self.cfg.data["ui"] = ui
         ui.setdefault("game_only", False)
+        ui.setdefault("disable_minimap", False)
         ui.setdefault("hide_delay", 1.5)
         ui.setdefault("style", "bars")
         if ui.get("style") not in ("bars", "numbers"):
@@ -1310,13 +1313,9 @@ class MinimapBackend:
         """Во сколько раз увеличить точки при текущем зуме."""
         return min(2.0, 1.0 + 0.2 * (max(1.0, self.zoom) - 1.0))
 
-    def _grid_enabled(self) -> bool:
-        value = self.cfg.data.get("show_grid", "auto")
-        if isinstance(value, str) and value.lower() == "auto":
-            return self._calibration() is not None
-        return bool(value)
-
     def _map_status_text(self) -> str:
+        if self.ui.get("disable_minimap") and not self._map_visible:
+            return "Миникарта отключена"
         if not self.map_started:
             return "Карта выключена"
         if self._map_visible:
@@ -3053,36 +3052,48 @@ class MinimapBackend:
             return False
 
     def _update_visibility(self) -> bool:
-        """Пересчитать map.visible / hud.visible с учётом game_only и задержки."""
+        """Пересчитать map.visible / hud.visible с учётом game_only и задержки.
+
+        ui.disable_minimap скрывает только обычную миникарту: меню (big_map) и
+        редактор всегда видят карту, а HUD/килл-фид продолжают работать как
+        при включённой миникарте. После закрытия меню миникарта снова скрыта.
+        """
         previous = (self._map_visible, self._hud_visible)
         now = time.time()
+        disabled = bool(self.ui.get("disable_minimap"))
         if self._editor_open:
             # GUI-редактор геометрии всегда видит карту: даже при game_only,
             # неактивной игре и выключенной карте (map_started) — иначе
             # нечего редактировать и окно карты не создаётся.
             visible = True
+            widgets_visible = True
             self._hide_at = None
         elif self._big_mode:
             # menu stays visible while it owns the screen (game_only included)
             visible = True
+            widgets_visible = True
             self._hide_at = None
         elif not self.map_started:
             visible = False
+            widgets_visible = False
             self._hide_at = None
         elif not self.ui.get("game_only"):
-            visible = True
+            visible = not disabled
+            widgets_visible = True
             self._hide_at = None
         elif self._game_active():
-            visible = True
+            visible = not disabled
+            widgets_visible = True
             self._hide_at = None
         else:
             if self._hide_at is None:
                 self._hide_at = now + max(0.0, _as_float(
                     self.ui.get("hide_delay"), 1.5))
             # ещё показываем карту в течение hide_delay после потери фокуса
-            visible = now < self._hide_at
+            widgets_visible = now < self._hide_at
+            visible = widgets_visible and not disabled
         self._map_visible = visible
-        self._hud_visible = bool(self._hud_cfg().get("enabled")) and visible
+        self._hud_visible = bool(self._hud_cfg().get("enabled")) and widgets_visible
         return (self._map_visible, self._hud_visible) != previous
 
     def _write_overlay_state(self) -> None:
@@ -3128,7 +3139,6 @@ class MinimapBackend:
                 "parked_mode": bool(self._parked_mode),
                 "parked": self._parked_state(),
                 "parked_markers": self._parked_markers_state(),
-                "grid": bool(self._grid_enabled()),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
                 "show_stats": bool(self.ui.get("show_stats", True)),
@@ -3588,6 +3598,9 @@ class MinimapBackend:
             elif name == "set_game_only":
                 ui["game_only"] = bool(args.get("value"))
                 self._apply_ui()
+            elif name == "set_disable_minimap":
+                ui["disable_minimap"] = bool(args.get("value"))
+                self._apply_ui()
             elif name == "set_delay":
                 ui["hide_delay"] = round(max(0.0, min(5.0, _as_float(
                     args.get("value"), 1.5))), 1)
@@ -3714,6 +3727,7 @@ class MinimapBackend:
             "edit_mode": self._edit_mode,
             "editor_open": bool(self._editor_open),
             "game_only": bool(self.ui.get("game_only")),
+            "disable_minimap": bool(self.ui.get("disable_minimap")),
             "hide_delay": float(self.ui.get("hide_delay", 1.5)),
             "stats": dict(self.ui.get("stats") or {}),
             "style": str(self.ui.get("style", "bars")),
@@ -4000,7 +4014,8 @@ class MinimapBackend:
     def toggle_big_map(self) -> None:
         """M — большая интерактивная карта; только при активном окне игры."""
         try:
-            if not self._big_mode and not self._game_foreground():
+            if (not self._big_mode and not self._game_foreground()
+                    and not self._game_process_running()):
                 return
             left, top, right, bottom = work_area()
             if self._big_saved is None:
@@ -4116,12 +4131,6 @@ class MinimapBackend:
         finally:
             self._launcher_focus_running = False
 
-    def toggle_grid(self) -> None:
-        self.cfg.data["show_grid"] = not self._grid_enabled()
-        self.cfg.save()
-        self.render()
-        self._write_launcher_state()
-
     def set_marker(self, fx: float, fy: float,
                    wx: Optional[float] = None, wy: Optional[float] = None) -> None:
         fx = round(min(max(fx, 0.0), 1.0), 4)
@@ -4144,10 +4153,6 @@ class MinimapBackend:
             del markers[self.map_name]
             self.cfg.save()
             self.render()
-
-    def start_calibration(self) -> None:
-        """F11 остаётся в биндах, но клик-калибровка была Tk-частью."""
-        self._notice("Калибровка задаётся в config.json → calibration", 6.0)
 
     # -- live-данные с карты сервера ---------------------------------------- #
 
@@ -4794,24 +4799,25 @@ class MinimapBackend:
             "follow": self.toggle_follow,
             "settings": self.toggle_launcher,
             "big_map": self.toggle_big_map,
-            "calibrate": self.start_calibration,
-            "toggle_grid": self.toggle_grid,
             "quit": self.quit,
         }
-        # «Показать/скрыть», лаунчер и выход работают всегда. Зум/фоллоу/сетка/
+        # «Показать/скрыть», лаунчер и выход работают всегда. Зум/фоллоу/
         # большая карта/режим правки — когда оверлей виден (или открыт лаунчер/
         # редактор), а не только когда фокус в окне игры: детект игры может
         # не сработать, а зум должен работать и вне игры.
         always = {"settings", "quit", "toggle_visible"}
         contextual = {"toggle_interactive", "zoom_in", "zoom_out", "follow",
-                      "big_map", "toggle_grid", "calibrate"}
+                      "big_map"}
         overlay_visible = bool(self._map_visible or self._launcher_visible
                                or self._editor_open)
+        # «+» и «-» в основном ряду (VK_OEM_PLUS/MINUS) плюс NumPad +/-.
+        zoom_aliases = {0xBB: (0x6B,), 0xBD: (0x6D,)}
         for action, name in (self.cfg.data.get("hotkeys") or {}).items():
             vk = vk_for_name(name)
             if vk is None:
                 continue
-            down = key_down(vk)
+            aliases = zoom_aliases.get(vk, ()) if action in ("zoom_in", "zoom_out") else ()
+            down = key_down(vk) or any(key_down(alt) for alt in aliases)
             if down and not self._prev.get(vk) and action in actions:
                 allowed = action in always or (
                     action in contextual

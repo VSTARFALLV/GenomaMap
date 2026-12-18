@@ -2,7 +2,7 @@
  * GenomaMap overlay — minimap renderer.
  *
  * Receives `overlay:state` payloads from the main process, draws the cropped
- * map (left/top/zoom), markers, tooltip, grid and the stats area below the
+ * map (left/top/zoom), markers, tooltip and the stats area below the
  * map (compact caption strip or 2x2 panel).
  *
  * F9 view mode (`map.edit`): the map window becomes interactive; dragging pans
@@ -39,7 +39,6 @@
     top: 0,
     zoom: 1,
     edit: false,
-    grid: true,
     markers: [
       { fx: 0.34, fy: 0.42, name: 'Aurora', dino: 'Ceratosaurus', grow: 80, self: false },
       { fx: 0.5, fy: 0.56, name: 'Вы', dino: 'Omniraptor', grow: 78, self: true }
@@ -59,7 +58,6 @@
     root: document.getElementById('map-root'),
     view: document.getElementById('map-view'),
     img: document.getElementById('map-img'),
-    grid: document.getElementById('grid'),
     markers: document.getElementById('markers'),
     tooltip: document.getElementById('tooltip'),
     empty: document.getElementById('empty'),
@@ -150,7 +148,6 @@
   let mapLoaded = false;
   let mapSrc = null;
   let markerNodes = new Map();
-  let gridBuilt = false;
   let stripKey = '';
   let lastExtra = -1;
   let extraTimer = 0;
@@ -232,7 +229,6 @@
       zoom: clamp(Number(source.zoom) || 1, ZOOM_MIN, ZOOM_MAX),
       edit: source.edit === true,
       big_map: source.big_map === true,
-      grid: source.grid !== false,
       stats,
       show_stats: source.show_stats !== false,
       position: source.position === 'panel' ? 'panel' : 'caption',
@@ -241,8 +237,8 @@
       follow: source.follow === true,
       hotkeys: {
         follow: typeof hotkeys.follow === 'string' && hotkeys.follow ? hotkeys.follow : 'F1',
-        zoom_out: typeof hotkeys.zoom_out === 'string' && hotkeys.zoom_out ? hotkeys.zoom_out : 'F2',
-        zoom_in: typeof hotkeys.zoom_in === 'string' && hotkeys.zoom_in ? hotkeys.zoom_in : 'F3',
+      zoom_out: typeof hotkeys.zoom_out === 'string' && hotkeys.zoom_out ? hotkeys.zoom_out : '-',
+      zoom_in: typeof hotkeys.zoom_in === 'string' && hotkeys.zoom_in ? hotkeys.zoom_in : '+',
         big_map: typeof hotkeys.big_map === 'string' && hotkeys.big_map ? hotkeys.big_map : 'M'
       },
       selected: normalizeSelected(source.selected),
@@ -1574,28 +1570,6 @@
       .replace(/"/g, '&quot;');
   }
 
-  /* -------------------------------------------------------------------- grid */
-
-  function buildGrid() {
-    if (gridBuilt) return;
-    gridBuilt = true;
-    const letters = 'ABCDEFGHIJ';
-    const fragment = document.createDocumentFragment();
-    for (let index = 0; index < 10; index += 1) {
-      const letter = document.createElement('span');
-      letter.className = 'grid-letter';
-      letter.textContent = letters[index] || String(index + 1);
-      letter.style.left = ((index + 0.5) * 10) + '%';
-      fragment.appendChild(letter);
-      const number = document.createElement('span');
-      number.className = 'grid-num';
-      number.textContent = String(index + 1);
-      number.style.top = ((index + 0.5) * 10) + '%';
-      fragment.appendChild(number);
-    }
-    el.grid.appendChild(fragment);
-  }
-
   /* ------------------------------------------------------------ stats strips */
 
   function statItemHtml(stat, compact) {
@@ -1769,7 +1743,6 @@
   function render() {
     const root = el.root;
     root.style.setProperty('--caption', state.caption + 'px');
-    root.classList.toggle('grid-on', state.grid === true);
     root.classList.toggle('numbers', state.style === 'numbers');
     root.classList.toggle('caption-mode', state.position !== 'panel');
     root.classList.toggle('panel-mode', state.position === 'panel');
@@ -1865,7 +1838,6 @@
 
   bindMarkerHover();
   bindParkedScrollbar();
-  buildGrid();
   el.markers.addEventListener('click', onMarkerClick);
   el.followBtn.addEventListener('click', () => sendCommand('toggle_follow', {}));
   el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));

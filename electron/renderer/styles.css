@@ -568,6 +568,7 @@ h1 {
   transition: filter 0.15s ease, box-shadow 0.2s ease, border-color 0.16s ease, transform 0.06s ease;
 }
 .btn:active { transform: translateY(1px) scale(0.995); }
+.btn:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; box-shadow: none; }
 .btn-ic { width: 16px; height: 16px; }
 .btn.primary {
   width: 232px;
