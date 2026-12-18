@@ -477,9 +477,14 @@ GENOMA_BASE_LEGACY = "https://www.genoma-evrima.ru"
 
 def normalize_genoma_base(value: object) -> str:
     """Выбранный сервер Genoma: .online -> зеркало, всё остальное -> основной .ru."""
-    text = str(value or "").strip().lower().rstrip("/")
-    if text in ("online", "mirror", "зеркало") or "genoma-evrima.online" in text:
+    text = str(value or "").strip()
+    low = text.lower().rstrip("/")
+    if low in ("online", "mirror", "зеркало") or "genoma-evrima.online" in low:
         return GENOMA_BASE_ONLINE
+    if low.startswith(("http://", "https://")) and \
+            "genoma-evrima" not in low:
+        # произвольный сервер (локальный тест/прокси) не подменяем доменом
+        return text.rstrip("/")
     return GENOMA_BASE_LEGACY
 
 
@@ -557,6 +562,8 @@ DEFAULTS: dict = {
     # акцентные цвета панелей (валидируются как #rrggbb)
     "colors": dict(DEFAULT_COLORS),
     "markers": {},           # "gateway.png": {"fx": 0.5, "fy": 0.5, "wx":.., "wy":..}
+    # стоп роста (клиентский таргет: Genoma умеет только pause on/off)
+    "growth_stop": {"target": 88, "enabled": False},
 }
 
 
@@ -659,6 +666,16 @@ def _migrate_config(raw: dict) -> dict:
     if str(raw_live.get("ua") or "").strip():
         live["ua"] = str(raw_live["ua"]).strip()
     data["live"] = live
+
+    # --- стоп роста: цель клиентская, Genoma умеет только pause on/off ---
+    raw_growth = raw.get("growth_stop")
+    if not isinstance(raw_growth, dict):
+        raw_growth = {}
+    growth_target = max(1, min(100, _as_int(raw_growth.get("target"), 88)))
+    data["growth_stop"] = {
+        "target": growth_target,
+        "enabled": bool(raw_growth.get("enabled", False)),
+    }
 
     # --- камера ---
     data["zoom"] = max(ZOOM_MIN, min(
@@ -1143,6 +1160,23 @@ class MinimapBackend:
         self._parked_fetch_running = False
         self._parked_load_running = False
         self._parked_service_at = 0.0
+
+        # стоп роста (клиентский таргет 88% по умолчанию)
+        self._growth_lock = threading.Lock()
+        self._growth_paused = False
+        self._growth_pending = False
+        self._growth_action = {"state": "idle", "message": ""}
+        self._growth_retry_at = 0.0
+        self._growth_service_at = 0.0
+
+        # входящие запросы на телепорт от союзников
+        self._teleport_req_lock = threading.Lock()
+        self._teleport_request: Optional[dict] = None
+        self._teleport_action = {"state": "idle", "message": ""}
+        self._teleport_poll_at = 0.0
+        self._teleport_poll_running = False
+        self._teleport_respond_running = False
+        self._teleport_service_at = 0.0
 
         # IPC/команды от Electron
         self._ipc_queue: "queue.Queue" = queue.Queue()
@@ -2855,6 +2889,310 @@ class MinimapBackend:
         if time.monotonic() - last >= self.PARKED_POLL_SECONDS:
             self.refresh_parked(silent=True)
 
+    # -- стоп роста (клиентский таргет поверх pause on/off) ------------------ #
+
+    GROWTH_POLL_SECONDS = 2.0
+    GROWTH_RETRY_SECONDS = 10.0
+
+    def _growth_stop_cfg(self) -> dict:
+        cfg = self.cfg.data.get("growth_stop")
+        if not isinstance(cfg, dict):
+            cfg = {"target": 88, "enabled": False}
+            self.cfg.data["growth_stop"] = cfg
+        cfg["target"] = max(1, min(100, _as_int(cfg.get("target"), 88)))
+        cfg["enabled"] = bool(cfg.get("enabled", False))
+        return cfg
+
+    def _growth_current(self) -> Optional[int]:
+        """Текущий рост своего дино: _self_state()["growth"] или _self_info."""
+        value = None
+        try:
+            value = self._self_state().get("growth")
+        except Exception:
+            value = None
+        if value is None:
+            info = self._self_info if isinstance(self._self_info, dict) else {}
+            value = info.get("grow")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(round(float(value)))
+        return None
+
+    def _growth_set_action(self, state: str, message: str = "") -> None:
+        with self._growth_lock:
+            self._growth_action = {"state": state, "message": str(message)}
+
+    def _growth_stop_state(self) -> dict:
+        cfg = self._growth_stop_cfg()
+        with self._growth_lock:
+            paused = bool(self._growth_paused)
+            pending = bool(self._growth_pending)
+            action = dict(self._growth_action)
+        state = str(action.get("state") or "idle").lower()
+        if state not in ("idle", "applying", "done", "error"):
+            state = "idle"
+        return {
+            "target": int(cfg["target"]),
+            "enabled": bool(cfg["enabled"]),
+            "current": self._growth_current(),
+            "paused": paused,
+            "pending": pending,
+            "action": {"state": state,
+                       "message": str(action.get("message") or "")},
+        }
+
+    def set_growth_stop(self, value: object) -> None:
+        """0 — выключить авто-стоп; 1..100 — цель роста в процентах."""
+        target = int(_as_float(value, 0.0))
+        cfg = self._growth_stop_cfg()
+        if target <= 0:
+            cfg["enabled"] = False
+            self._growth_retry_at = 0.0
+            self._growth_set_action("idle", "")
+        else:
+            cfg["target"] = max(1, min(100, target))
+            cfg["enabled"] = True
+            self._growth_retry_at = 0.0
+            self._growth_set_action("idle", "")
+        self.cfg.save()
+        self._dbg(f"growth stop: target={cfg['target']} "
+                  f"enabled={cfg['enabled']}")
+        self._service_growth_stop(force=True)
+        self.render()
+
+    def growth_pause(self, on: bool) -> None:
+        """Немедленно включить/выключить паузу роста через API."""
+        if self._growth_pending:
+            return
+        self._growth_retry_at = 0.0
+        self._growth_start_pause(bool(on))
+
+    def _growth_start_pause(self, on: bool) -> None:
+        with self._growth_lock:
+            if self._growth_pending:
+                return
+            self._growth_pending = True
+            self._growth_action = {"state": "applying", "message": ""}
+        self.render()
+        live = self.cfg.data.get("live")
+        threading.Thread(target=self._growth_pause_worker,
+                         args=(bool(on), dict(live or {})),
+                         name="growth-pause", daemon=True).start()
+
+    def _growth_pause_worker(self, on: bool, live: dict) -> None:
+        base = str(live.get("base_url")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        message = ""
+        try:
+            data = self._http_post_json(base + "/api/dino/growth-pause",
+                                        headers, {"on": bool(on)})
+            if isinstance(data, dict):
+                ok = bool(data.get("ok", True)) and not data.get("error")
+                message = str(data.get("error") or data.get("message") or "")
+            else:
+                ok = True
+        except urllib.error.HTTPError as exc:
+            message = self._park_error_text(exc)
+        except Exception:
+            message = "Сервер не ответил"
+        with self._growth_lock:
+            self._growth_pending = False
+            if ok:
+                self._growth_paused = bool(on)
+                self._growth_retry_at = 0.0
+                if on:
+                    current = self._growth_current()
+                    text = ("Рост остановлен на %d%%" % current
+                            if current is not None else "Рост остановлен")
+                else:
+                    text = "Рост возобновлён"
+                self._growth_action = {"state": "done", "message": text}
+            else:
+                self._growth_retry_at = time.monotonic() + \
+                    self.GROWTH_RETRY_SECONDS
+                self._growth_action = {
+                    "state": "error", "message": message or "Ошибка"}
+        self._dbg(f"growth pause {on}: {'ok' if ok else 'error'} {message}")
+        self.render()
+
+    def _service_growth_stop(self, force: bool = False) -> None:
+        """Проверка цели роста: ~раз в 2с, без спама повторными POST."""
+        cfg = self._growth_stop_cfg()
+        if not cfg["enabled"]:
+            return
+        with self._growth_lock:
+            if self._growth_pending:
+                return
+            paused = bool(self._growth_paused)
+        now = time.monotonic()
+        if not force and now < self._growth_retry_at:
+            return
+        current = self._growth_current()
+        if current is None:
+            self._growth_set_action("error", "Нет данных о своём дино")
+            return
+        target = int(cfg["target"])
+        if current >= target and not paused:
+            self._growth_start_pause(True)
+        elif current < target and paused:
+            self._growth_start_pause(False)
+
+    # -- входящие телепорт-запросы ----------------------------------------- #
+
+    TELEPORT_POLL_SECONDS = 8.0
+
+    def _teleport_request_state(self) -> Optional[dict]:
+        with self._teleport_req_lock:
+            request = dict(self._teleport_request) \
+                if isinstance(self._teleport_request, dict) else None
+            if request:
+                expires = request.get("expiresAt")
+                if isinstance(expires, (int, float)) and \
+                        time.time() >= float(expires):
+                    self._teleport_request = None
+                    request = None
+            return request
+
+    def _teleport_action_state(self) -> dict:
+        with self._teleport_req_lock:
+            action = dict(self._teleport_action)
+        state = str(action.get("state") or "idle").lower()
+        if state not in ("idle", "loading", "done", "error"):
+            state = "idle"
+        return {"state": state, "message": str(action.get("message") or "")}
+
+    def _service_teleport(self) -> None:
+        """Опрос входящих телепорт-запросов раз в ~8с при наличии cookie."""
+        if self._quitting:
+            return
+        if not self._parked_cookie():
+            with self._teleport_req_lock:
+                self._teleport_request = None
+            return
+        now = time.monotonic()
+        if now - self._teleport_poll_at < self.TELEPORT_POLL_SECONDS:
+            return
+        with self._teleport_req_lock:
+            if self._teleport_poll_running:
+                return
+            self._teleport_poll_running = True
+        self._teleport_poll_at = now
+        live = self.cfg.data.get("live")
+        threading.Thread(target=self._teleport_poll_worker,
+                         args=(dict(live or {}),),
+                         name="teleport-pending", daemon=True).start()
+
+    def _teleport_poll_worker(self, live: dict) -> None:
+        base = str(live.get("base_url")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        data = None
+        error = ""
+        try:
+            data = self._http_json(
+                base + "/api/friends/teleport/pending", headers)
+        except urllib.error.HTTPError as exc:
+            error = self._park_error_text(exc)
+        except Exception:
+            error = "Сервер не ответил"
+        response_ok = isinstance(data, dict) and data.get("ok", True) is not \
+            False
+        request: Optional[dict] = None
+        if response_ok:
+            ttl_ms = max(0, _as_int(data.get("ttlMs"), 60000))
+            raw_requests = data.get("requests")
+            if isinstance(raw_requests, list) and raw_requests:
+                item = raw_requests[0]
+                if isinstance(item, dict) and item.get("id") is not None:
+                    request = {
+                        "id": self._parked_id(item.get("id")),
+                        "name": str(item.get("name") or ""),
+                        "createdAt": item.get("createdAt"),
+                        "ttlMs": int(ttl_ms),
+                        "expiresAt": round(
+                            time.time() + ttl_ms / 1000.0, 3),
+                    }
+        with self._teleport_req_lock:
+            self._teleport_poll_running = False
+            if response_ok:
+                current = self._teleport_request
+                if request is None:
+                    self._teleport_request = None
+                elif isinstance(current, dict) and \
+                        str(current.get("id")) == str(request["id"]):
+                    # тот же запрос: не сбрасываем исходный expiresAt
+                    current["name"] = request["name"] or \
+                        str(current.get("name") or "")
+                    current["ttlMs"] = request["ttlMs"]
+                    self._teleport_request = current
+                else:
+                    self._teleport_request = request
+        if error:
+            self._dbg(f"teleport pending: {error}")
+        self.render()
+
+    def respond_teleport(self, raw_id: object, accept: bool) -> None:
+        """Ответ на входящий телепорт: POST /api/friends/teleport/respond."""
+        if raw_id is None or str(raw_id).strip() == "":
+            return
+        request_id = self._parked_id(raw_id)
+        if not self._parked_cookie():
+            with self._teleport_req_lock:
+                self._teleport_action = {
+                    "state": "error", "message": "Нужно войти в Steam"}
+            self.render()
+            return
+        with self._teleport_req_lock:
+            if self._teleport_respond_running:
+                return
+            self._teleport_respond_running = True
+            self._teleport_action = {"state": "loading", "message": ""}
+        self.render()
+        live = self.cfg.data.get("live")
+        threading.Thread(target=self._teleport_respond_worker,
+                         args=(request_id, bool(accept), dict(live or {})),
+                         name="teleport-respond", daemon=True).start()
+
+    def _teleport_respond_worker(self, request_id: object, accept: bool,
+                                 live: dict) -> None:
+        base = str(live.get("base_url")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        message = ""
+        try:
+            data = self._http_post_json(
+                base + "/api/friends/teleport/respond", headers,
+                {"id": request_id, "accept": bool(accept)})
+            if isinstance(data, dict):
+                ok = bool(data.get("ok", True)) and not data.get("error")
+                message = str(data.get("error") or data.get("message") or "")
+            else:
+                ok = True
+        except urllib.error.HTTPError as exc:
+            message = self._park_error_text(exc)
+        except Exception:
+            message = "Сервер не ответил"
+        with self._teleport_req_lock:
+            self._teleport_respond_running = False
+            if ok:
+                self._teleport_action = {
+                    "state": "done",
+                    "message": "Телепорт принят" if accept
+                    else "Телепорт отклонён",
+                }
+                current = self._teleport_request
+                if isinstance(current, dict) and \
+                        str(current.get("id")) == str(request_id):
+                    self._teleport_request = None
+            else:
+                self._teleport_action = {
+                    "state": "error", "message": message or "Ошибка"}
+        self._dbg(f"teleport respond {request_id} accept={accept}: "
+                  f"{'ok' if ok else 'error'} {message}")
+        self.render()
+
     def _game_active(self) -> bool:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
         return bool(self._game_foreground() or self._launcher_visible)
@@ -3139,6 +3477,7 @@ class MinimapBackend:
                 "parked_mode": bool(self._parked_mode),
                 "parked": self._parked_state(),
                 "parked_markers": self._parked_markers_state(),
+                "growth_stop": self._growth_stop_state(),
                 "markers": self._markers_state(),
                 "stats": self._stats_state(),
                 "show_stats": bool(self.ui.get("show_stats", True)),
@@ -3176,6 +3515,8 @@ class MinimapBackend:
             "game_only": bool(self.ui.get("game_only")),
             "game_active": bool(self._game_active()),
             "server_online": bool(self._server_online),
+            "teleport_request": self._teleport_request_state(),
+            "teleport_action": self._teleport_action_state(),
         }
         _write_json_atomic(self.paths["overlay"], payload)
 
@@ -3585,6 +3926,16 @@ class MinimapBackend:
                 self.refresh_parked()
             elif name == "load_parked":
                 self.load_parked(args.get("id"))
+            elif name == "set_growth_stop":
+                self.set_growth_stop(args.get("value"))
+            elif name == "growth_pause":
+                self.growth_pause(bool(args.get("on")))
+            elif name == "refresh_growth_stop":
+                self._service_growth_stop(force=True)
+                self.render()
+            elif name == "respond_teleport":
+                self.respond_teleport(args.get("id"),
+                                      bool(args.get("accept")))
             elif name == "close_big_map":
                 # кнопка «ВЫХОД [M]»: закрыть большую карту, если она открыта
                 if self._big_mode:
@@ -4768,6 +5119,12 @@ class MinimapBackend:
             if now - self._parked_service_at > 1.0:
                 self._parked_service_at = now
                 self._service_parked()
+            if now - self._growth_service_at > self.GROWTH_POLL_SECONDS:
+                self._growth_service_at = now
+                self._service_growth_stop()
+            if now - self._teleport_service_at > 1.0:
+                self._teleport_service_at = now
+                self._service_teleport()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
                 self._launcher_state_at = now
