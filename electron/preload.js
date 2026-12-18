@@ -21,6 +21,8 @@
  *   overlay.onState(cb)  -> unsubscribe()  overlay map/HUD payloads from main
  *   overlay.setHudHeight(px)  content height of the HUD panel (window follows)
  *   overlay.setMapExtra(px)   measured stats area below the square map
+ *   overlay.onTeleport(cb)    -> unsubscribe()  incoming teleport request or null
+ *   overlay.respondTeleport(id, accept) -> Promise  accept/decline a request
  *
  * Full-screen GUI editor (electron/overlay/editor.*) uses window.genoma.editor:
  *   editor.onState(cb)       -> unsubscribe()  editor payload (panels, origin, work area)
@@ -118,6 +120,18 @@ contextBridge.exposeInMainWorld('genoma', {
   overlay: {
     onState(callback) {
       return subscribe('overlay:state', callback);
+    },
+
+    onTeleport(callback) {
+      return subscribe('teleport:state', callback);
+    },
+
+    respondTeleport(id, accept) {
+      return ipcRenderer.invoke(
+        'overlay:teleport-respond',
+        id === null || id === undefined ? '' : String(id),
+        accept === true
+      );
     },
 
     setHudHeight(height) {

@@ -68,6 +68,7 @@
     layout: document.getElementById('big-layout'),
     center: document.getElementById('big-center'),
     infoCard: document.getElementById('big-info'),
+    infoTitle: document.getElementById('info-title'),
     infoMode: document.getElementById('info-mode'),
     infoImg: document.getElementById('info-img'),
     infoFallback: document.getElementById('info-fallback'),
@@ -115,6 +116,16 @@
     ownBlock: document.getElementById('own-block'),
     mapHint: document.getElementById('map-hint'),
     toggleParked: document.getElementById('toggle-parked'),
+    tabs: Array.from(document.querySelectorAll('.big-tab')),
+    growthBlock: document.getElementById('growth-block'),
+    growthCurrent: document.getElementById('growth-current'),
+    growthState: document.getElementById('growth-state'),
+    growthSlider: document.getElementById('growth-slider'),
+    growthInput: document.getElementById('growth-input'),
+    growthTargetLabel: document.getElementById('growth-target-label'),
+    growth88: document.getElementById('growth-88'),
+    growthToggle: document.getElementById('growth-toggle'),
+    growthStatus: document.getElementById('growth-status'),
     loadModal: document.getElementById('load-modal'),
     lmTitle: document.getElementById('lm-title'),
     lmText: document.getElementById('lm-text'),
@@ -166,6 +177,13 @@
   let teleportDeadline = 0; // smooth "запрос отправлен" TTL countdown
   let parkedSelectedId = ''; // selected saved-dino slot in parked mode
   let loadModalItem = null; // parked item awaiting load confirmation
+  let activeTab = 'map'; // 'slots' | 'map' | 'general'
+  let tabInitialized = false;
+  let tabIntentUntil = 0;
+  let growthTarget = 88;
+  let growthDebounce = 0;
+  let growthEditing = false;
+  let growthLocalUntil = 0;
   let parkedRefreshPendingUntil = 0; // optimistic "Обновление…" after click
 
   // view-mode interaction state
@@ -247,6 +265,7 @@
       parked_mode: source.parked_mode === true,
       parked: normalizeParkedClient(source.parked),
       parked_markers: normalizeParkedMarkersClient(source.parked_markers),
+      growth_stop: normalizeGrowthStopClient(source.growth_stop),
       markers: (Array.isArray(source.markers) ? source.markers : []).map((marker) => {
         const item = marker && typeof marker === 'object' ? marker : {};
         return Object.assign({}, item, {
@@ -357,6 +376,27 @@
         kind: typeof value.kind === 'string' ? value.kind : 'unknown'
       };
     });
+  }
+
+  function normalizeGrowthStopClient(raw) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const action = source.action && typeof source.action === 'object' ? source.action : {};
+    const actionStates = ['idle', 'loading', 'done', 'error'];
+    const target = Number(source.target);
+    const currentRaw = source.current;
+    const current = currentRaw === null || currentRaw === undefined || currentRaw === ''
+      ? NaN : Number(currentRaw);
+    return {
+      target: Number.isFinite(target) ? Math.max(0, Math.min(100, Math.round(target))) : 88,
+      enabled: source.enabled === true,
+      current: Number.isFinite(current) ? Math.max(0, Math.min(100, Math.round(current))) : null,
+      paused: source.paused === true,
+      pending: source.pending === true,
+      action: {
+        state: actionStates.includes(String(action.state)) ? String(action.state) : 'idle',
+        message: typeof action.message === 'string' ? action.message : ''
+      }
+    };
   }
 
   function normalizeParkingClient(raw) {
@@ -492,7 +532,7 @@
   // In parked mode the map shows only parked (white) dinos + the self marker;
   // ally markers/labels are hidden entirely.
   function activeMarkers() {
-    if (state.big_map && state.parked_mode === true) {
+    if (state.big_map && activeTab === 'slots') {
       const list = [];
       const self = state.markers.find((marker) => marker.self);
       if (self) list.push(self);
@@ -702,18 +742,31 @@
   function fillInfoCard() {
     renderParking();
     const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
-    const parkedMode = state.parked_mode === true;
+    const parkedMode = activeTab === 'slots';
+    const generalMode = activeTab === 'general';
+    const mapMode = !parkedMode && !generalMode;
     el.toggleParked.classList.toggle('on', parkedMode);
     if (!parkedMode) {
       parkedSelectedId = '';
       parkedListKey = '';
       if (!el.loadModal.hidden) closeLoadModal();
     }
+    el.tabs.forEach((button) => {
+      button.classList.toggle('active', button.dataset.tab === activeTab);
+    });
+    el.saveBtn.hidden = !parkedMode;
+    el.toggleParked.hidden = !parkedMode;
+    if (!parkedMode) el.parking.hidden = true;
     const own = selfCardData();
-    el.infoMode.textContent = parkedMode ? 'СПИСОК' : (ally ? 'СОЮЗНИК' : 'ВЫ');
-    el.infoMode.classList.toggle('ally', Boolean(ally) && !parkedMode);
+    if (el.infoTitle) {
+      el.infoTitle.textContent = parkedMode ? 'СОХРАНЁННЫЕ ДИНО'
+        : (generalMode ? 'СТОП РОСТА' : 'ИНФО О ДИНО');
+    }
+    el.infoMode.textContent = parkedMode ? 'СЛОТЫ' : (generalMode ? 'ОБЩЕЕ' : (ally ? 'СОЮЗНИК' : 'ВЫ'));
+    el.infoMode.classList.toggle('ally', Boolean(ally) && mapMode);
     // Hint over the map: only in the menu and only while allies are shown.
-    if (el.mapHint) el.mapHint.hidden = !(state.big_map && !parkedMode);
+    if (el.mapHint) el.mapHint.hidden = !(state.big_map && mapMode);
+    if (mapMode) el.allyHint.textContent = 'Нажмите на союзника для телепортации';
 
     // Own character block is ALWAYS rendered from map.self (own vitals, never
     // overwritten by the ally's empty vitals).
@@ -733,17 +786,31 @@
       if (el.ownBlock) el.ownBlock.hidden = true;
       el.allyBlock.hidden = true;
       el.allyHint.hidden = true;
+      el.growthBlock.hidden = true;
       el.teleportBarWrap.hidden = true;
       el.parkedBlock.hidden = false;
       renderParkedBlock();
       return;
     }
     el.parkedBlock.hidden = true;
+    if (generalMode) {
+      // ОБЩЕЕ: growth-stop panel replaces ally/parked content.
+      if (el.ownBlock) el.ownBlock.hidden = true;
+      el.allyBlock.hidden = true;
+      el.allyHint.hidden = true;
+      el.teleportBarWrap.hidden = true;
+      el.growthBlock.hidden = false;
+      renderGrowth();
+      return;
+    }
+    el.growthBlock.hidden = true;
     if (el.ownBlock) el.ownBlock.hidden = false;
 
     if (!ally) {
       el.allyBlock.hidden = true;
-      el.allyHint.hidden = false;
+      // The instruction now lives in the small pill above the map, so the
+      // bulky dashed hint in the card is no longer needed.
+      el.allyHint.hidden = true;
       el.teleportBarWrap.hidden = true;
       teleportDeadline = 0;
       return;
@@ -1113,6 +1180,122 @@
     sendCommand('load_parked', { id: item.id });
   }
 
+  /* ------------------------------------------------- growth stop (ОБЩЕЕ) */
+
+  function growthData() {
+    return state.growth_stop || normalizeGrowthStopClient(null);
+  }
+
+  function clampGrowth(value) {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 88;
+  }
+
+  function renderGrowth() {
+    const growth = growthData();
+    if (!growthDebounce && Date.now() > growthLocalUntil) growthTarget = growth.target;
+    growthTarget = clampGrowth(growthTarget);
+
+    const own = selfCardData();
+    const current = growth.current !== null ? growth.current : own.growth;
+    el.growthCurrent.textContent = current === null || current === undefined ? '—' : `${current}%`;
+    el.growthState.textContent = growth.pending ? 'ОБРАБОТКА…'
+      : (growth.paused ? 'ПАУЗА' : (growth.enabled ? 'СТОП ВКЛ' : 'РОСТ ИДЁТ'));
+    el.growthState.classList.toggle('paused', growth.paused === true);
+
+    el.growthSlider.value = String(growthTarget);
+    el.growthInput.value = String(growthTarget);
+    el.growthTargetLabel.textContent = `${growthTarget}%`;
+    document.querySelectorAll('.growth-preset').forEach((button) => {
+      button.classList.toggle('active', Number(button.dataset.preset) === growthTarget);
+    });
+    el.growth88.classList.toggle('active', growth.enabled === true && growth.target === 88);
+
+    const pending = growth.pending === true || growth.action.state === 'loading';
+    el.growthSlider.disabled = pending;
+    el.growthInput.disabled = pending;
+    el.growth88.disabled = pending;
+    el.growthToggle.disabled = pending;
+    document.querySelectorAll('.growth-preset').forEach((button) => {
+      button.disabled = pending;
+    });
+
+    el.growthToggle.textContent = growth.paused ? 'Возобновить рост' : 'Стоп роста';
+    el.growthToggle.classList.toggle('paused', growth.paused === true);
+
+    el.growthStatus.className = 'growth-status';
+    if (growth.action.state === 'error') {
+      el.growthStatus.textContent = growth.action.message || 'Ошибка';
+      el.growthStatus.classList.add('error');
+    } else if (growth.action.state === 'done') {
+      el.growthStatus.textContent = growth.action.message || 'Готово';
+    } else if (growth.paused) {
+      el.growthStatus.textContent = 'Рост остановлен';
+    } else if (growth.enabled) {
+      el.growthStatus.textContent = `Остановка на ${growth.target}%`;
+    } else {
+      el.growthStatus.textContent = '';
+    }
+  }
+
+  function scheduleGrowthTarget(value, immediate) {
+    growthTarget = clampGrowth(value);
+    growthLocalUntil = Date.now() + 2200;
+    renderGrowth();
+    if (growthDebounce) {
+      clearTimeout(growthDebounce);
+      growthDebounce = 0;
+    }
+    const fire = () => {
+      growthDebounce = 0;
+      sendCommand('set_growth_stop', { value: growthTarget });
+    };
+    if (immediate) {
+      fire();
+      return;
+    }
+    growthDebounce = setTimeout(fire, 450);
+  }
+
+  function onGrowthSlider() {
+    scheduleGrowthTarget(el.growthSlider.value, false);
+  }
+
+  function onGrowthInput() {
+    const value = clampGrowth(el.growthInput.value);
+    el.growthInput.value = String(value);
+    scheduleGrowthTarget(value, false);
+  }
+
+  function onGrowthPreset(event) {
+    const value = Number(event.currentTarget.dataset.preset);
+    scheduleGrowthTarget(value, true);
+  }
+
+  function onGrowth88() {
+    scheduleGrowthTarget(88, true);
+  }
+
+  function onGrowthPause() {
+    const growth = growthData();
+    sendCommand('growth_pause', { on: growth.paused !== true });
+  }
+
+  function switchTab(tab) {
+    if (!['slots', 'map', 'general'].includes(tab)) return;
+    const changed = tab !== activeTab;
+    activeTab = tab;
+    tabIntentUntil = Date.now() + 1800;
+    if (tab === 'slots') {
+      if (changed && state.parked_mode !== true) sendCommand('set_parked_mode', { value: true });
+    } else if (state.parked_mode === true) {
+      sendCommand('set_parked_mode', { value: false });
+    }
+    fillInfoCard();
+    renderMapOnly();
+    renderParking();
+  }
+
   /* ------------------------------------------------- save dino / parking */
 
   function effectiveParking() {
@@ -1136,9 +1319,14 @@
     const cancelled = parking.state === 'error' && /^отмен/i.test((parking.message || '').trim());
     const doneBannerVisible = parking.state === 'done' && !parkingLocalHide;
     const available = !parkingBusy(parking) && !doneBannerVisible;
-    el.saveBtn.hidden = false;
+    const slotsTab = activeTab === 'slots';
+    el.saveBtn.hidden = !slotsTab;
     el.saveBtn.disabled = !available;
     el.saveBtn.textContent = 'Сохранить динозавра';
+    if (!slotsTab) {
+      el.parking.hidden = true;
+      return;
+    }
 
     if (cancelled) {
       parkingLocalHide = false;
@@ -1788,6 +1976,13 @@
     const modeChanged = next.position !== state.position || next.style !== state.style;
     state = next;
     if (modeChanged) stripKey = '';
+    if (!tabInitialized) {
+      activeTab = state.parked_mode ? 'slots' : 'map';
+      tabInitialized = true;
+    } else if (Date.now() > tabIntentUntil) {
+      if (state.parked_mode && activeTab === 'map') activeTab = 'slots';
+      else if (!state.parked_mode && activeTab === 'slots') activeTab = 'map';
+    }
     syncSelection();
     render();
   }
@@ -1844,6 +2039,16 @@
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
   el.infoTeleport.addEventListener('click', onTeleportClick);
   el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
+  el.tabs.forEach((button) => {
+    button.addEventListener('click', () => switchTab(button.dataset.tab));
+  });
+  el.growthSlider.addEventListener('input', onGrowthSlider);
+  el.growthInput.addEventListener('input', onGrowthInput);
+  document.querySelectorAll('.growth-preset').forEach((button) => {
+    button.addEventListener('click', onGrowthPreset);
+  });
+  el.growth88.addEventListener('click', onGrowth88);
+  el.growthToggle.addEventListener('click', onGrowthPause);
   el.toggleParked.addEventListener('click', () => {
     closeLoadModal();
     sendCommand('set_parked_mode', { value: state.parked_mode !== true });

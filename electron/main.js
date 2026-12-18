@@ -114,6 +114,14 @@ const OVERLAY_MAX_FEED_WIDTH = 600;
 const OVERLAY_DEFAULT_FEED_WIDTH = 300;
 const OVERLAY_FEED_DEFAULT_HEIGHT = 120;
 const RENDERER_KILLFEED = path.join(__dirname, 'overlay', 'killfeed.html');
+
+// Teleport request notification: a small, non-focusable card in the bottom-right
+// corner of the primary work area (above the taskbar).
+const RENDERER_TELEPORT = path.join(__dirname, 'overlay', 'teleport.html');
+const OVERLAY_TELEPORT_TITLE = 'GenomaMap Overlay Teleport';
+const TELEPORT_WIDTH = 360;
+const TELEPORT_HEIGHT = 132;
+const TELEPORT_MARGIN = 24;
 const DEFAULT_PANEL_COLORS = {
   hud: '#a855f7',
   map_stats: '#a855f7',
@@ -352,6 +360,14 @@ let hudIgnoreMouse = null;
 let feedWin = null;
 let feedReady = false;
 let feedIgnoreMouse = null;
+
+// teleport request notification window
+let teleportWin = null;
+let teleportReady = false;
+let teleportIgnoreMouse = null;
+let teleportShownId = null; // request id currently on screen (duplicate guard)
+let teleportSentKey = null; // payload version last sent to the window
+const teleportResponded = new Set(); // ids already answered (double-click guard)
 
 let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
 let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
@@ -1562,6 +1578,56 @@ function normalizeParkedMarkers(raw) {
   });
 }
 
+const OVERLAY_ACTION_STATES = ['idle', 'loading', 'done', 'error'];
+
+function normalizeOverlayAction(raw) {
+  const action = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawState = String(action.state || '').toLowerCase();
+  const state = rawState === 'applying'
+    ? 'loading'
+    : (OVERLAY_ACTION_STATES.indexOf(rawState) >= 0 ? rawState : 'idle');
+  return {
+    state,
+    message: typeof action.message === 'string' ? action.message.slice(0, 400) : ''
+  };
+}
+
+function normalizeGrowthStop(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const currentValue = source.current;
+  const current = currentValue === null || currentValue === undefined || currentValue === ''
+    ? null
+    : (Number.isFinite(Number(currentValue))
+      ? Math.round(clampNumber(Number(currentValue), 0, 100))
+      : null);
+  return {
+    target: Math.round(clampNumber(numberOr(source.target, 0), 0, 100)),
+    enabled: source.enabled === true,
+    current,
+    paused: source.paused === true,
+    pending: source.pending === true,
+    action: normalizeOverlayAction(source.action)
+  };
+}
+
+function normalizeTeleportRequest(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const idValue = raw.id;
+  const id = idValue === null || idValue === undefined ? '' : String(idValue).slice(0, 96);
+  if (!id) return null;
+  const createdAt = Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : 0;
+  const ttlMs = Number.isFinite(Number(raw.ttlMs)) ? Math.max(0, Number(raw.ttlMs)) : 0;
+  let expiresAt = Number.isFinite(Number(raw.expiresAt)) ? Number(raw.expiresAt) : 0;
+  if (!expiresAt && createdAt && ttlMs) expiresAt = createdAt + ttlMs;
+  return {
+    id,
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 80) : '',
+    createdAt,
+    ttlMs,
+    expiresAt
+  };
+}
+
 function overlayMapPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
@@ -1603,7 +1669,9 @@ function overlayMapPayload(state) {
     parking: normalizeParking(map.parking),
     parked_mode: map.parked_mode === true,
     parked: normalizeParked(map.parked),
-    parked_markers: normalizeParkedMarkers(map.parked_markers)
+    parked_markers: normalizeParkedMarkers(map.parked_markers),
+    growth_stop: normalizeGrowthStop(map.growth_stop),
+    teleport_action: normalizeOverlayAction(source.teleport_action)
   };
 }
 
@@ -2111,6 +2179,186 @@ function createKillfeedWindow(feed) {
   return target;
 }
 
+// ------------------------------------------------------------ teleport card
+// Incoming teleport request (root overlay_state.teleport_request). The card is
+// created lazily, stays non-focusable and only becomes clickable while a
+// request is on screen (otherwise it is click-through, even when hidden).
+function teleportWindowBounds() {
+  const area = editorWorkArea();
+  return {
+    x: area.x + area.width - TELEPORT_WIDTH - TELEPORT_MARGIN,
+    y: area.y + area.height - TELEPORT_HEIGHT - TELEPORT_MARGIN,
+    width: TELEPORT_WIDTH,
+    height: TELEPORT_HEIGHT
+  };
+}
+
+function teleportPayload(state) {
+  const request = normalizeTeleportRequest(state && state.teleport_request);
+  if (!request) return { request: null };
+  // Raw request fields at the top level plus a `request` alias: overlay-ui's
+  // teleport.js accepts either shape.
+  return Object.assign({ request }, request);
+}
+
+function sendTeleportPayload(force) {
+  if (!teleportReady || !teleportWin || teleportWin.isDestroyed()) return;
+  const payload = teleportPayload(overlayState);
+  const request = payload.request;
+  const key = request ? `${request.id}|${request.expiresAt}|${request.name}` : 'none';
+  if (!force && key === teleportSentKey) return;
+  teleportSentKey = key;
+  overlaySend(teleportWin, 'teleport:state', payload);
+  log('overlay teleport payload', request ? { id: request.id, name: request.name } : 'none');
+}
+
+function createTeleportWindow() {
+  const bounds = teleportWindowBounds();
+  const target = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: false,
+    show: false,
+    title: OVERLAY_TELEPORT_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  teleportWin = target;
+  teleportReady = false;
+  teleportIgnoreMouse = null;
+  teleportSentKey = null;
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setMinimumSize(1, 1);
+    // Hidden by default; buttons only become clickable while the card is shown.
+    target.setIgnoreMouseEvents(true, { forward: true });
+    teleportIgnoreMouse = true;
+  } catch (err) {
+    log('overlay teleport topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(OVERLAY_TELEPORT_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (teleportWin !== target || target.isDestroyed()) return;
+    teleportReady = true;
+    log('overlay teleport ready');
+    applyTeleportState(overlayState);
+    sendTeleportPayload(true);
+  });
+  target.on('closed', () => {
+    if (teleportWin !== target) return;
+    teleportWin = null;
+    teleportReady = false;
+    teleportIgnoreMouse = null;
+    teleportShownId = null;
+    teleportSentKey = null;
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => {
+    if (teleportWin !== target) return;
+    sendTeleportPayload(true);
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('overlay teleport did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('overlay teleport render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (teleportWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_TELEPORT).catch((err) => {
+    log('overlay teleport load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
+function hideTeleportWindow() {
+  teleportShownId = null;
+  const target = teleportWin;
+  if (!target || target.isDestroyed()) return;
+  try {
+    if (target.isVisible()) {
+      target.hide();
+      log('overlay teleport hidden');
+    }
+    if (teleportIgnoreMouse !== true) {
+      target.setIgnoreMouseEvents(true, { forward: true });
+      teleportIgnoreMouse = true;
+    }
+  } catch (err) {
+    log('overlay teleport hide failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function applyTeleportState(state) {
+  const request = normalizeTeleportRequest(state && state.teleport_request);
+  const editorOpen = Boolean(editorWin && !editorWin.isDestroyed());
+  // The big map intentionally does not hide the notification: a teleport
+  // request must stay actionable. Only the GUI editor owns the screen.
+  if (!request || editorOpen) {
+    hideTeleportWindow();
+    if (!request) sendTeleportPayload(false);
+    return;
+  }
+  if (!teleportWin || teleportWin.isDestroyed()) createTeleportWindow();
+  const target = teleportWin;
+  if (!target || target.isDestroyed() || !teleportReady) return;
+  if (teleportShownId !== request.id) {
+    try {
+      target.setBounds(teleportWindowBounds());
+    } catch (err) {
+      log('overlay teleport bounds failed', err && err.message ? err.message : String(err));
+    }
+    teleportShownId = request.id;
+  }
+  try {
+    if (!target.isVisible()) {
+      target.showInactive();
+      log('overlay teleport shown', { id: request.id, name: request.name });
+    }
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.moveTop();
+    if (teleportIgnoreMouse !== false) {
+      target.setIgnoreMouseEvents(false);
+      teleportIgnoreMouse = false;
+      log('overlay teleport click-through=false');
+    }
+  } catch (err) {
+    log('overlay teleport show failed', err && err.message ? err.message : String(err));
+  }
+  sendTeleportPayload(false);
+}
+
 function setOverlayWindowVisible(target, visible, key) {
   if (!target || target.isDestroyed()) return;
   // The big map owns the screen; secondary overlays must not paint above it.
@@ -2467,9 +2715,10 @@ function applyOverlayState(state) {
       if (feedWin && !feedWin.isDestroyed()) setOverlayWindowVisible(feedWin, false, 'killfeed');
     }
 
-    applyOverlayMouse();
+  applyOverlayMouse();
   applyOverlayLauncher(state.launcher_visible !== false);
   applyEditorState();
+  applyTeleportState(state);
   sendOverlayState();
   scheduleGeomWrite();
 }
@@ -3021,7 +3270,47 @@ ipcMain.on('overlay:killfeed-size', (event, raw) => {
   sendEditorState();
 });
 
+// Teleport card buttons: forward the decision to the Python host. Both channel
+// names are accepted (`overlay:teleport-respond` per task contract, plus the
+// `overlay:respond-teleport` alias used by the overlay UI).
+async function handleTeleportRespond(_event, id, accept) {
+  const request = normalizeTeleportRequest(overlayState && overlayState.teleport_request);
+  const requestedId = id === null || id === undefined ? '' : String(id);
+  const currentId = request ? String(request.id) : '';
+  const targetId = requestedId || currentId;
+  if (!targetId) return { ok: false, error: 'no teleport request' };
+  if (request && requestedId && requestedId !== currentId) {
+    log('overlay teleport respond ignored: stale request id', { requestedId, currentId });
+    return { ok: false, stale: true };
+  }
+  if (teleportResponded.has(targetId)) {
+    log('overlay teleport respond ignored: duplicate', { id: targetId });
+    return { ok: true, duplicate: true };
+  }
+  teleportResponded.add(targetId);
+  if (teleportResponded.size > 64) {
+    const first = teleportResponded.values().next();
+    if (!first.done) teleportResponded.delete(first.value);
+  }
+  const value = accept === true || accept === 1 || accept === 'true';
+  log('overlay teleport respond', { id: targetId, accept: value });
+  try {
+    const result = await deliverCommand({
+      cmd: 'respond_teleport',
+      args: { id: targetId, accept: value }
+    });
+    return { ok: Boolean(result && result.ok), transport: result && result.transport, id: targetId, accept: value };
+  } catch (err) {
+    log('overlay teleport respond failed', err && err.message ? err.message : String(err));
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+ipcMain.handle('overlay:teleport-respond', handleTeleportRespond);
+ipcMain.handle('overlay:respond-teleport', handleTeleportRespond);
+
 function closeOverlayWindows() {
+  hideTeleportWindow();
   destroyEditorWindow();
   const targets = [['map', mapWin], ['hud', hudWin], ['killfeed', feedWin]];
   for (const [key, target] of targets) {

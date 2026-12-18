@@ -431,9 +431,63 @@ body.big-map-active .big-layout {
   inset: 20px 20px 68px;
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr) 286px;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
   z-index: 2;
+}
+
+/* ------------------------------------------------------------------- tabs */
+
+.big-tabs {
+  grid-column: 1 / -1;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 2px;
+}
+
+body.big-map-active .big-tabs {
+  display: flex;
+}
+
+.big-tab {
+  position: relative;
+  height: 32px;
+  padding: 0 20px;
+  border-radius: 9px;
+  border: 1px solid rgba(146, 102, 208, 0.4);
+  background: linear-gradient(160deg, rgba(38, 27, 54, 0.9), rgba(17, 12, 26, 0.9));
+  color: #a99ac4;
+  font: 600 10.5px "Segoe UI", sans-serif;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.big-tab:hover {
+  border-color: rgba(210, 130, 255, 0.7);
+  color: #e9dcff;
+}
+
+.big-tab.active {
+  border-color: rgba(210, 130, 255, 0.9);
+  background: linear-gradient(160deg, rgba(84, 44, 132, 0.95), rgba(34, 20, 54, 0.95));
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(168, 85, 247, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.big-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: #d282ff;
+  box-shadow: 0 0 8px rgba(210, 130, 255, 0.9);
 }
 
 /* ---------------------------------------------------------------- cards base */
@@ -2152,5 +2206,227 @@ body.big-map-active .save-dino {
 /* Info card: only vitals (HP/stamina/water/food); no battle stats. */
 .ally-stats,
 .info-species {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------ growth stop */
+
+.growth-block {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+  padding: 9px 10px 10px;
+  border-radius: 11px;
+  border: 1px solid rgba(120, 240, 180, 0.35);
+  background: linear-gradient(170deg, rgba(20, 40, 30, 0.55), rgba(16, 14, 24, 0.9));
+}
+
+.growth-block[hidden] {
+  display: none !important;
+}
+
+.growth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.growth-state {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #a8e8bd;
+}
+
+.growth-state.paused {
+  color: #ffd9a8;
+}
+
+.growth-current {
+  margin-top: 7px;
+  font-size: 10px;
+  color: #c4b6dc;
+}
+
+.growth-current b {
+  font-size: 22px;
+  font-weight: 700;
+  color: #ffffff;
+  vertical-align: -2px;
+  text-shadow: 0 0 12px rgba(74, 222, 128, 0.35);
+}
+
+.growth-target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.growth-slider {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  appearance: none;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(74, 222, 128, 0.7), rgba(34, 30, 44, 0.9));
+  outline: none;
+  cursor: pointer;
+}
+
+.growth-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #a8e8bd;
+  border: 2px solid #10291b;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.7);
+}
+
+.growth-input {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(146, 102, 208, 0.45);
+  background: rgba(18, 13, 28, 0.9);
+  color: #ffffff;
+  font: 600 11px "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.growth-input:focus {
+  outline: none;
+  border-color: rgba(210, 130, 255, 0.8);
+}
+
+.growth-pct {
+  font-size: 10px;
+  color: #9c8fb6;
+}
+
+.growth-target-line {
+  margin-top: 6px;
+  font-size: 9.5px;
+  color: #9c8fb6;
+}
+
+.growth-target-line b {
+  color: #eef2ff;
+  font-weight: 600;
+}
+
+.growth-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.growth-preset {
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid rgba(146, 102, 208, 0.4);
+  background: rgba(24, 17, 36, 0.9);
+  color: #d9cdf0;
+  font: 600 10px "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+
+.growth-preset:hover {
+  border-color: rgba(210, 130, 255, 0.75);
+}
+
+.growth-preset.active {
+  border-color: rgba(210, 130, 255, 0.85);
+  color: #ffffff;
+  background: rgba(58, 34, 86, 0.9);
+}
+
+.growth-88 {
+  width: 100%;
+  height: 32px;
+  margin-top: 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  background: linear-gradient(160deg, rgba(30, 58, 42, 0.9), rgba(16, 30, 22, 0.9));
+  color: #c7f5d6;
+  font: 600 10.5px "Segoe UI", sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.growth-88 .g88-check {
+  display: none;
+  color: #7ef0a8;
+  font-size: 12px;
+}
+
+.growth-88.active {
+  border-color: rgba(74, 222, 128, 0.95);
+  background: linear-gradient(160deg, rgba(36, 88, 56, 0.95), rgba(18, 44, 30, 0.95));
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(74, 222, 128, 0.3);
+}
+
+.growth-88.active .g88-check {
+  display: inline;
+}
+
+.growth-action {
+  width: 100%;
+  height: 34px;
+  margin-top: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 184, 107, 0.6);
+  background: linear-gradient(160deg, rgba(62, 42, 20, 0.95), rgba(30, 20, 12, 0.95));
+  color: #ffd9a8;
+  font: 600 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.growth-action.paused {
+  border-color: rgba(74, 222, 128, 0.65);
+  background: linear-gradient(160deg, rgba(28, 66, 46, 0.95), rgba(14, 32, 22, 0.95));
+  color: #d8ffe9;
+}
+
+.growth-action:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.growth-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.growth-status {
+  margin-top: 6px;
+  min-height: 12px;
+  font-size: 9.5px;
+  text-align: center;
+  color: #a8e8bd;
+}
+
+.growth-status.error {
+  color: #ff9aa4;
+}
+
+.no-grid .grid {
+  display: none !important;
+}
+
+/* hidden menu controls: CSS display rules must not override [hidden] */
+.save-dino[hidden],
+.load-parked[hidden],
+.exit-big[hidden],
+.parking[hidden],
+.set-follow[hidden] {
   display: none !important;
 }

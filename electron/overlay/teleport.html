@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>GenomaMap Overlay Teleport</title>
+  <link rel="stylesheet" href="teleport.css">
+</head>
+<body>
+  <div id="tp-card" class="tp-card" hidden>
+    <div class="tp-head">
+      <span class="tp-mark"></span>
+      <span class="tp-title">ЗАПРОС ТЕЛЕПОРТА</span>
+      <span id="tp-timer" class="tp-timer">00:00</span>
+    </div>
+    <div class="tp-body">
+      <span id="tp-name" class="tp-name">—</span>
+      <span class="tp-text">хочет телепортироваться к вам</span>
+    </div>
+    <div class="tp-actions">
+      <button id="tp-decline" class="tp-btn ghost" type="button">Отклонить</button>
+      <button id="tp-accept" class="tp-btn primary" type="button">Принять</button>
+    </div>
+    <div id="tp-status" class="tp-status"></div>
+  </div>
+  <script src="teleport.js"></script>
+</body>
+</html>

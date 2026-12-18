@@ -1,0 +1,171 @@
+/*
+ * GenomaMap overlay — incoming teleport request card (bottom-right).
+ * Purple/neon menu style; the window itself is transparent.
+ */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  color: #f0ecfa;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tp-card {
+  position: relative;
+  width: 100%;
+  padding: 10px 12px 9px;
+  border-radius: 12px;
+  background: linear-gradient(170deg, rgba(30, 20, 46, 0.98), rgba(11, 8, 17, 0.98));
+  border: 1px solid rgba(146, 102, 208, 0.65);
+  box-shadow:
+    0 0 20px rgba(168, 85, 247, 0.22),
+    0 14px 34px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+}
+
+.tp-card[hidden] {
+  display: none !important;
+}
+
+.tp-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tp-mark {
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d282ff;
+  box-shadow: 0 0 9px rgba(210, 130, 255, 0.9);
+  animation: tp-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tp-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.tp-title {
+  flex: 1 1 auto;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #e9dcff;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-timer {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #cbb8ec;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(18, 13, 28, 0.9);
+  border: 1px solid rgba(146, 102, 208, 0.35);
+}
+
+.tp-timer.urgent {
+  color: #ffb3bb;
+  border-color: rgba(255, 120, 140, 0.6);
+}
+
+.tp-body {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.tp-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tp-text {
+  font-size: 10.5px;
+  color: #c4b6dc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tp-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.tp-btn {
+  height: 29px;
+  border-radius: 8px;
+  font: 600 10.5px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  background: rgba(24, 17, 36, 0.92);
+  color: #d9cdf0;
+}
+
+.tp-btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.tp-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.tp-btn.ghost {
+  border-color: rgba(255, 120, 140, 0.5);
+  color: #ffb3bb;
+}
+
+.tp-btn.primary {
+  border-color: rgba(120, 240, 180, 0.65);
+  background: linear-gradient(160deg, #2f9c6d, #196044);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(40, 180, 120, 0.28);
+}
+
+.tp-status {
+  margin-top: 4px;
+  min-height: 11px;
+  font-size: 9px;
+  text-align: center;
+  color: #a8e8bd;
+}
+
+.tp-status.error {
+  color: #ff9aa4;
+}
+
+.tp-status.ok {
+  color: #a8e8bd;
+}

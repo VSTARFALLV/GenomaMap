@@ -716,11 +716,14 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 .map-col { display: flex; flex-direction: column; gap: 12px; height: 536px; }
 
-.hero-card { height: 160px; padding: 18px; }
-.hero-headline { margin-top: 14px; font-size: 17px; font-weight: 600; color: var(--text); line-height: 1.1; }
+/* The map column is a fixed 536 px tall stack (150 + 232 + 130 + 2*12 gaps).
+   Keep every card's content inside its height so nothing bleeds into the next
+   card: three display rows + slider must fit the 232 px card. */
+.hero-card { height: 150px; padding: 14px 18px; }
+.hero-headline { margin-top: 10px; font-size: 17px; font-weight: 600; color: var(--text); line-height: 1.1; }
 .hero-card.off .hero-headline { color: #d6cce8; }
-.hero-sub { margin-top: 9px; font-size: 10px; color: var(--soft); line-height: 1.2; }
-.hero-actions { margin-top: 17px; display: flex; gap: 12px; }
+.hero-sub { margin-top: 6px; font-size: 10px; color: var(--soft); line-height: 1.2; }
+.hero-actions { margin-top: 12px; display: flex; gap: 12px; }
 .radar {
   position: absolute;
   right: 20px; top: 12px;
@@ -731,15 +734,15 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 .radar svg { width: 100%; height: 100%; display: block; }
 
-.display-card { height: 206px; padding: 18px; }
-.display-card .row { margin-top: 12px; }
-.display-card .divider { margin: 12px 0 8px; }
-.display-card .row-static { margin-top: 0; padding: 0; }
-.display-card .slider-row { margin-top: 2px; }
+.display-card { height: 232px; padding: 14px 18px; }
+.display-card .row { margin-top: 8px; padding: 4px 0; }
+.display-card .divider { margin: 8px 0 6px; }
+.display-card .row-static { margin-top: 4px; padding: 0; }
+.display-card .slider-row { margin-top: 8px; }
 
-.account-card { height: 146px; padding: 18px; }
-.account-desc { margin-top: 8px; font-size: 9.5px; color: var(--dim); line-height: 1.2; }
-.account-row { margin-top: 14px; display: flex; align-items: center; gap: 14px; }
+.account-card { height: 130px; padding: 14px 18px; }
+.account-desc { margin-top: 6px; font-size: 9.5px; color: var(--dim); line-height: 1.2; }
+.account-row { margin-top: 10px; display: flex; align-items: center; gap: 14px; }
 .account-row .btn.steam { height: 46px; border-radius: 13px; }
 .login-status {
   margin-left: auto;

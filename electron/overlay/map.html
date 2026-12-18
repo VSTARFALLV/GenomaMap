@@ -9,16 +9,22 @@
   <div id="big-backdrop" class="big-backdrop" aria-hidden="true"></div>
 
   <div id="big-layout" class="big-layout">
+    <div id="big-tabs" class="big-tabs">
+      <button class="big-tab" data-tab="slots" type="button">СЛОТЫ</button>
+      <button class="big-tab" data-tab="map" type="button">КАРТА</button>
+      <button class="big-tab" data-tab="general" type="button">ОБЩЕЕ</button>
+    </div>
+
     <aside id="big-info" class="big-card info-card">
       <div class="card-head">
         <span class="card-mark"></span>
-        <span class="card-title">ИНФО О ДИНО</span>
+        <span class="card-title" id="info-title">ИНФО О ДИНО</span>
         <span id="info-mode" class="info-mode">ВЫ</span>
       </div>
 
       <div id="parked-block" class="parked-block" hidden>
         <div class="parked-head">
-          <span class="ally-flag">СОХРАНЁННЫЕ ДИНО</span>
+          <span class="ally-flag">СПИСОК</span>
           <span class="parked-head-right">
             <span id="parked-count" class="parked-count">0</span>
             <button id="parked-refresh" class="parked-refresh" type="button" title="Обновить список сохранённых дино">Обновить</button>
@@ -61,6 +67,29 @@
           <button id="parked-load" class="info-teleport parked-load" type="button">Распаковать динозавра</button>
           <div id="parked-action" class="parked-action"></div>
         </div>
+      </div>
+
+      <div id="growth-block" class="growth-block" hidden>
+        <div class="growth-head">
+          <span class="ally-flag">ЦЕЛЬ</span>
+          <span id="growth-state" class="growth-state">—</span>
+        </div>
+        <div class="growth-current">Ваш рост: <b id="growth-current">—</b></div>
+        <div class="growth-target-row">
+          <input id="growth-slider" class="growth-slider" type="range" min="0" max="100" step="1" value="88">
+          <input id="growth-input" class="growth-input" type="number" min="0" max="100" step="1" value="88">
+          <span class="growth-pct">%</span>
+        </div>
+        <div class="growth-target-line">Цель: <b id="growth-target-label">88%</b></div>
+        <div class="growth-presets">
+          <button class="growth-preset" data-preset="50" type="button">50</button>
+          <button class="growth-preset" data-preset="75" type="button">75</button>
+          <button class="growth-preset" data-preset="88" type="button">88</button>
+          <button class="growth-preset" data-preset="100" type="button">100</button>
+        </div>
+        <button id="growth-88" class="growth-88" type="button"><span class="g88-check">✓</span> 88%</button>
+        <button id="growth-toggle" class="growth-action" type="button">Стоп роста</button>
+        <div id="growth-status" class="growth-status"></div>
       </div>
 
       <div id="ally-block" class="ally-block" hidden>
