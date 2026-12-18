@@ -69,6 +69,7 @@
     server_online: true,
     game_active: true,
     logged_in: false,
+    base_url: "https://genoma-evrima.online",
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
       zoom_out: "F2", calibrate: "F11", follow: "F1",
@@ -157,6 +158,9 @@
     out.game_only = !!out.game_only;
     out.show_stats = !!out.show_stats;
     out.logged_in = !!out.logged_in;
+    out.base_url = String(out.base_url || "").indexOf("genoma-evrima.ru") !== -1
+      ? "https://www.genoma-evrima.ru"
+      : "https://genoma-evrima.online";
     out.hud.enabled = !!out.hud.enabled;
     for (const item of STATS) {
       out.stats[item.key] = !!out.stats[item.key];
@@ -875,10 +879,60 @@
     modal.setAttribute("aria-hidden", "false");
     const status = $("#cookie-status");
     if (status) { status.textContent = ""; status.className = "settings-status"; }
+    renderCookieBase();
     const input = $("#cookie-input");
     if (input) {
       input.value = "";
       setTimeout(() => { try { input.focus(); } catch (err) { /* ignore */ } }, 50);
+    }
+  }
+
+  function renderCookieBase() {
+    const seg = $("#cookie-base-seg");
+    if (!seg) return;
+    const legacy = String(state.base_url || "").indexOf("genoma-evrima.ru") !== -1;
+    const active = legacy ? "legacy" : "online";
+    seg.querySelectorAll("button").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.base === active);
+    });
+  }
+
+  async function setGenomaBase(mode) {
+    const status = $("#cookie-status");
+    const bridge = window.genoma;
+    const base = mode === "legacy"
+      ? "https://www.genoma-evrima.ru"
+      : "https://genoma-evrima.online";
+    if (!bridge || typeof bridge.setGenomaBase !== "function") {
+      if (status) {
+        status.textContent = "Смена сервера недоступна";
+        status.className = "settings-status error";
+      }
+      return;
+    }
+    if (status) {
+      status.textContent = "Переключаем сервер…";
+      status.className = "settings-status busy";
+    }
+    try {
+      const result = await Promise.resolve(bridge.setGenomaBase(base));
+      if (!result || result.ok !== true) {
+        throw new Error(result && result.error ? result.error : "Не удалось переключить сервер");
+      }
+      state.base_url = base;
+      renderCookieBase();
+      renderLogin();
+      if (status) {
+        status.textContent = mode === "legacy"
+          ? "Сервер: основной .ru. Войдите заново."
+          : "Сервер: зеркало .online. Войдите заново.";
+        status.className = "settings-status ok";
+      }
+    } catch (err) {
+      if (status) {
+        status.textContent = err && err.message ? err.message : "Не удалось переключить сервер";
+        status.className = "settings-status error";
+      }
     }
   }
 
@@ -979,6 +1033,9 @@
         break;
       case "cookie_submit":
         submitCookieLogin();
+        break;
+      case "set_base":
+        setGenomaBase(el.dataset.base);
         break;
       case "reset_config":
         runReset("config");

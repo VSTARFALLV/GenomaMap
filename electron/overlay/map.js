@@ -216,6 +216,9 @@
     const hotkeys = source.hotkeys && typeof source.hotkeys === 'object' ? source.hotkeys : {};
     return {
       visible: source.visible !== false,
+      base_url: typeof source.base_url === 'string' && source.base_url
+        ? source.base_url.replace(/\/+$/, '')
+        : 'https://genoma-evrima.online',
       size: Math.max(1, Number(source.size) || 360),
       caption: Math.max(0, Number(source.caption) || 0),
       panel_height: Math.max(0, Number(source.panel_height) || 0),
@@ -601,7 +604,7 @@
       el.infoImg.hidden = true;
       el.infoFallback.hidden = false;
     };
-    el.infoImg.src = `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
+    el.infoImg.src = `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
   function applyAllyImage(source) {
@@ -622,7 +625,7 @@
       el.allyImg.hidden = true;
       el.allyFallback.hidden = false;
     };
-    el.allyImg.src = `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
+    el.allyImg.src = `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
   function normalizeVitalsClient(raw) {
@@ -780,7 +783,7 @@
   let parkedListKey = '';
 
   function dinoImageUrl(species) {
-    return `https://genoma-evrima.online/images/dinos/${encodeURIComponent(species)}.png`;
+    return `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
   }
 
   function parkedImageSpecies(item) {

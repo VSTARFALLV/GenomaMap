@@ -80,9 +80,10 @@ const LAUNCHER_FADE_IN_MS = 220;
 
 // Steam login: independent persistent session so we do not touch the user's
 // installed browser profile.
-const STEAM_LOGIN_URL = 'https://genoma-evrima.online/auth/steam';
+let genomaBase = 'https://genoma-evrima.online';
+const STEAM_LOGIN_URL = () => genomaBase + '/auth/steam';
 const STEAM_PARTITION = 'persist:genoma-steam';
-const STEAM_COOKIE_URL = 'https://genoma-evrima.online';
+const STEAM_COOKIE_URL = () => genomaBase;
 const STEAM_COOKIE_NAME = 'genoma.sid';
 const STEAM_LOGIN_WIDTH = 600;
 const STEAM_LOGIN_HEIGHT = 900;
@@ -425,6 +426,9 @@ function refreshState(force) {
   if (!force && key === lastStateKey) return;
   lastStateKey = key;
   lastState = state;
+  if (typeof state.base_url === 'string' && state.base_url) {
+    genomaBase = state.base_url;
+  }
   sendToRenderer('state', state);
   log('state -> renderer', state.version || '?', state.map_status || '');
 }
@@ -443,7 +447,7 @@ async function syncSteamSessionCookie() {
   steamCookieSyncAttempted = true;
   try {
     const partition = session.fromPartition(STEAM_PARTITION);
-    const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL });
+    const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL() });
     const hit = Array.isArray(cookies)
       ? cookies.find((cookie) => cookie.name === STEAM_COOKIE_NAME && cookie.value)
       : null;
@@ -1181,10 +1185,10 @@ function steamLogin() {
         if (targetUrl === 'genomap://retry') {
           event.preventDefault();
           loginErrorShown = false;
-          loginWin.loadURL(STEAM_LOGIN_URL).catch(() => {});
+          loginWin.loadURL(STEAM_LOGIN_URL()).catch(() => {});
         } else if (targetUrl === 'genomap://browser') {
           event.preventDefault();
-          shell.openExternal(STEAM_LOGIN_URL).catch(() => {});
+          shell.openExternal(STEAM_LOGIN_URL()).catch(() => {});
         } else if (targetUrl === 'genomap://cookie') {
           event.preventDefault();
           sendToRenderer('login:open-cookie', {});
@@ -1203,7 +1207,7 @@ function steamLogin() {
         polling = true;
         try {
           if (!steamLoginAlive() || steamLoginWin !== loginWin) return;
-          const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL });
+          const cookies = await partition.cookies.get({ url: STEAM_COOKIE_URL() });
           const hit = Array.isArray(cookies)
             ? cookies.find((cookie) => cookie.name === STEAM_COOKIE_NAME && cookie.value)
             : null;
@@ -1235,7 +1239,7 @@ function steamLogin() {
         pollCookie();
       });
 
-      loginWin.loadURL(STEAM_LOGIN_URL).catch((err) => {
+      loginWin.loadURL(STEAM_LOGIN_URL()).catch((err) => {
         log('steam login load failed', err && err.message ? err.message : String(err));
       });
     } catch (err) {
@@ -1571,6 +1575,9 @@ function overlayMapPayload(state) {
   const stats = Array.isArray(map.stats) ? map.stats : [];
   return {
     visible,
+    base_url: typeof map.base_url === 'string' && map.base_url
+      ? map.base_url
+      : genomaBase,
     x: intOr(map.x, mapGeom.x),
     y: intOr(map.y, mapGeom.y),
     size,
@@ -3755,6 +3762,27 @@ ipcMain.handle('genoma:import-cookie', async (_event, rawCookie) => {
       : { ok: false, error: (delivered && delivered.error) || 'Не удалось сохранить cookie' };
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err) };
+  }
+});
+
+ipcMain.handle('genoma:set-base', async (_event, rawBase) => {
+  const text = String(rawBase == null ? '' : rawBase);
+  const base = text.indexOf('genoma-evrima.ru') !== -1
+    ? 'https://www.genoma-evrima.ru'
+    : 'https://genoma-evrima.online';
+  genomaBase = base;
+  try {
+    const partition = session.fromPartition(STEAM_PARTITION);
+    await partition.clearStorageData({ storages: ['cookies'] });
+  } catch (err) {
+    log('genoma base: steam cookies clear failed', err && err.message ? err.message : String(err));
+  }
+  try {
+    const delivered = await deliverCommand({ cmd: 'set_base_url', args: { value: base } });
+    log('genoma base switched', { base, ok: delivered && delivered.ok });
+    return { ok: Boolean(delivered && delivered.ok), base_url: base };
+  } catch (err) {
+    return { ok: false, base_url: base, error: err && err.message ? err.message : String(err) };
   }
 });
 

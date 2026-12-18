@@ -465,6 +465,17 @@ DEFAULT_COLORS = {
 }
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+GENOMA_BASE_ONLINE = "https://genoma-evrima.online"
+GENOMA_BASE_LEGACY = GENOMA_BASE_LEGACY
+
+
+def normalize_genoma_base(value: object) -> str:
+    text = str(value or "").strip().rstrip("/")
+    if "genoma-evrima.ru" in text:
+        return GENOMA_BASE_LEGACY
+    return GENOMA_BASE_ONLINE
+
+
 DEFAULTS: dict = {
     "config_version": CONFIG_VERSION,
     "map": "",
@@ -505,7 +516,7 @@ DEFAULTS: dict = {
     "live": {
         "enabled": True,
         "cookie": "",
-        "base_url": "https://genoma-evrima.online",
+        "base_url": GENOMA_BASE_ONLINE,
         "interval": 3.0,
     },
     "zoom": 1.0,
@@ -898,7 +909,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.1-beta.1"
+APP_VERSION = "2.23.2-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2673,7 +2684,7 @@ class MinimapBackend:
 
     def _parked_fetch_worker(self, live: dict, generation: int) -> None:
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or GENOMA_BASE_ONLINE).rstrip("/")
         headers = self._live_headers(base, live)
         items: Optional[List[dict]] = None
         error = ""
@@ -2754,7 +2765,7 @@ class MinimapBackend:
 
     def _parked_load_worker(self, parked_id: object, live: dict) -> None:
         base = str(live.get("base_url")
-                   or "https://www.genoma-evrima.ru").rstrip("/")
+                   or GENOMA_BASE_ONLINE).rstrip("/")
         headers = self._live_headers(base, live)
         ok = False
         message = ""
@@ -3040,6 +3051,8 @@ class MinimapBackend:
             "editor": {"open": bool(self._editor_open)},
             "map": {
                 "visible": bool(self._map_visible),
+                "base_url": normalize_genoma_base(
+                    (self.cfg.data.get("live") or {}).get("base_url")),
                 "x": int(map_x),
                 "y": int(map_y),
                 "size": int(self.size),
@@ -3622,6 +3635,8 @@ class MinimapBackend:
                     self.cfg.data.setdefault("hotkeys", {})[key] = str(
                         args.get("name") or "")
                 self.cfg.save()
+            elif name == "set_base_url":
+                self.set_base_url(args.get("value"))
             elif name == "set_cookie":
                 cookie = str(args.get("cookie") or "").strip()
                 if cookie:
@@ -3678,6 +3693,8 @@ class MinimapBackend:
             },
             "colors": self._colors_cfg(),
             "logged_in": self._account_verified is True,
+            "base_url": normalize_genoma_base(
+                (self.cfg.data.get("live") or {}).get("base_url")),
             "server_online": self._server_online,
             "game_active": bool(self._game_active()),
             "hotkeys": dict(self.cfg.data.get("hotkeys") or {}),
@@ -4213,13 +4230,16 @@ class MinimapBackend:
         }
         interval = max(1.2, _as_float(live.get("interval"), 2.0) or 2.0)
         authed = False
+        last_me_check = 0.0
         try:
             while not stop.is_set():
                 if generation != self._live_gen:
                     return
                 try:
-                    if not authed:
+                    now = time.time()
+                    if not authed or now - last_me_check > 20.0:
                         me = self._http_json(base + "/api/me", headers)
+                        last_me_check = now
                         authed = bool(me.get("loggedIn"))
                         if not authed:
                             self._account_verified = False
@@ -4650,6 +4670,24 @@ class MinimapBackend:
         self._live_error = None
         self._restart_live()
         self._write_launcher_state()
+
+    def set_base_url(self, value: object) -> None:
+        """Переключить зеркало Genoma (.online / .ru); cookie сбрасывается."""
+        base = normalize_genoma_base(value)
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            live = {}
+            self.cfg.data["live"] = live
+        if normalize_genoma_base(live.get("base_url")) == base:
+            return
+        live["base_url"] = base
+        live.pop("cookie", None)
+        self._account_verified = False
+        self.cfg.save()
+        self._notice("Сервер Genoma: " + base, 3)
+        self._restart_live()
+        self._write_launcher_state()
+        self.render()
 
     # -- главный цикл ------------------------------------------------------- #
 

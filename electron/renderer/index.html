@@ -567,6 +567,13 @@
       откройте DevTools → Application → Cookies → <b>genoma.sid</b>, скопируйте значение
       и вставьте сюда. Cookie сохранится только локально.
     </div>
+    <div class="cookie-base">
+      <span class="cookie-base-label">Сервер Genoma</span>
+      <div class="cookie-base-seg" id="cookie-base-seg">
+        <button type="button" data-action="set_base" data-base="online">Зеркало .online</button>
+        <button type="button" data-action="set_base" data-base="legacy">Основной .ru</button>
+      </div>
+    </div>
     <textarea id="cookie-input" class="cookie-input" spellcheck="false"
       placeholder="genoma.sid=... или только значение cookie"></textarea>
     <div class="cookie-actions">
