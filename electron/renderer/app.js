@@ -69,7 +69,7 @@
     server_online: true,
     game_active: true,
     logged_in: false,
-    base_url: "https://genoma-evrima.online",
+    base_url: "https://www.genoma-evrima.ru",
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "F3",
       zoom_out: "F2", calibrate: "F11", follow: "F1",

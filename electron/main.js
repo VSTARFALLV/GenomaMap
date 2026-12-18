@@ -80,7 +80,7 @@ const LAUNCHER_FADE_IN_MS = 220;
 
 // Steam login: independent persistent session so we do not touch the user's
 // installed browser profile.
-let genomaBase = 'https://genoma-evrima.online';
+let genomaBase = 'https://www.genoma-evrima.ru';
 const STEAM_LOGIN_URL = () => genomaBase + '/auth/steam';
 const STEAM_PARTITION = 'persist:genoma-steam';
 const STEAM_COOKIE_URL = () => genomaBase;

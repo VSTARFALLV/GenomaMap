@@ -504,7 +504,10 @@ body.big-map-active .big-card {
 }
 
 .info-card {
-  overflow: auto;
+  /* No native Windows scrollbar in the menu: the card never scrolls as a
+     whole; only the saved-dino list has its own styled scrollbar. */
+  overflow: hidden;
+  min-height: 0;
 }
 
 .settings-card {
@@ -1553,6 +1556,10 @@ body.big-map-active .save-dino {
   border-top: 1px solid rgba(146, 102, 208, 0.25);
 }
 
+.own-block[hidden] {
+  display: none !important;
+}
+
 .own-head {
   margin-bottom: 7px;
 }
@@ -1642,13 +1649,18 @@ body.big-map-active .save-dino {
 }
 
 .parked-block {
-  flex: 0 0 auto;
-  margin-bottom: 10px;
+  /* Parked mode fills the info card: the list is the only scrollable part,
+     the selected dino's details stay put below it. */
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: 0;
   padding: 9px 10px 10px;
   border-radius: 11px;
   border: 1px solid rgba(220, 230, 255, 0.38);
   background: linear-gradient(170deg, rgba(28, 32, 44, 0.7), rgba(16, 14, 24, 0.88));
-  min-height: 0;
+  overflow: hidden;
 }
 
 .parked-block[hidden] {
@@ -1694,14 +1706,77 @@ body.big-map-active .save-dino {
   color: #a8e8bd;
 }
 
-.parked-list {
+.parked-list-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 260px;
   margin-top: 8px;
+  display: flex;
+}
+
+.parked-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
   max-height: 260px;
-  overflow: auto;
-  padding-right: 2px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 11px;
+  overscroll-behavior: contain;
+  /* Native scrollbar (with Windows arrow buttons) is hidden completely; the
+     slim purple thumb is our own DOM element below. */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.parked-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.parked-scrollbar {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  bottom: 2px;
+  width: 6px;
+  border-radius: 6px;
+  background: rgba(28, 20, 42, 0.62);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.parked-scrollbar[hidden] {
+  display: none !important;
+}
+
+.parked-scroll-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  min-height: 30px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, rgba(214, 148, 255, 0.92), rgba(128, 60, 226, 0.94));
+  box-shadow: 0 0 7px rgba(168, 85, 247, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  cursor: grab;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.parked-scroll-thumb:hover {
+  background: linear-gradient(180deg, rgba(232, 184, 255, 0.98), rgba(156, 88, 246, 0.98));
+  box-shadow: 0 0 10px rgba(196, 130, 255, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.parked-scroll-thumb.dragging {
+  cursor: grabbing;
+  background: linear-gradient(180deg, rgba(240, 200, 255, 1), rgba(174, 108, 255, 1));
 }
 
 .parked-row {
@@ -1828,6 +1903,7 @@ body.big-map-active .save-dino {
 }
 
 .parked-details {
+  flex: 0 0 auto;
   margin-top: 9px;
   padding-top: 9px;
   border-top: 1px solid rgba(220, 230, 255, 0.18);
@@ -2000,6 +2076,87 @@ body.big-map-active .save-dino {
 
 .mlabel.parked .ml-dino {
   color: #d8ddff;
+}
+
+.parked-head,
+.parked-status {
+  flex: 0 0 auto;
+}
+
+/* Selected saved dino: the dot and its label light up on the map. */
+.big-map .marker.parked.selected {
+  --ms: 12px;
+  box-shadow:
+    0 0 0 3px rgba(255, 255, 255, 0.92),
+    0 0 16px rgba(210, 160, 255, 0.95),
+    0 0 26px rgba(168, 85, 247, 0.7);
+  animation: parkedsel 1.6s ease-out infinite;
+  z-index: 3;
+}
+
+@keyframes parkedsel {
+  0% { outline: 2px solid rgba(255, 255, 255, 0.85); outline-offset: 2px; }
+  100% { outline: 2px solid rgba(255, 255, 255, 0); outline-offset: 12px; }
+}
+
+.mlabel.parked.selected {
+  border-color: rgba(255, 255, 255, 1);
+  background: linear-gradient(170deg, rgba(92, 62, 142, 0.98), rgba(30, 22, 50, 0.98));
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.82),
+    0 0 22px rgba(200, 140, 255, 0.9),
+    0 0 36px rgba(168, 85, 247, 0.55),
+    0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+.mlabel.parked.selected .ml-name {
+  color: #ffffff;
+}
+
+.mlabel.parked.selected .ml-dino {
+  color: #f1e6ff;
+}
+
+.mlabel.multi.parked .ml-row.selected {
+  margin: 0 -4px;
+  padding-left: 4px;
+  padding-right: 4px;
+  border-radius: 6px;
+  background: rgba(190, 130, 255, 0.22);
+}
+
+.mlabel.multi.parked .ml-row.selected .ml-name {
+  color: #ffffff;
+}
+
+/* Small hint over the map in the menu (allies mode). */
+.map-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  max-width: calc(100% - 24px);
+  padding: 5px 12px 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(146, 102, 208, 0.5);
+  background: rgba(10, 8, 17, 0.82);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  color: #e4d6fb;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.map-hint[hidden] {
+  display: none !important;
 }
 
 /* Info card: only vitals (HP/stamina/water/food); no battle stats. */

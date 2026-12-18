@@ -466,14 +466,15 @@ DEFAULT_COLORS = {
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 GENOMA_BASE_ONLINE = "https://genoma-evrima.online"
-GENOMA_BASE_LEGACY = GENOMA_BASE_LEGACY
+GENOMA_BASE_LEGACY = "https://www.genoma-evrima.ru"
 
 
 def normalize_genoma_base(value: object) -> str:
-    text = str(value or "").strip().rstrip("/")
-    if "genoma-evrima.ru" in text:
-        return GENOMA_BASE_LEGACY
-    return GENOMA_BASE_ONLINE
+    """Выбранный сервер Genoma: .online -> зеркало, всё остальное -> основной .ru."""
+    text = str(value or "").strip().lower().rstrip("/")
+    if text in ("online", "mirror", "зеркало") or "genoma-evrima.online" in text:
+        return GENOMA_BASE_ONLINE
+    return GENOMA_BASE_LEGACY
 
 
 DEFAULTS: dict = {
@@ -516,7 +517,7 @@ DEFAULTS: dict = {
     "live": {
         "enabled": True,
         "cookie": "",
-        "base_url": GENOMA_BASE_ONLINE,
+        "base_url": GENOMA_BASE_LEGACY,
         "interval": 3.0,
     },
     "zoom": 1.0,
@@ -647,8 +648,7 @@ def _migrate_config(raw: dict) -> dict:
     base_url = str(raw_live.get("base_url") or DEFAULTS["live"]["base_url"]).strip()
     if not base_url.startswith(("http://", "https://")):
         base_url = DEFAULTS["live"]["base_url"]
-    if "genoma-evrima.ru" in base_url:
-        base_url = "https://genoma-evrima.online"
+    base_url = normalize_genoma_base(base_url)
     live = {
         "enabled": bool(raw_live.get("enabled", True)),
         "cookie": str(raw_live.get("cookie") or ""),
@@ -794,9 +794,7 @@ def _fallback_config(raw: object) -> dict:
                     data["live"]["cookie"] = str(live["cookie"])
                 base_url = str(live.get("base_url") or "")
                 if base_url.startswith(("http://", "https://")):
-                    if "genoma-evrima.ru" in base_url:
-                        base_url = "https://genoma-evrima.online"
-                    data["live"]["base_url"] = base_url.rstrip("/")
+                    data["live"]["base_url"] = normalize_genoma_base(base_url)
     except Exception:
         pass
     data["config_version"] = CONFIG_VERSION
@@ -909,7 +907,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.2-beta.1"
+APP_VERSION = "2.23.3-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -2133,7 +2131,7 @@ class MinimapBackend:
     def _load_profile(self, steam_id: str, generation: int) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         data = None
         try:
@@ -2191,7 +2189,7 @@ class MinimapBackend:
     def _send_teleport(self, steam_id: str) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         ok = False
         message = ""
@@ -2354,7 +2352,7 @@ class MinimapBackend:
 
     def _park_worker(self, live: dict, generation: int) -> None:
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         terminal = False
         try:
@@ -2511,6 +2509,35 @@ class MinimapBackend:
         except (TypeError, ValueError):
             return text
 
+    @staticmethod
+    def _parked_mutation_name(value: object) -> str:
+        """Название мутации из значения inventory; числовые веса отбрасываем."""
+        if isinstance(value, dict):
+            for key in ("name", "label", "title", "mutation"):
+                candidate = value.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    return " ".join(candidate.split())
+            return ""
+        if isinstance(value, (list, tuple)):
+            for entry in value:
+                text = MinimapBackend._parked_mutation_name(entry)
+                if text:
+                    return text
+            return ""
+        if value is None or isinstance(value, bool):
+            return ""
+        if isinstance(value, (int, float)):
+            return ""  # коэффициенты/веса мутаций — не названия
+        text = " ".join(str(value).split())
+        if not text or text.lower() in ("none", "null", "undefined", "nan"):
+            return ""
+        try:
+            float(text.replace(",", "."))
+            return ""  # "0.25", "0.10000000149011612" и т.п.
+        except ValueError:
+            pass
+        return text
+
     def _parked_parse_item(self, item: object, index: int) -> Optional[dict]:
         """Элемент /api/dino/inventory -> запись для state (task-39)."""
         if not isinstance(item, dict):
@@ -2530,7 +2557,11 @@ class MinimapBackend:
             except (TypeError, ValueError):
                 grow = None
         rebirths = 0
-        for key in ("rebirths", "rebirthCount", "respawns", "respawnCount"):
+        # Genoma inventory exposes elder stacks (Elder/Prime progression)
+        # instead of an explicit rebirths counter; treat them as rebirths
+        # unless the API provides a dedicated field.
+        for key in ("rebirths", "rebirthCount", "respawns", "respawnCount",
+                    "elderStacks"):
             value = item.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 rebirths = int(value)
@@ -2540,20 +2571,15 @@ class MinimapBackend:
         if raw_mutations is None:
             raw_mutations = item.get("mut")
         if isinstance(raw_mutations, dict):
-            for key in sorted(raw_mutations.keys(), key=str):
-                value = raw_mutations.get(key)
-                if isinstance(value, dict):
-                    value = value.get("name")
-                text = str(value or "").strip()
-                if text and text.lower() != "none":
-                    mutations.append(text)
+            values = [raw_mutations[key] for key in sorted(raw_mutations.keys(), key=str)]
         elif isinstance(raw_mutations, list):
-            for value in raw_mutations:
-                if isinstance(value, dict):
-                    value = value.get("name")
-                text = str(value or "").strip()
-                if text and text.lower() != "none":
-                    mutations.append(text)
+            values = list(raw_mutations)
+        else:
+            values = []
+        for value in values:
+            text = self._parked_mutation_name(value)
+            if text and text not in mutations:
+                mutations.append(text)
         location = item.get("location")
         wx = wy = None
         fx = fy = None
@@ -2684,7 +2710,7 @@ class MinimapBackend:
 
     def _parked_fetch_worker(self, live: dict, generation: int) -> None:
         base = str(live.get("base_url")
-                   or GENOMA_BASE_ONLINE).rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         items: Optional[List[dict]] = None
         error = ""
@@ -2765,7 +2791,7 @@ class MinimapBackend:
 
     def _parked_load_worker(self, parked_id: object, live: dict) -> None:
         base = str(live.get("base_url")
-                   or GENOMA_BASE_ONLINE).rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         ok = False
         message = ""
@@ -4166,7 +4192,7 @@ class MinimapBackend:
     def _server_loop(self) -> None:
         live = self.cfg.data.get("live") or {}
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = {
             "Accept": "application/json",
             "User-Agent": str(live.get("ua") or DEFAULT_UA),
@@ -4200,7 +4226,7 @@ class MinimapBackend:
     def _vitals_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         try:
             while not stop.is_set():
@@ -4221,7 +4247,7 @@ class MinimapBackend:
     def _live_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = {
             "Accept": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -4407,7 +4433,7 @@ class MinimapBackend:
     def _killfeed_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
-                   or "https://genoma-evrima.online").rstrip("/")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
         interval = 1.5
         authed = False

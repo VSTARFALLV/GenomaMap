@@ -22,7 +22,12 @@
           <span id="parked-count" class="parked-count">0</span>
         </div>
         <div id="parked-status" class="parked-status" hidden></div>
-        <div id="parked-list" class="parked-list"></div>
+        <div class="parked-list-wrap">
+          <div id="parked-list" class="parked-list"></div>
+          <div id="parked-scrollbar" class="parked-scrollbar" hidden>
+            <div id="parked-scroll-thumb" class="parked-scroll-thumb"></div>
+          </div>
+        </div>
         <div id="parked-details" class="parked-details" hidden>
           <div class="parked-details-top">
             <div class="parked-media">
@@ -50,9 +55,7 @@
             <span class="as-label">Мутации</span>
             <div id="parked-mutations" class="parked-mutations">—</div>
           </div>
-          <div class="parked-line"><span class="as-label">Слот</span><b id="parked-slot">—</b></div>
-          <div class="parked-line"><span class="as-label">Локация</span><span id="parked-location">—</span></div>
-        <button id="parked-load" class="info-teleport parked-load" type="button">Распаковать динозавра</button>
+          <button id="parked-load" class="info-teleport parked-load" type="button">Распаковать динозавра</button>
           <div id="parked-action" class="parked-action"></div>
         </div>
       </div>
@@ -85,7 +88,7 @@
 
       <div id="ally-hint" class="ally-hint">Нажмите на союзника, чтобы посмотреть его характеристики</div>
 
-      <div class="own-block">
+      <div id="own-block" class="own-block">
         <div class="own-head"><span class="own-flag">МОЙ ДИНО</span></div>
         <div class="info-top">
           <div class="info-media">
@@ -120,6 +123,7 @@
           <div id="tooltip" class="tooltip"></div>
           <div id="empty" class="empty">Карта не загружена</div>
           <div id="edit-chip" class="edit-chip">ПРОСМОТР · F9 — выйти</div>
+          <div id="map-hint" class="map-hint" hidden>Нажмите на союзника для телепортации</div>
         </div>
         <div id="stats-slot" class="stats-slot">
           <div id="strip" class="stats-strip"></div>

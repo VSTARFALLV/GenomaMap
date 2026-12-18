@@ -97,6 +97,8 @@
     parkedCount: document.getElementById('parked-count'),
     parkedStatus: document.getElementById('parked-status'),
     parkedList: document.getElementById('parked-list'),
+    parkedScrollbar: document.getElementById('parked-scrollbar'),
+    parkedScrollThumb: document.getElementById('parked-scroll-thumb'),
     parkedDetails: document.getElementById('parked-details'),
     parkedImg: document.getElementById('parked-img'),
     parkedFallback: document.getElementById('parked-fallback'),
@@ -109,10 +111,10 @@
     parkedRebirths: document.getElementById('parked-rebirths'),
     parkedMutCount: document.getElementById('parked-mut-count'),
     parkedMutations: document.getElementById('parked-mutations'),
-    parkedSlot: document.getElementById('parked-slot'),
-    parkedLocation: document.getElementById('parked-location'),
     parkedLoad: document.getElementById('parked-load'),
     parkedAction: document.getElementById('parked-action'),
+    ownBlock: document.getElementById('own-block'),
+    mapHint: document.getElementById('map-hint'),
     toggleParked: document.getElementById('toggle-parked'),
     loadModal: document.getElementById('load-modal'),
     lmTitle: document.getElementById('lm-title'),
@@ -218,7 +220,7 @@
       visible: source.visible !== false,
       base_url: typeof source.base_url === 'string' && source.base_url
         ? source.base_url.replace(/\/+$/, '')
-        : 'https://genoma-evrima.online',
+        : 'https://www.genoma-evrima.ru',
       size: Math.max(1, Number(source.size) || 360),
       caption: Math.max(0, Number(source.caption) || 0),
       panel_height: Math.max(0, Number(source.panel_height) || 0),
@@ -460,9 +462,14 @@
         el.markers.appendChild(node);
       }
       node.classList.toggle('parked', marker.parked === true);
+      const selectedParked = marker.parked === true && state.big_map
+        && state.parked_mode === true && Boolean(parkedSelectedId)
+        && String(marker.id) === String(parkedSelectedId);
+      node.classList.toggle('selected', selectedParked);
       const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
       node.style.setProperty('--mc', color);
-      node.style.setProperty('--ms', (marker.self ? radius + 3 : radius) + 'px');
+      // --ms is inline, so the selected marker's bigger size is set here too.
+      node.style.setProperty('--ms', (marker.self ? radius + 3 : (selectedParked ? radius + 5 : radius)) + 'px');
       node.dataset.steamId = marker.steamId || '';
       node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
       node.dataset.kind = marker.kind || 'unknown';
@@ -604,7 +611,7 @@
       el.infoImg.hidden = true;
       el.infoFallback.hidden = false;
     };
-    el.infoImg.src = `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
+    el.infoImg.src = dinoImageUrl(species);
   }
 
   function applyAllyImage(source) {
@@ -625,7 +632,7 @@
       el.allyImg.hidden = true;
       el.allyFallback.hidden = false;
     };
-    el.allyImg.src = `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
+    el.allyImg.src = dinoImageUrl(species);
   }
 
   function normalizeVitalsClient(raw) {
@@ -707,6 +714,8 @@
     const own = selfCardData();
     el.infoMode.textContent = parkedMode ? 'СПИСОК' : (ally ? 'СОЮЗНИК' : 'ВЫ');
     el.infoMode.classList.toggle('ally', Boolean(ally) && !parkedMode);
+    // Hint over the map: only in the menu and only while allies are shown.
+    if (el.mapHint) el.mapHint.hidden = !(state.big_map && !parkedMode);
 
     // Own character block is ALWAYS rendered from map.self (own vitals, never
     // overwritten by the ally's empty vitals).
@@ -722,6 +731,8 @@
     renderVitals(own.vitals);
 
     if (parkedMode) {
+      // Parked/unpack mode: no own-dino block, only the saved-dino list.
+      if (el.ownBlock) el.ownBlock.hidden = true;
       el.allyBlock.hidden = true;
       el.allyHint.hidden = true;
       el.teleportBarWrap.hidden = true;
@@ -730,6 +741,7 @@
       return;
     }
     el.parkedBlock.hidden = true;
+    if (el.ownBlock) el.ownBlock.hidden = false;
 
     if (!ally) {
       el.allyBlock.hidden = true;
@@ -783,7 +795,9 @@
   let parkedListKey = '';
 
   function dinoImageUrl(species) {
-    return `${state.base_url}/images/dinos/${encodeURIComponent(species)}.png`;
+    // Bundled 2D renders made from Genoma's own GLB dino models. If a species
+    // is missing, the existing SVG silhouette fallback is shown instead.
+    return `dinos/${encodeURIComponent(species)}.png`;
   }
 
   function parkedImageSpecies(item) {
@@ -818,7 +832,74 @@
     el.parkedImg.src = dinoImageUrl(species);
   }
 
+  // Custom thin scrollbar for the saved-dino list only: no native Windows
+  // arrows/track; the thumb is draggable and the track is clickable.
+  function updateParkedScrollbar() {
+    const list = el.parkedList;
+    const bar = el.parkedScrollbar;
+    const thumb = el.parkedScrollThumb;
+    if (!list || !bar || !thumb) return;
+    const max = list.scrollHeight - list.clientHeight;
+    if (max <= 1) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    const trackH = list.clientHeight;
+    const thumbH = Math.max(30, Math.round(trackH * (list.clientHeight / list.scrollHeight)));
+    thumb.style.height = thumbH + 'px';
+    const travel = Math.max(1, trackH - thumbH);
+    const top = Math.round((list.scrollTop / max) * travel);
+    thumb.style.transform = `translateY(${top}px)`;
+  }
+
+  function bindParkedScrollbar() {
+    if (!el.parkedScrollbar || !el.parkedScrollThumb || !el.parkedList) return;
+    el.parkedList.addEventListener('scroll', updateParkedScrollbar);
+    el.parkedScrollbar.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      el.parkedList.scrollTop += event.deltaY;
+    }, { passive: false });
+    el.parkedScrollbar.addEventListener('mousedown', (event) => {
+      const list = el.parkedList;
+      const thumb = el.parkedScrollThumb;
+      const bar = el.parkedScrollbar;
+      const max = list.scrollHeight - list.clientHeight;
+      if (max <= 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const rect = bar.getBoundingClientRect();
+      if (event.target === thumb) {
+        const startY = event.clientY;
+        const startScroll = list.scrollTop;
+        const thumbH = thumb.getBoundingClientRect().height;
+        const travel = Math.max(1, rect.height - thumbH);
+        thumb.classList.add('dragging');
+        const onMove = (move) => {
+          list.scrollTop = clamp(startScroll + ((move.clientY - startY) / travel) * max, 0, max);
+        };
+        const onUp = () => {
+          thumb.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        return;
+      }
+      // Click on the track: jump so the thumb centres on the click.
+      const thumbH = thumb.getBoundingClientRect().height;
+      const travel = Math.max(1, rect.height - thumbH);
+      const y = event.clientY - rect.top - thumbH / 2;
+      list.scrollTop = clamp((y / travel) * max, 0, max);
+    });
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => updateParkedScrollbar()).observe(el.parkedList);
+    }
+  }
+
   function rebuildParkedList(items) {
+    const prevScroll = el.parkedList.scrollTop || 0;
     el.parkedList.innerHTML = '';
     for (const item of items) {
       const row = document.createElement('div');
@@ -888,6 +969,8 @@
       row.addEventListener('click', () => selectParked(item.id));
       el.parkedList.appendChild(row);
     }
+    el.parkedList.scrollTop = prevScroll;
+    updateParkedScrollbar();
   }
 
   function fillParkedDetails(item, parked) {
@@ -901,10 +984,6 @@
     el.parkedMutations.innerHTML = item.mutations.length
       ? item.mutations.map((mutation) => `<span class="mut-chip">${escapeHtml(mutation)}</span>`).join('')
       : '—';
-    el.parkedSlot.textContent = item.slotName || '—';
-    el.parkedLocation.textContent = item.has_location && item.fx !== null && item.fy !== null
-      ? `на карте · ${Math.round(item.fx * 100)}% / ${Math.round(item.fy * 100)}%`
-      : (item.has_location ? 'на карте' : '—');
     applyParkedDetailsImage(item);
 
     const action = parked.action || { state: 'idle', message: '' };
@@ -957,29 +1036,51 @@
     if (!parkedSelectedId && items.length) parkedSelectedId = items[0].id;
     const selected = items.find((item) => item.id === parkedSelectedId) || null;
 
+    // Selection is NOT part of the list key: clicking a slot must not rebuild
+    // the list (that would reset its scroll and shift the details block).
     const listKey = items.map((item) => [item.id, item.dino, item.dinoLabel, item.grow, item.prime,
       item.rebirths, item.mutations.length, item.locked].join(':')).join('|')
-      + '#' + parkedSelectedId + '#' + items.length;
+      + '#' + items.length;
     if (listKey !== parkedListKey) {
       parkedListKey = listKey;
       rebuildParkedList(items);
     }
+    el.parkedList.querySelectorAll('.parked-row').forEach((row) => {
+      row.classList.toggle('active', row.dataset.parkedId === parkedSelectedId);
+    });
 
     if (!selected) {
       el.parkedDetails.hidden = true;
+      updateParkedScrollbar();
       return;
     }
     el.parkedDetails.hidden = false;
     fillParkedDetails(selected, parked);
+    updateParkedScrollbar();
   }
 
   function selectParked(id) {
     if (!id) return;
     parkedSelectedId = String(id);
-    parkedListKey = '';
     fillInfoCard();
+    scrollParkedRowIntoView(parkedSelectedId);
+    updateParkedScrollbar();
+    // Highlight the selected parked dino on the map (marker + label).
+    renderMapOnly();
+  }
+
+  function scrollParkedRowIntoView(id) {
+    // Scroll ONLY the parked list; the selected dino details and the info card
+    // must stay where they are.
     const row = el.parkedList.querySelector(`[data-parked-id="${String(id).replace(/"/g, '')}"]`);
-    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+    if (!row) return;
+    const rowRect = row.getBoundingClientRect();
+    const listRect = el.parkedList.getBoundingClientRect();
+    if (rowRect.top < listRect.top) {
+      el.parkedList.scrollTop -= (listRect.top - rowRect.top) + 4;
+    } else if (rowRect.bottom > listRect.bottom) {
+      el.parkedList.scrollTop += (rowRect.bottom - listRect.bottom) + 4;
+    }
   }
 
   function openLoadModal() {
@@ -1274,6 +1375,7 @@
     }
     const key = [
       Math.round(view.size), view.left.toFixed(4), view.top.toFixed(4), view.zoom.toFixed(3),
+      state.parked_mode === true ? parkedSelectedId : '',
       activeMarkers().map((marker) => `${marker.self ? 's' : (marker.parked ? 'p' : 'a')}:`
         + `${marker.steamId || ''}:${marker.id || ''}:${marker.name}:${marker.dino}:${marker.grow}:`
         + `${marker.rebirths || 0}:${marker.fx}:${marker.fy}`).join('|')
@@ -1306,12 +1408,15 @@
       const node = document.createElement('div');
       const multi = group.items.length > 1;
       const parked = group.items[0].marker.parked === true;
-      node.className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '');
+      const parkedChosen = parked && Boolean(parkedSelectedId)
+        && group.items.some((item) => String(item.marker.id) === String(parkedSelectedId));
+      node.className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '')
+        + (parkedChosen ? ' selected' : '');
       node.dataset.steamId = group.items[0].marker.steamId || '';
       node.dataset.parkedId = parked ? (group.items[0].marker.id || '') : '';
       if (multi) {
         node.innerHTML = group.items.slice(0, 6).map((item) => (
-          `<div class="ml-row" data-steam-id="${escapeHtml(item.marker.steamId || '')}"`
+          `<div class="ml-row${parked && String(item.marker.id) === String(parkedSelectedId) ? ' selected' : ''}" data-steam-id="${escapeHtml(item.marker.steamId || '')}"`
           + ` data-parked-id="${escapeHtml(item.marker.parked ? (item.marker.id || '') : '')}">`
           + `<div class="ml-name">${escapeHtml(item.marker.parked ? (item.marker.dino || '—') : (item.marker.name || '—'))}</div>`
           + `<div class="ml-dino">${escapeHtml(item.marker.parked
@@ -1747,6 +1852,7 @@
   }
 
   bindMarkerHover();
+  bindParkedScrollbar();
   buildGrid();
   el.markers.addEventListener('click', onMarkerClick);
   el.followBtn.addEventListener('click', () => sendCommand('toggle_follow', {}));
