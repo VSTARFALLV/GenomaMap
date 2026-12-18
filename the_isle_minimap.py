@@ -907,7 +907,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.3-beta.1"
+APP_VERSION = "2.23.4-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1131,6 +1131,8 @@ class MinimapBackend:
         self._parked_lock = threading.Lock()
         self._parked_items: List[dict] = []
         self._parked_loading = False
+        self._parked_loading_visible = False
+        self._parked_logged = False
         self._parked_error = ""
         self._parked_available = False
         self._parked_action = {"state": "idle", "message": ""}
@@ -2492,7 +2494,7 @@ class MinimapBackend:
 
     # -- сохранённые дино (паркинг): меню, белые метки ---------------------- #
 
-    PARKED_POLL_SECONDS = 5.0
+    PARKED_POLL_SECONDS = 30.0
 
     @staticmethod
     def _parked_id(value: object) -> object:
@@ -2628,7 +2630,7 @@ class MinimapBackend:
     def _parked_state(self) -> dict:
         with self._parked_lock:
             items = [dict(entry) for entry in self._parked_items]
-            loading = bool(self._parked_loading)
+            loading = bool(self._parked_loading and self._parked_loading_visible)
             error = str(self._parked_error or "")
             available = bool(self._parked_available)
             action = dict(self._parked_action)
@@ -2680,29 +2682,41 @@ class MinimapBackend:
             with self._parked_lock:
                 self._parked_error = ""
                 self._parked_available = bool(self._parked_cookie())
+                self._parked_logged = False
             self.refresh_parked()
         self._dbg(f"parked mode: {'on' if value else 'off'}")
         self.render()
         self._write_launcher_state()
 
-    def refresh_parked(self) -> None:
-        """Перечитать GET /api/dino/inventory (в фоне)."""
+    def refresh_parked(self, silent: bool = False) -> None:
+        """Перечитать GET /api/dino/inventory (в фоне).
+
+        silent=True — плановый опрос раз в 30 с: не показывает «Загрузка
+        списка…» и не сбрасывает ошибку, чтобы интерфейс не мигал.
+        """
         cookie = self._parked_cookie()
         if not cookie:
             with self._parked_lock:
                 self._parked_loading = False
+                self._parked_loading_visible = False
                 self._parked_available = False
                 self._parked_error = "Нужно войти в Steam"
             self.render()
             return
         with self._parked_lock:
             if self._parked_loading:
-                return
+                # Ручное обновление важнее фонового опроса: запускаем новый
+                # запрос, старый ответ будет отброшен по generation.
+                if silent or self._parked_loading_visible:
+                    return
             self._parked_loading = True
-            self._parked_error = ""
+            self._parked_loading_visible = not silent
+            if not silent:
+                self._parked_error = ""
             self._parked_fetch_gen += 1
             generation = self._parked_fetch_gen
-        self.render()
+        if not silent:
+            self.render()
         live = self.cfg.data.get("live")
         threading.Thread(target=self._parked_fetch_worker,
                          args=(dict(live or {}), generation),
@@ -2753,17 +2767,25 @@ class MinimapBackend:
             if generation != self._parked_fetch_gen:
                 return  # устаревший ответ: новый fetch уже идёт
             self._parked_loading = False
+            self._parked_loading_visible = False
             self._parked_at = time.monotonic()
             if items is not None:
                 self._parked_items = items
                 self._parked_available = True
                 self._parked_error = ""
             else:
-                self._parked_error = error or "Ошибка загрузки"
+                # Тихая сетевая ошибка при уже загруженном списке не должна
+                # затирать его и показывать ошибку; ошибки входа показываем.
+                if auth_fail or not self._parked_items:
+                    self._parked_error = error or "Ошибка загрузки"
                 if auth_fail:
                     self._parked_available = False
-        self._dbg(f"parked fetch: {len(items) if items is not None else 'err'}"
-                  + (f" ({error})" if error else ""))
+            first_attempt = not self._parked_logged
+            if first_attempt:
+                self._parked_logged = True
+        if first_attempt:
+            self._dbg(f"parked fetch: {len(items) if items is not None else 'err'}"
+                      + (f" ({error})" if error else ""))
         self.render()
 
     def load_parked(self, raw_id: object) -> None:
@@ -2818,10 +2840,10 @@ class MinimapBackend:
                   f"{message}")
         self.render()
         if ok:
-            self.refresh_parked()
+            self.refresh_parked(silent=True)
 
     def _service_parked(self) -> None:
-        """Опрос инвентаря раз в ~5с, пока включён режим паркинга."""
+        """Тихий опрос инвентаря раз в 30 с, пока включён режим паркинга."""
         if self._quitting or not self._parked_mode:
             return
         if not self._parked_cookie():
@@ -2832,7 +2854,7 @@ class MinimapBackend:
         if loading:
             return
         if time.monotonic() - last >= self.PARKED_POLL_SECONDS:
-            self.refresh_parked()
+            self.refresh_parked(silent=True)
 
     def _game_active(self) -> bool:
         """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""

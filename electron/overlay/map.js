@@ -95,6 +95,7 @@
     exitBtn: document.getElementById('exit-big-map'),
     parkedBlock: document.getElementById('parked-block'),
     parkedCount: document.getElementById('parked-count'),
+    parkedRefresh: document.getElementById('parked-refresh'),
     parkedStatus: document.getElementById('parked-status'),
     parkedList: document.getElementById('parked-list'),
     parkedScrollbar: document.getElementById('parked-scrollbar'),
@@ -168,6 +169,7 @@
   let teleportDeadline = 0; // smooth "запрос отправлен" TTL countdown
   let parkedSelectedId = ''; // selected saved-dino slot in parked mode
   let loadModalItem = null; // parked item awaiting load confirmation
+  let parkedRefreshPendingUntil = 0; // optimistic "Обновление…" after click
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -947,7 +949,8 @@
       }
       if (item.rebirths) {
         const rb = document.createElement('span');
-        rb.textContent = '↻' + item.rebirths;
+        rb.className = 'rebirths';
+        rb.textContent = 'Перерождений: ' + item.rebirths;
         sub.appendChild(rb);
       }
       if (item.mutations.length) {
@@ -1015,13 +1018,22 @@
     };
     const items = Array.isArray(parked.items) ? parked.items : [];
     el.parkedCount.textContent = String(items.length);
+    if (parked.loading) parkedRefreshPendingUntil = 0;
+    const refreshing = parked.loading === true || Date.now() < parkedRefreshPendingUntil;
+    if (el.parkedRefresh) {
+      el.parkedRefresh.disabled = refreshing;
+      el.parkedRefresh.textContent = refreshing ? 'Обновление…' : 'Обновить';
+      el.parkedRefresh.classList.toggle('busy', refreshing);
+    }
 
     let statusText = '';
     let statusClass = 'parked-status';
     if (parked.error) {
       statusText = parked.error;
       statusClass += ' error';
-    } else if (parked.loading) {
+    } else if (refreshing && !items.length) {
+      // Пока список уже показан, ручное обновление видно только по кнопке —
+      // плашка статуса не появляется и не сдвигает детали выбранного дино.
       statusText = 'Загрузка списка…';
     } else if (!parked.available || !items.length) {
       statusText = 'Нет сохранённых динозавров';
@@ -1421,7 +1433,7 @@
           + `<div class="ml-name">${escapeHtml(item.marker.parked ? (item.marker.dino || '—') : (item.marker.name || '—'))}</div>`
           + `<div class="ml-dino">${escapeHtml(item.marker.parked
             ? `${item.marker.grow === null || item.marker.grow === undefined ? '—' : item.marker.grow + '%'}`
-              + `${item.marker.rebirths ? ' · ↻' + item.marker.rebirths : ''}`
+              + `${item.marker.rebirths ? ' · перерождений: ' + item.marker.rebirths : ''}`
             : (item.marker.dino || ''))}</div></div>`
         )).join('');
         node.addEventListener('click', (event) => {
@@ -1440,7 +1452,7 @@
         node.innerHTML = parked
           ? `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
             + `<div class="ml-dino">${marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%'}`
-            + `${marker.rebirths ? ' · ↻' + marker.rebirths : ''}</div>`
+            + `${marker.rebirths ? ' · перерождений: ' + marker.rebirths : ''}</div>`
           : `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
             + `<div class="ml-dino">${escapeHtml(marker.dino || '')}</div>`;
         node.addEventListener('click', (event) => {
@@ -1863,6 +1875,19 @@
   el.toggleParked.addEventListener('click', () => {
     closeLoadModal();
     sendCommand('set_parked_mode', { value: state.parked_mode !== true });
+  });
+  el.parkedRefresh.addEventListener('click', () => {
+    // Manual refresh: immediate visual feedback, then the backend re-fetches
+    // the inventory (even if a silent 30s poll is in flight).
+    parkedRefreshPendingUntil = Date.now() + 1200;
+    sendCommand('refresh_parked', {});
+    renderParkedBlock();
+    setTimeout(() => {
+      if (parkedRefreshPendingUntil && Date.now() >= parkedRefreshPendingUntil) {
+        parkedRefreshPendingUntil = 0;
+        renderParkedBlock();
+      }
+    }, 1250);
   });
   el.parkedLoad.addEventListener('click', openLoadModal);
   el.lmCancel.addEventListener('click', closeLoadModal);

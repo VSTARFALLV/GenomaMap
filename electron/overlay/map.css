@@ -1681,6 +1681,36 @@ body.big-map-active .save-dino {
   font-variant-numeric: tabular-nums;
 }
 
+.parked-head-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.parked-refresh {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(196, 150, 255, 0.62);
+  background: linear-gradient(160deg, rgba(48, 34, 76, 0.95), rgba(24, 17, 40, 0.95));
+  color: #eadcff;
+  font: 600 8.5px "Segoe UI", sans-serif;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+}
+
+.parked-refresh:hover:not(:disabled) {
+  border-color: rgba(228, 190, 255, 0.95);
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.4);
+}
+
+.parked-refresh:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
 .parked-status {
   margin-top: 7px;
   padding: 6px 8px;
@@ -1890,6 +1920,12 @@ body.big-map-active .save-dino {
 
 .parked-row-sub .star {
   color: #ffd76b;
+}
+
+.parked-row-sub .rebirths {
+  color: #8fe3ff;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .parked-row-lock {
