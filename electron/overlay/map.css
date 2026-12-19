@@ -730,6 +730,29 @@ body.big-map-active .big-card {
 .settings-card {
   align-self: start;
   height: auto;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(168, 85, 247, 0.45) transparent;
+}
+
+.settings-card::-webkit-scrollbar {
+  width: 6px;
+}
+
+.settings-card::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-card::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(168, 85, 247, 0.42);
+}
+
+.settings-card::-webkit-scrollbar-thumb:hover {
+  background: rgba(210, 130, 255, 0.68);
 }
 
 .card-head {
@@ -1185,6 +1208,196 @@ body.big-map-active .big-card {
   to { opacity: 1; }
 }
 
+/* ------------------------------------------- settings: sub-panels & sliders */
+/* The right settings card is a flex column that scrolls when the menu has to
+ * fit a short window; every direct child keeps its natural height. */
+.settings-card > * {
+  flex: 0 0 auto;
+}
+
+.setting-sub,
+.setting-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(146, 102, 208, 0.32);
+  background: linear-gradient(165deg, rgba(25, 18, 40, 0.88), rgba(14, 10, 23, 0.92));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.setting-sub {
+  /* Heat sub-panel sits right under the warm heat toggle. */
+  border-color: rgba(255, 154, 96, 0.24);
+  background: linear-gradient(165deg, rgba(34, 22, 32, 0.86), rgba(16, 11, 19, 0.92));
+}
+
+.setting-sub[hidden],
+.setting-block[hidden],
+.sub-row[hidden],
+.sub-slider[hidden],
+.growth-plan-clear[hidden] {
+  display: none !important;
+}
+
+.setting-block-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: #cdb9ee;
+}
+
+.setting-block-mark {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d282ff;
+  box-shadow: 0 0 6px rgba(210, 130, 255, 0.85);
+}
+
+.sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  min-width: 0;
+}
+
+.sub-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 9.5px;
+  line-height: 1.25;
+  color: #cfc2e6;
+  overflow-wrap: anywhere;
+}
+
+.sub-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 66px 30px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sub-slider.disabled {
+  cursor: default;
+}
+
+.sub-slider.disabled .sub-label,
+.sub-slider.disabled .sub-value {
+  opacity: 0.45;
+}
+
+.sub-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 66px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+}
+
+.sub-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(146, 102, 208, 0.5), rgba(210, 130, 255, 0.92));
+}
+
+.sub-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #f3e8ff;
+  border: 1px solid #b779ff;
+  box-shadow: 0 0 6px rgba(192, 132, 252, 0.75);
+}
+
+.sub-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px rgba(192, 132, 252, 0.45), 0 0 6px rgba(192, 132, 252, 0.75);
+}
+
+.sub-range:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.sub-range:disabled::-webkit-slider-thumb {
+  box-shadow: none;
+}
+
+.sub-value {
+  width: 30px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #f3e8ff;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Small pill switch used for the heat/minimap checkbox-like options. */
+.mini-switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(146, 102, 208, 0.55);
+  background: linear-gradient(160deg, rgba(36, 26, 54, 0.96), rgba(18, 13, 28, 0.96));
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mini-switch:hover {
+  border-color: rgba(210, 130, 255, 0.82);
+}
+
+.mini-switch:focus-visible {
+  box-shadow: 0 0 0 2px rgba(210, 130, 255, 0.35);
+}
+
+.mini-switch-knob {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #a99ac4;
+  transition: transform 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.mini-switch.on {
+  border-color: rgba(74, 222, 128, 0.82);
+  background: linear-gradient(160deg, rgba(34, 88, 58, 0.96), rgba(16, 44, 28, 0.96));
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.24);
+}
+
+.mini-switch.on .mini-switch-knob {
+  transform: translateX(16px);
+  background: #b8f5cf;
+  box-shadow: 0 0 7px rgba(74, 222, 128, 0.85);
+}
+
 .set-zoom {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1378,6 +1591,84 @@ body.big-map-active .map-root {
 
 .mlabel.multi .ml-row:hover .ml-name {
   color: #e9dcff;
+}
+
+/* Compact single-line pills on the normal minimap (opt-in via «Таблички на
+ * миникарте»). Size is driven by --mini-scale, set on #marker-labels from the
+ * "Размер табличек на миникарте" slider. They never intercept clicks/wheel:
+ * dots under them stay hoverable/clickable and the map pans through them. */
+.mlabel.mini {
+  pointer-events: none;
+  cursor: default;
+  max-width: calc(118px * var(--mini-scale, 1) * var(--ui-scale, 1));
+  padding: calc(2.5px * var(--mini-scale, 1) * var(--ui-scale, 1)) calc(5px * var(--mini-scale, 1) * var(--ui-scale, 1));
+  border-radius: calc(5px * var(--mini-scale, 1) * var(--ui-scale, 1));
+  background: rgba(10, 8, 17, 0.9);
+  border-color: rgba(146, 102, 208, 0.5);
+  box-shadow:
+    0 2px 7px rgba(0, 0, 0, 0.55),
+    0 0 calc(7px * var(--mini-scale, 1) * var(--ui-scale, 1)) rgba(168, 85, 247, 0.14);
+  transition: none;
+}
+
+.mlabel.mini:hover {
+  border-color: rgba(146, 102, 208, 0.5);
+  box-shadow:
+    0 2px 7px rgba(0, 0, 0, 0.55),
+    0 0 calc(7px * var(--mini-scale, 1) * var(--ui-scale, 1)) rgba(168, 85, 247, 0.14);
+}
+
+.mlabel.mini.self {
+  border-color: rgba(64, 216, 240, 0.62);
+  box-shadow:
+    0 0 calc(8px * var(--mini-scale, 1) * var(--ui-scale, 1)) rgba(64, 216, 240, 0.2),
+    0 2px 7px rgba(0, 0, 0, 0.55);
+}
+
+.mlabel.mini .ml-name {
+  font-size: calc(8.2px * var(--mini-scale, 1) * var(--ui-scale, 1));
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: #f4efff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlabel.mini.self .ml-name {
+  color: #c9f8ff;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.mlabel.mini.multi {
+  padding: calc(2px * var(--mini-scale, 1) * var(--ui-scale, 1)) calc(5px * var(--mini-scale, 1) * var(--ui-scale, 1));
+  max-width: calc(145px * var(--mini-scale, 1) * var(--ui-scale, 1));
+}
+
+.mlabel.mini.multi .ml-row {
+  padding: calc(1px * var(--mini-scale, 1) * var(--ui-scale, 1)) 0;
+}
+
+.mlabel.mini.multi .ml-row + .ml-row {
+  border-top-color: rgba(146, 102, 208, 0.22);
+}
+
+.mlabel.mini.multi .ml-row:hover .ml-name {
+  color: #f4efff;
+}
+
+.mlabel.mini.parked {
+  border-color: rgba(220, 230, 255, 0.5);
+}
+
+.mlabel.mini.parked .ml-name {
+  color: #ffffff;
+}
+
+.mlabel.mini .ml-dino {
+  display: none;
 }
 
 /* self marker in the big map: bigger, clickable (own card) */
@@ -2530,6 +2821,133 @@ body.big-map-active .save-dino {
   color: #ffd9a8;
 }
 
+.growth-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(120, 240, 180, 0.18);
+  background: rgba(10, 14, 18, 0.55);
+}
+
+.growth-summary-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #c4b6dc;
+}
+
+.growth-summary-key {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: #9c8fb6;
+}
+
+.growth-summary-line b {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  color: #eef2ff;
+  overflow-wrap: anywhere;
+}
+
+#growth-now-label {
+  color: #d8ffe9;
+}
+
+#growth-now-label.paused {
+  color: #ffd9a8;
+}
+
+#growth-plan-label {
+  color: #e9dcff;
+}
+
+#growth-plan-label.idle {
+  color: #9c8fb6;
+  font-weight: 500;
+}
+
+.growth-plan-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.growth-plan-confirm {
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(120, 240, 180, 0.52);
+  background: linear-gradient(160deg, rgba(28, 74, 52, 0.95), rgba(14, 34, 24, 0.95));
+  color: #d8ffe9;
+  font: 600 10.5px "Segoe UI", sans-serif;
+  line-height: 1.25;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: filter 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease,
+    background 0.12s ease, color 0.12s ease;
+}
+
+.growth-plan-confirm.dirty {
+  border-color: rgba(255, 196, 110, 0.7);
+  background: linear-gradient(160deg, rgba(76, 52, 24, 0.96), rgba(36, 24, 12, 0.96));
+  color: #ffe7c2;
+  box-shadow: 0 0 12px rgba(255, 170, 80, 0.18);
+}
+
+.growth-plan-confirm.confirmed {
+  border-color: rgba(74, 222, 128, 0.88);
+  background: linear-gradient(160deg, rgba(36, 88, 56, 0.96), rgba(18, 44, 30, 0.96));
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(74, 222, 128, 0.28);
+}
+
+.growth-plan-confirm:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.growth-plan-confirm:disabled {
+  opacity: 0.5;
+  cursor: default;
+  box-shadow: none;
+}
+
+.growth-plan-clear {
+  width: 100%;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 130, 150, 0.42);
+  background: linear-gradient(160deg, rgba(52, 24, 32, 0.92), rgba(26, 13, 18, 0.94));
+  color: #ffc7cf;
+  font: 600 10px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
+}
+
+.growth-plan-clear:hover:not(:disabled) {
+  filter: brightness(1.12);
+  border-color: rgba(255, 150, 168, 0.75);
+  box-shadow: 0 0 10px rgba(255, 100, 120, 0.18);
+}
+
+.growth-plan-clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.growth-plan-clear[hidden] {
+  display: none !important;
+}
+
 .growth-current {
   margin-top: 7px;
   font-size: 10px;
@@ -2630,40 +3048,6 @@ body.big-map-active .save-dino {
   border-color: rgba(210, 130, 255, 0.85);
   color: #ffffff;
   background: rgba(58, 34, 86, 0.9);
-}
-
-.growth-88 {
-  width: 100%;
-  height: 32px;
-  margin-top: 8px;
-  border-radius: 9px;
-  border: 1px solid rgba(74, 222, 128, 0.45);
-  background: linear-gradient(160deg, rgba(30, 58, 42, 0.9), rgba(16, 30, 22, 0.9));
-  color: #c7f5d6;
-  font: 600 10.5px "Segoe UI", sans-serif;
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-}
-
-.growth-88 .g88-check {
-  display: none;
-  color: #7ef0a8;
-  font-size: 12px;
-}
-
-.growth-88.active {
-  border-color: rgba(74, 222, 128, 0.95);
-  background: linear-gradient(160deg, rgba(36, 88, 56, 0.95), rgba(18, 44, 30, 0.95));
-  color: #ffffff;
-  box-shadow: 0 0 14px rgba(74, 222, 128, 0.3);
-}
-
-.growth-88.active .g88-check {
-  display: inline;
 }
 
 .growth-action {

@@ -71,24 +71,31 @@
 
       <div id="growth-block" class="growth-block" hidden>
         <div class="growth-head">
-          <span class="ally-flag">ЦЕЛЬ</span>
+          <span class="ally-flag">СТОП РОСТА</span>
           <span id="growth-state" class="growth-state">—</span>
+        </div>
+        <div id="growth-summary" class="growth-summary">
+          <div class="growth-summary-line"><span class="growth-summary-key">Сейчас:</span><b id="growth-now-label">—</b></div>
+          <div class="growth-summary-line"><span class="growth-summary-key">План:</span><b id="growth-plan-label">—</b></div>
+        </div>
+        <div class="growth-plan-actions">
+          <button id="growth-plan-confirm" class="growth-plan-confirm" type="button">Подтвердить план остановки</button>
+          <button id="growth-plan-clear" class="growth-plan-clear" type="button" hidden>Убрать план</button>
         </div>
         <div class="growth-current">Ваш рост: <b id="growth-current">—</b></div>
         <div class="growth-target-row">
-          <input id="growth-slider" class="growth-slider" type="range" min="0" max="100" step="1" value="88">
-          <input id="growth-input" class="growth-input" type="number" min="0" max="100" step="1" value="88">
+          <input id="growth-slider" class="growth-slider" type="range" min="1" max="100" step="1" value="99">
+          <input id="growth-input" class="growth-input" type="number" min="1" max="100" step="1" value="99">
           <span class="growth-pct">%</span>
         </div>
-        <div class="growth-target-line">Цель: <b id="growth-target-label">88%</b></div>
+        <div class="growth-target-line">Остановить на: <b id="growth-target-label">99%</b></div>
         <div class="growth-presets">
           <button class="growth-preset" data-preset="50" type="button">50</button>
           <button class="growth-preset" data-preset="75" type="button">75</button>
-          <button class="growth-preset" data-preset="88" type="button">88</button>
+          <button class="growth-preset" data-preset="99" type="button">99</button>
           <button class="growth-preset" data-preset="100" type="button">100</button>
         </div>
-        <button id="growth-88" class="growth-88" type="button"><span class="g88-check">✓</span> 88%</button>
-        <button id="growth-toggle" class="growth-action" type="button">Стоп роста</button>
+        <button id="growth-toggle" class="growth-action" type="button">Остановить рост сейчас</button>
         <div id="growth-status" class="growth-status"></div>
       </div>
 
@@ -203,6 +210,50 @@
         <span class="set-dot"></span>
         <span class="set-label">Тепловая карта</span>
       </button>
+
+      <div id="heat-sub" class="setting-sub" hidden>
+        <div class="sub-row">
+          <span class="sub-label">Показывать на миникарте</span>
+          <button id="heat-minimap" class="mini-switch" type="button" role="switch" aria-checked="false" aria-label="Показывать тепловую карту на миникарте">
+            <span class="mini-switch-knob"></span>
+          </button>
+        </div>
+        <label class="sub-slider">
+          <span class="sub-label">Яркость в меню</span>
+          <input id="heat-br-menu" class="sub-range" type="range" min="50" max="300" step="5" value="100" aria-label="Яркость тепловой карты в меню">
+          <span id="heat-br-menu-val" class="sub-value">100%</span>
+        </label>
+        <label class="sub-slider">
+          <span class="sub-label">Яркость на миникарте</span>
+          <input id="heat-br-mini" class="sub-range" type="range" min="50" max="300" step="5" value="100" aria-label="Яркость тепловой карты на миникарте">
+          <span id="heat-br-mini-val" class="sub-value">100%</span>
+        </label>
+      </div>
+
+      <div id="ally-settings" class="setting-block">
+        <div class="setting-block-title"><span class="setting-block-mark"></span>СОЮЗНИКИ</div>
+        <label class="sub-slider">
+          <span class="sub-label">Размер иконок</span>
+          <input id="ally-icon-size" class="sub-range" type="range" min="50" max="200" step="5" value="100" aria-label="Размер иконок союзников в меню">
+          <span id="ally-icon-size-val" class="sub-value">100%</span>
+        </label>
+        <label class="sub-slider">
+          <span class="sub-label">Размер иконок на миникарте</span>
+          <input id="mini-icon-size" class="sub-range" type="range" min="50" max="200" step="5" value="100" aria-label="Размер иконок союзников на миникарте">
+          <span id="mini-icon-size-val" class="sub-value">100%</span>
+        </label>
+        <div class="sub-row">
+          <span class="sub-label">Таблички на миникарте</span>
+          <button id="mini-labels-toggle" class="mini-switch" type="button" role="switch" aria-checked="false" aria-label="Показывать таблички на миникарте">
+            <span class="mini-switch-knob"></span>
+          </button>
+        </div>
+        <label id="mini-label-size-row" class="sub-slider" hidden>
+          <span class="sub-label">Размер табличек на миникарте</span>
+          <input id="mini-label-size" class="sub-range" type="range" min="50" max="200" step="5" value="100" aria-label="Размер табличек на миникарте">
+          <span id="mini-label-size-val" class="sub-value">100%</span>
+        </label>
+      </div>
 
       <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
 

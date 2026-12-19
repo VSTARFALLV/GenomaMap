@@ -41,7 +41,7 @@
   const FOLLOW_VIEW_TAU = 0.09;    // follow-camera easing time constant, s
 
   // Heat-map blob palette by weight: blue -> cyan -> green -> yellow -> orange -> red.
-  const HEAT_RES = 1024;
+  const HEAT_RES = 1536;
   const HEAT_STOPS = [
     [0.0, [30, 72, 255]],     // deep blue
     [0.10, [22, 142, 255]],   // blue -> azure
@@ -59,6 +59,23 @@
   const HEAT_BRIGHT_MAX = 300;
   const HEAT_BRIGHT_DEFAULT = 100;
   const HEAT_BRIGHT_KEY = 'genoma.heatBrightness';
+  // Menu-side display preferences (persisted in localStorage like brightness).
+  const UI_PREF_KEYS = {
+    heatMinimap: 'genoma.heatMinimap',
+    heatBrightnessMinimap: 'genoma.heatBrightnessMinimap',
+    allyIconSize: 'genoma.allyIconSize',
+    minimapIconSize: 'genoma.minimapIconSize',
+    minimapLabels: 'genoma.minimapLabels',
+    minimapLabelSize: 'genoma.minimapLabelSize'
+  };
+  const UI_PREF_DEFAULTS = {
+    heatMinimap: false,
+    heatBrightnessMinimap: 100,
+    allyIconSize: 100,
+    minimapIconSize: 100,
+    minimapLabels: false,
+    minimapLabelSize: 100
+  };
 
   const DEMO = {
     visible: true,
@@ -158,7 +175,10 @@
     growthSlider: document.getElementById('growth-slider'),
     growthInput: document.getElementById('growth-input'),
     growthTargetLabel: document.getElementById('growth-target-label'),
-    growth88: document.getElementById('growth-88'),
+    growthNowLabel: document.getElementById('growth-now-label'),
+    growthPlanLabel: document.getElementById('growth-plan-label'),
+    growthPlanConfirm: document.getElementById('growth-plan-confirm'),
+    growthPlanClear: document.getElementById('growth-plan-clear'),
     growthToggle: document.getElementById('growth-toggle'),
     growthStatus: document.getElementById('growth-status'),
     loadModal: document.getElementById('load-modal'),
@@ -178,6 +198,21 @@
     pmConfirm: document.getElementById('pm-confirm'),
     followBtn: document.getElementById('set-follow'),
     toggleHeatmap: document.getElementById('toggle-heatmap'),
+    heatSub: document.getElementById('heat-sub'),
+    heatMinimap: document.getElementById('heat-minimap'),
+    heatBrMenu: document.getElementById('heat-br-menu'),
+    heatBrMenuVal: document.getElementById('heat-br-menu-val'),
+    heatBrMini: document.getElementById('heat-br-mini'),
+    heatBrMiniVal: document.getElementById('heat-br-mini-val'),
+    allySettings: document.getElementById('ally-settings'),
+    allyIconSize: document.getElementById('ally-icon-size'),
+    allyIconSizeVal: document.getElementById('ally-icon-size-val'),
+    miniIconSize: document.getElementById('mini-icon-size'),
+    miniIconSizeVal: document.getElementById('mini-icon-size-val'),
+    miniLabelsToggle: document.getElementById('mini-labels-toggle'),
+    miniLabelSizeRow: document.getElementById('mini-label-size-row'),
+    miniLabelSize: document.getElementById('mini-label-size'),
+    miniLabelSizeVal: document.getElementById('mini-label-size-val'),
     zoomOutBtn: document.getElementById('set-zoom-out'),
     zoomInBtn: document.getElementById('set-zoom-in'),
     followKey: document.getElementById('set-follow-key'),
@@ -217,8 +252,8 @@
   let activeTab = 'map'; // 'slots' | 'map' | 'general'
   let tabInitialized = false;
   let tabIntentUntil = 0;
-  let growthTarget = 88;
-  let growthDebounce = 0;
+  let growthTarget = 99;
+  let growthDraftDirty = false;
   let growthEditing = false;
   let growthLocalUntil = 0;
   let parkedRefreshPendingUntil = 0; // optimistic "Обновление…" after click
@@ -260,10 +295,12 @@
   let heatShown = false;
   let heatPending = null;
   let lastHeatButtonKey = '';
+  let lastUiSettingsKey = '';
   let imgStyleKey = '';
   let imgSizeKey = '';
   let heatRawCanvas = null;
   let heatBrightness = loadHeatBrightness();
+  let uiPrefs = loadUiPrefs();
 
   // view-mode interaction state
   const pan = {
@@ -523,17 +560,18 @@
   function normalizeGrowthStopClient(raw) {
     const source = raw && typeof raw === 'object' ? raw : {};
     const action = source.action && typeof source.action === 'object' ? source.action : {};
-    const actionStates = ['idle', 'loading', 'done', 'error'];
+    const actionStates = ['idle', 'loading', 'applying', 'done', 'error'];
     const target = Number(source.target);
     const currentRaw = source.current;
     const current = currentRaw === null || currentRaw === undefined || currentRaw === ''
       ? NaN : Number(currentRaw);
     return {
-      target: Number.isFinite(target) ? Math.max(0, Math.min(100, Math.round(target))) : 88,
+      target: Number.isFinite(target) && target >= 1 ? Math.max(1, Math.min(100, Math.round(target))) : 99,
       enabled: source.enabled === true,
       current: Number.isFinite(current) ? Math.max(0, Math.min(100, Math.round(current))) : null,
       paused: source.paused === true,
       pending: source.pending === true,
+      manualPause: source.manual_pause === true,
       action: {
         state: actionStates.includes(String(action.state)) ? String(action.state) : 'idle',
         message: typeof action.message === 'string' ? action.message : ''
@@ -961,10 +999,50 @@
     }
   }
 
+  function loadUiPrefs() {
+    const out = Object.assign({}, UI_PREF_DEFAULTS);
+    try {
+      const ls = window.localStorage;
+      const boolPref = (key, def) => {
+        const raw = ls.getItem(key);
+        return raw === null ? def : raw === '1' || raw === 'true';
+      };
+      const numPref = (key, lo, hi, def) => {
+        const raw = ls.getItem(key);
+        if (raw === null || raw === '') return def;
+        const n = Number(raw);
+        return Number.isFinite(n) ? Math.round(clamp(n, lo, hi)) : def;
+      };
+      out.heatMinimap = boolPref(UI_PREF_KEYS.heatMinimap, UI_PREF_DEFAULTS.heatMinimap);
+      out.heatBrightnessMinimap = numPref(UI_PREF_KEYS.heatBrightnessMinimap, HEAT_BRIGHT_MIN, HEAT_BRIGHT_MAX, UI_PREF_DEFAULTS.heatBrightnessMinimap);
+      out.allyIconSize = numPref(UI_PREF_KEYS.allyIconSize, 50, 200, UI_PREF_DEFAULTS.allyIconSize);
+      out.minimapIconSize = numPref(UI_PREF_KEYS.minimapIconSize, 50, 200, UI_PREF_DEFAULTS.minimapIconSize);
+      out.minimapLabels = boolPref(UI_PREF_KEYS.minimapLabels, UI_PREF_DEFAULTS.minimapLabels);
+      out.minimapLabelSize = numPref(UI_PREF_KEYS.minimapLabelSize, 50, 200, UI_PREF_DEFAULTS.minimapLabelSize);
+    } catch (err) {
+      /* storage unavailable: defaults for this session */
+    }
+    return out;
+  }
+
+  function saveUiPrefs() {
+    try {
+      const ls = window.localStorage;
+      ls.setItem(UI_PREF_KEYS.heatMinimap, uiPrefs.heatMinimap ? '1' : '0');
+      ls.setItem(UI_PREF_KEYS.heatBrightnessMinimap, String(uiPrefs.heatBrightnessMinimap));
+      ls.setItem(UI_PREF_KEYS.allyIconSize, String(uiPrefs.allyIconSize));
+      ls.setItem(UI_PREF_KEYS.minimapIconSize, String(uiPrefs.minimapIconSize));
+      ls.setItem(UI_PREF_KEYS.minimapLabels, uiPrefs.minimapLabels ? '1' : '0');
+      ls.setItem(UI_PREF_KEYS.minimapLabelSize, String(uiPrefs.minimapLabelSize));
+    } catch (err) {
+      /* preferences still work for this session */
+    }
+  }
+
   // Canvas opacity: 100% keeps the historical 0.82; above 100% it ramps up to
   // fully opaque at 300%, below 100% it dims progressively.
-  function heatCanvasOpacity() {
-    const b = heatBrightness;
+  function heatCanvasOpacity(brightnessPercent) {
+    const b = clampHeatBrightness(brightnessPercent);
     if (b <= 100) return 0.82 * (0.55 + 0.45 * (b / 100));
     return Math.min(1, 0.82 + 0.18 * ((b - 100) / 200));
   }
@@ -974,13 +1052,31 @@
     if (el.heatBrightnessValue) el.heatBrightnessValue.textContent = heatBrightness + '%';
   }
 
+  function clampSettingPercent(value, fallback) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.round(clamp(n, 50, 200)) : (Number.isFinite(fallback) ? fallback : 100);
+  }
+
+  // Redraw the cached heat bitmap for the current context: the menu uses the
+  // legend/main brightness, the minimap uses its own sub-settings brightness.
+  function redrawHeatNow() {
+    const heat = state.heatmap;
+    if (!heat || !Array.isArray(heat.cells) || !heat.cells.length) return;
+    const big = state.big_map === true;
+    const bright = big ? heatBrightness : uiPrefs.heatBrightnessMinimap;
+    heatKey = heatCellsKey(heat.cells) + '|' + (big ? 'big' : 'mini') + '|' + bright;
+    renderHeatmapCache(heat.cells, bright);
+  }
+
   function applyHeatBrightness() {
     if (!el.heatmap) return;
-    const show = state.big_map === true
-      && effectiveHeatEnabled()
+    const big = state.big_map === true;
+    const show = effectiveHeatEnabled()
       && state.heatmap.available === true
-      && state.heatmap.cells.length > 0;
-    el.heatmap.style.opacity = show ? String(heatCanvasOpacity()) : '';
+      && state.heatmap.cells.length > 0
+      && (big || uiPrefs.heatMinimap === true);
+    const brightness = big ? heatBrightness : uiPrefs.heatBrightnessMinimap;
+    el.heatmap.style.opacity = show ? String(heatCanvasOpacity(brightness)) : '';
   }
 
   function onHeatBrightnessInput() {
@@ -988,9 +1084,124 @@
     syncHeatBrightnessUi();
     saveHeatBrightness();
     if (state.heatmap && state.heatmap.cells && state.heatmap.cells.length) {
-      renderHeatmapCache(state.heatmap.cells);
+      if (state.big_map === true) redrawHeatNow();
+      else syncHeatmap();
     }
     applyHeatBrightness();
+    syncUiSettings();
+  }
+
+  // Right-settings sub-panels: reflect persisted preferences + heat layer state
+  // in the DOM. Cached by value so a state tick never rewrites unchanged inputs.
+  function syncUiSettings() {
+    const heatEnabled = effectiveHeatEnabled();
+    const key = [heatEnabled ? '1' : '0', heatBrightness, uiPrefs.heatMinimap ? '1' : '0',
+      uiPrefs.heatBrightnessMinimap, uiPrefs.allyIconSize, uiPrefs.minimapIconSize,
+      uiPrefs.minimapLabels ? '1' : '0', uiPrefs.minimapLabelSize].join('|');
+    if (key === lastUiSettingsKey) return;
+    lastUiSettingsKey = key;
+    if (el.heatSub) el.heatSub.hidden = !heatEnabled;
+    if (el.heatMinimap) {
+      el.heatMinimap.classList.toggle('on', uiPrefs.heatMinimap === true);
+      el.heatMinimap.setAttribute('aria-checked', uiPrefs.heatMinimap === true ? 'true' : 'false');
+    }
+    if (el.heatBrMenu) {
+      el.heatBrMenu.value = String(heatBrightness);
+      if (el.heatBrMenuVal) el.heatBrMenuVal.textContent = heatBrightness + '%';
+    }
+    if (el.heatBrMini) {
+      el.heatBrMini.value = String(uiPrefs.heatBrightnessMinimap);
+      el.heatBrMini.disabled = uiPrefs.heatMinimap !== true;
+      if (el.heatBrMiniVal) el.heatBrMiniVal.textContent = uiPrefs.heatBrightnessMinimap + '%';
+      const row = el.heatBrMini.closest ? el.heatBrMini.closest('.sub-slider') : null;
+      if (row) row.classList.toggle('disabled', uiPrefs.heatMinimap !== true);
+    }
+    if (el.allyIconSize) {
+      el.allyIconSize.value = String(uiPrefs.allyIconSize);
+      if (el.allyIconSizeVal) el.allyIconSizeVal.textContent = uiPrefs.allyIconSize + '%';
+    }
+    if (el.miniIconSize) {
+      el.miniIconSize.value = String(uiPrefs.minimapIconSize);
+      if (el.miniIconSizeVal) el.miniIconSizeVal.textContent = uiPrefs.minimapIconSize + '%';
+    }
+    if (el.miniLabelsToggle) {
+      el.miniLabelsToggle.classList.toggle('on', uiPrefs.minimapLabels === true);
+      el.miniLabelsToggle.setAttribute('aria-checked', uiPrefs.minimapLabels === true ? 'true' : 'false');
+    }
+    if (el.miniLabelSizeRow) {
+      el.miniLabelSizeRow.hidden = uiPrefs.minimapLabels !== true;
+      el.miniLabelSizeRow.classList.toggle('disabled', uiPrefs.minimapLabels !== true);
+    }
+    if (el.miniLabelSize) {
+      el.miniLabelSize.value = String(uiPrefs.minimapLabelSize);
+      if (el.miniLabelSizeVal) el.miniLabelSizeVal.textContent = uiPrefs.minimapLabelSize + '%';
+    }
+    // Compact minimap pills size themselves through this inherited scale.
+    if (el.labels) el.labels.style.setProperty('--mini-scale', String(uiPrefs.minimapLabelSize / 100));
+  }
+
+  function onHeatMinimapToggle() {
+    uiPrefs.heatMinimap = !uiPrefs.heatMinimap;
+    saveUiPrefs();
+    syncUiSettings();
+    syncHeatmap();
+    applyHeatBrightness();
+  }
+
+  function onHeatBrMenuInput() {
+    heatBrightness = clampHeatBrightness(el.heatBrMenu ? el.heatBrMenu.value : heatBrightness);
+    saveHeatBrightness();
+    syncHeatBrightnessUi();
+    syncUiSettings();
+    if (state.heatmap && state.heatmap.cells && state.heatmap.cells.length) {
+      if (state.big_map === true) redrawHeatNow();
+      else syncHeatmap();
+    }
+    applyHeatBrightness();
+  }
+
+  function onHeatBrMiniInput() {
+    uiPrefs.heatBrightnessMinimap = clampHeatBrightness(el.heatBrMini ? el.heatBrMini.value : uiPrefs.heatBrightnessMinimap);
+    saveUiPrefs();
+    syncUiSettings();
+    if (state.big_map !== true) {
+      if (state.heatmap && state.heatmap.cells && state.heatmap.cells.length) redrawHeatNow();
+      applyHeatBrightness();
+    }
+  }
+
+  function onAllyIconSizeInput() {
+    uiPrefs.allyIconSize = clampSettingPercent(el.allyIconSize ? el.allyIconSize.value : uiPrefs.allyIconSize, uiPrefs.allyIconSize);
+    saveUiPrefs();
+    syncUiSettings();
+    renderMapOnly();
+  }
+
+  function onMiniIconSizeInput() {
+    uiPrefs.minimapIconSize = clampSettingPercent(el.miniIconSize ? el.miniIconSize.value : uiPrefs.minimapIconSize, uiPrefs.minimapIconSize);
+    saveUiPrefs();
+    syncUiSettings();
+    renderMapOnly();
+  }
+
+  function onMiniLabelsToggle() {
+    uiPrefs.minimapLabels = !uiPrefs.minimapLabels;
+    saveUiPrefs();
+    syncUiSettings();
+    if (state.big_map !== true) {
+      clearLabels();
+      renderMapOnly();
+    }
+  }
+
+  function onMiniLabelSizeInput() {
+    uiPrefs.minimapLabelSize = clampSettingPercent(el.miniLabelSize ? el.miniLabelSize.value : uiPrefs.minimapLabelSize, uiPrefs.minimapLabelSize);
+    saveUiPrefs();
+    syncUiSettings();
+    if (state.big_map !== true) {
+      clearLabels();
+      renderMapOnly();
+    }
   }
 
   // Heavy drawing happens ONLY when the cell set changes: compact radial blobs
@@ -999,10 +1210,12 @@
   // instead of all channels adding up to white. Cells are painted from the
   // weakest to the strongest so hot cores sit on top; two light blur passes
   // keep edges soft while staying precise. No numbers are drawn on the canvas.
-  function renderHeatmapCache(cells) {
+  function renderHeatmapCache(cells, brightnessPercent) {
     const canvas = el.heatmap;
     if (!canvas) return;
     const res = HEAT_RES;
+    const bright = clampHeatBrightness(brightnessPercent);
+    const brightFactor = bright / 100;
     if (!heatRawCanvas) heatRawCanvas = document.createElement('canvas');
     if (heatRawCanvas.width !== res || heatRawCanvas.height !== res) {
       heatRawCanvas.width = res;
@@ -1014,7 +1227,9 @@
     raw.clearRect(0, 0, res, res);
     raw.save();
     raw.globalCompositeOperation = 'source-over';
-    const baseR = res * 0.028;
+    // Even tighter than before: ~1.8–2.6% of the map radius, only a 2px + 1px
+    // blur at 1536px — individual cells read as distinct, accurate spots.
+    const baseR = res * 0.020;
     // Weak (blue) blobs first, hot (red) blobs last so strong red cores are
     // never overwritten by weaker neighbours.
     const ordered = cells.slice().sort((a, b) => (Number(a[2]) || 0) - (Number(b[2]) || 0));
@@ -1030,13 +1245,13 @@
       // weights keep enough alpha for blue/cyan dots to stay readable. The
       // brightness slider raises the alpha of all blobs (clamped below 1), so
       // blue areas glow more without clipping red to white.
-      const radius = baseR * (0.9 + 0.5 * Math.pow(w, 0.75));
-      const alpha = Math.min(0.96, (0.12 + 0.14 * w + 0.40 * Math.pow(w, 3)) * (heatBrightness / 100));
+      const radius = baseR * (0.88 + 0.40 * Math.pow(w, 0.8));
+      const alpha = Math.min(0.96, (0.12 + 0.14 * w + 0.40 * Math.pow(w, 3)) * brightFactor);
       const rgb = color[0] + ', ' + color[1] + ', ' + color[2];
       const grad = raw.createRadialGradient(cx, cy, 0, cx, cy, radius);
       grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-      grad.addColorStop(0.38, `rgba(${rgb}, ${(alpha * 0.68).toFixed(3)})`);
-      grad.addColorStop(0.72, `rgba(${rgb}, ${(alpha * 0.24).toFixed(3)})`);
+      grad.addColorStop(0.34, `rgba(${rgb}, ${(alpha * 0.64).toFixed(3)})`);
+      grad.addColorStop(0.66, `rgba(${rgb}, ${(alpha * 0.22).toFixed(3)})`);
       grad.addColorStop(1, `rgba(${rgb}, 0)`);
       raw.fillStyle = grad;
       raw.beginPath();
@@ -1054,15 +1269,15 @@
     // neighbouring cells together. Source-over keeps every hue pure.
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.0025)) + 'px)';
+    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.0014)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
     // Pass 2: almost no blur, reinforces the cores and makes bright blue/cyan
     // areas glow — still source-over, so colours never turn white.
     ctx.save();
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = Math.min(1, 0.45 * Math.sqrt(heatBrightness / 100));
-    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.001)) + 'px)';
+    ctx.globalAlpha = Math.min(1, 0.45 * Math.sqrt(brightFactor));
+    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.0005)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
   }
@@ -1072,22 +1287,28 @@
     if (!canvas) return;
     clearStaleHeatPending();
     const heat = state.heatmap || { enabled: false, available: false, loading: false, error: '', cells: [] };
+    const big = state.big_map === true;
     const enabled = effectiveHeatEnabled();
-    const show = state.big_map === true && enabled && heat.available === true && heat.cells.length > 0;
+    // In the menu the layer follows the main heat toggle; on the normal
+    // minimap it only appears when explicitly enabled in the menu sub-settings.
+    const show = enabled && heat.available === true && heat.cells.length > 0
+      && (big || uiPrefs.heatMinimap === true);
+    const brightness = big ? heatBrightness : uiPrefs.heatBrightnessMinimap;
     if (show) {
-      const key = heatCellsKey(heat.cells);
+      const key = heatCellsKey(heat.cells) + '|' + (big ? 'big' : 'mini') + '|' + brightness;
       if (key !== heatKey) {
         heatKey = key;
-        renderHeatmapCache(heat.cells);
+        renderHeatmapCache(heat.cells, brightness);
       }
     }
     if (show !== heatShown) {
       heatShown = show;
       canvas.classList.toggle('show', show);
       canvas.setAttribute('aria-hidden', show ? 'false' : 'true');
-      if (el.heatLegend) el.heatLegend.hidden = !show;
-      applyHeatBrightness();
     }
+    // Legend and its brightness slider belong to the big menu only.
+    if (el.heatLegend) el.heatLegend.hidden = !(show && big);
+    applyHeatBrightness();
   }
 
   function syncHeatmapButton() {
@@ -1123,11 +1344,13 @@
     sendCommand('set_heatmap_enabled', { value: next });
     syncHeatmapButton();
     syncHeatmap();
+    syncUiSettings();
     setTimeout(() => {
       if (!heatPending || heatPending.value !== next) return;
       clearStaleHeatPending();
       syncHeatmapButton();
       syncHeatmap();
+      syncUiSettings();
     }, 1700);
   }
 
@@ -1148,8 +1371,12 @@
   function paintMarkers(view) {
     const ui = uiScale();
     // Marker dots grow/shrink with the element scale (big map labels use the
-    // same factor); the map image itself is not rescaled.
-    const radius = markerSize(view.zoom) * ui;
+    // same factor); the map image itself is not rescaled. The ally/icon sliders
+    // additionally scale dots: in the menu non-parked markers (self + allies)
+    // follow "Размер иконок", parked markers stay at the base size; on the
+    // minimap every dot follows "Размер иконок на миникарте".
+    const big = state.big_map === true;
+    const baseRadius = markerSize(view.zoom) * ui;
     const markers = activeMarkers();
     const alive = new Set();
     for (const a of anims.values()) a.rendered = false;
@@ -1176,6 +1403,13 @@
       const selectedParked = marker.parked === true && state.big_map
         && state.parked_mode === true && Boolean(parkedSelectedId)
         && String(marker.id) === String(parkedSelectedId);
+      let iconScale = 1;
+      if (big) {
+        if (marker.parked !== true) iconScale = uiPrefs.allyIconSize / 100;
+      } else {
+        iconScale = uiPrefs.minimapIconSize / 100;
+      }
+      const radius = baseRadius * iconScale;
       const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
       // --ms is inline, so the selected marker's bigger size is set here too.
       const size = marker.self ? radius + 3 * ui : (selectedParked ? radius + 5 * ui : radius);
@@ -1976,22 +2210,42 @@
     return state.growth_stop || normalizeGrowthStopClient(null);
   }
 
-  function clampGrowth(value) {
+  function clampGrowth(value, fallback) {
     const number = Number(value);
-    return Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 88;
+    if (!Number.isFinite(number)) return Number.isFinite(fallback) ? Math.max(1, Math.min(100, Math.round(fallback))) : 99;
+    return Math.max(1, Math.min(100, Math.round(number)));
   }
 
+  // Growth stop UI: the slider / number input / presets edit a LOCAL draft
+  // (`growthTarget` + `growthDraftDirty`). Nothing is sent until the user
+  // presses «Подтвердить план»; only the server target is mirrored otherwise.
   function renderGrowth() {
     const growth = growthData();
-    if (!growthDebounce && Date.now() > growthLocalUntil) growthTarget = growth.target;
+    const now = Date.now();
+    // Mirror the server target unless a local draft is being edited, or the
+    // short optimistic hold after confirmation is still active (the echo may
+    // not have arrived yet; otherwise the slider would jump back for a tick).
+    if (!growthDraftDirty && now > growthLocalUntil) growthTarget = growth.target;
     growthTarget = clampGrowth(growthTarget);
 
     const own = selfCardData();
-    const current = growth.current !== null ? growth.current : own.growth;
-    const currentText = current === null || current === undefined ? '—' : `${current}%`;
+    const currentRaw = growth.current !== null ? growth.current : own.growth;
+    const currentKnown = currentRaw !== null && currentRaw !== undefined && Number.isFinite(Number(currentRaw));
+    const currentText = currentKnown ? `${currentRaw}%` : '—';
+    // Human-readable summary:
+    //   Сейчас: рост идёт (78%) | остановка на 78% | рост идёт | рост остановлен
+    //   План:   остановит рост на 99% | не задан
+    const nowLabel = growth.paused
+      ? (currentKnown ? `остановка на ${currentRaw}%` : 'рост остановлен')
+      : (currentKnown ? `рост идёт (${currentRaw}%)` : 'рост идёт');
+    const planLabel = growth.enabled ? `остановит рост на ${growth.target}%` : 'не задан';
+    const confirmed = growth.enabled === true && growth.target === growthTarget && !growthDraftDirty;
+    const confirmText = confirmed
+      ? `План подтверждён · ${growthTarget}%`
+      : `Подтвердить план · ${growthTarget}%`;
     const stateText = growth.pending ? 'ОБРАБОТКА…'
       : (growth.paused ? 'ПАУЗА' : (growth.enabled ? 'СТОП ВКЛ' : 'РОСТ ИДЁТ'));
-    const pending = growth.pending === true || growth.action.state === 'loading';
+    const pending = growth.pending === true || growth.action.state === 'loading' || growth.action.state === 'applying';
     let statusText = '';
     let statusError = false;
     if (growth.action.state === 'error') {
@@ -1999,21 +2253,30 @@
       statusError = true;
     } else if (growth.action.state === 'done') {
       statusText = growth.action.message || 'Готово';
+      if (growth.paused && growth.manualPause && !/вручную/i.test(statusText)) statusText += ' · вручную';
     } else if (growth.paused) {
-      statusText = 'Рост остановлен';
+      statusText = growth.manualPause ? 'Рост остановлен вручную' : 'Рост остановлен';
     } else if (growth.enabled) {
       statusText = `Остановка на ${growth.target}%`;
     }
+    const clearHidden = growth.enabled !== true;
+    const toggleText = growth.paused ? 'Возобновить рост' : 'Остановить рост сейчас';
 
     // Cache: every state tick re-sends growth_stop; nothing is written unless
-    // an input value or derived label actually changed.
+    // an input value or a derived label/class actually changed.
     const key = [growthTarget, growth.target, growth.enabled ? '1' : '0', growth.paused ? '1' : '0',
-      pending ? '1' : '0', currentText, stateText, statusText, statusError ? '1' : '0'].join('|');
+      growth.manualPause ? '1' : '0', pending ? '1' : '0', growthDraftDirty ? '1' : '0',
+      confirmed ? '1' : '0', currentText, nowLabel, planLabel, stateText, confirmText,
+      statusText, statusError ? '1' : '0', clearHidden ? '1' : '0', toggleText].join('|');
     if (key === lastGrowthKey) return;
     lastGrowthKey = key;
 
-    const currentEl = el.growthCurrent;
-    if (currentEl.textContent !== currentText) currentEl.textContent = currentText;
+    if (el.growthCurrent.textContent !== currentText) el.growthCurrent.textContent = currentText;
+    if (el.growthNowLabel.textContent !== nowLabel) el.growthNowLabel.textContent = nowLabel;
+    if (el.growthPlanLabel.textContent !== planLabel) el.growthPlanLabel.textContent = planLabel;
+    el.growthNowLabel.classList.toggle('paused', growth.paused === true);
+    el.growthPlanLabel.classList.toggle('idle', growth.enabled !== true);
+
     if (el.growthState.textContent !== stateText) el.growthState.textContent = stateText;
     el.growthState.classList.toggle('paused', growth.paused === true);
 
@@ -2024,66 +2287,63 @@
     if (el.growthTargetLabel.textContent !== targetLabel) el.growthTargetLabel.textContent = targetLabel;
     growthPresets.forEach((button) => {
       button.classList.toggle('active', Number(button.dataset.preset) === growthTarget);
-    });
-    el.growth88.classList.toggle('active', growth.enabled === true && growth.target === 88);
-
-    el.growthSlider.disabled = pending;
-    el.growthInput.disabled = pending;
-    el.growth88.disabled = pending;
-    el.growthToggle.disabled = pending;
-    growthPresets.forEach((button) => {
       button.disabled = pending;
     });
+    el.growthSlider.disabled = pending;
+    el.growthInput.disabled = pending;
 
-    const toggleText = growth.paused ? 'Возобновить рост' : 'Стоп роста';
+    if (el.growthPlanConfirm.textContent !== confirmText) el.growthPlanConfirm.textContent = confirmText;
+    el.growthPlanConfirm.classList.toggle('confirmed', confirmed);
+    el.growthPlanConfirm.classList.toggle('dirty', !confirmed);
+    el.growthPlanConfirm.disabled = pending;
+    el.growthPlanClear.hidden = clearHidden;
+    el.growthPlanClear.disabled = pending;
+
     if (el.growthToggle.textContent !== toggleText) el.growthToggle.textContent = toggleText;
     el.growthToggle.classList.toggle('paused', growth.paused === true);
+    el.growthToggle.disabled = pending;
 
     el.growthStatus.className = 'growth-status' + (statusError ? ' error' : '');
     el.growthStatus.textContent = statusText;
   }
 
-  function scheduleGrowthTarget(value, immediate) {
-    growthTarget = clampGrowth(value);
-    growthLocalUntil = Date.now() + 2200;
-    renderGrowth();
-    if (growthDebounce) {
-      clearTimeout(growthDebounce);
-      growthDebounce = 0;
-    }
-    const fire = () => {
-      growthDebounce = 0;
-      sendCommand('set_growth_stop', { value: growthTarget });
-    };
-    if (immediate) {
-      fire();
-      return;
-    }
-    growthDebounce = setTimeout(fire, 450);
-  }
-
   function onGrowthSlider() {
-    scheduleGrowthTarget(el.growthSlider.value, false);
+    growthDraftDirty = true;
+    growthTarget = clampGrowth(el.growthSlider.value, growthTarget);
+    renderGrowth();
   }
 
   function onGrowthInput() {
-    const value = clampGrowth(el.growthInput.value);
+    growthDraftDirty = true;
+    const value = clampGrowth(el.growthInput.value, growthTarget);
     el.growthInput.value = String(value);
-    scheduleGrowthTarget(value, false);
+    growthTarget = value;
+    renderGrowth();
   }
 
   function onGrowthPreset(event) {
-    const value = Number(event.currentTarget.dataset.preset);
-    scheduleGrowthTarget(value, true);
+    growthDraftDirty = true;
+    growthTarget = clampGrowth(Number(event.currentTarget.dataset.preset), growthTarget);
+    renderGrowth();
   }
 
-  function onGrowth88() {
-    scheduleGrowthTarget(88, true);
+  function onGrowthConfirm() {
+    growthDraftDirty = false;
+    growthLocalUntil = Date.now() + 2500;
+    sendCommand('set_growth_stop', { value: growthTarget });
+    renderGrowth();
+  }
+
+  function onGrowthClear() {
+    growthDraftDirty = false;
+    growthLocalUntil = 0;
+    sendCommand('set_growth_stop', { value: 0 });
+    renderGrowth();
   }
 
   function onGrowthPause() {
     const growth = growthData();
-    sendCommand('growth_pause', { on: growth.paused !== true });
+    sendCommand('growth_pause', { on: growth.paused !== true, manual: true });
   }
 
   function switchTab(tab) {
@@ -2370,8 +2630,20 @@
     return grow === null ? 'Вы' : `Вы · ${grow}%`;
   }
 
+  // Compact single-line minimap pill text: `Name · 74%` for allies, `Dino · 74%`
+  // for parked dinos (no growth -> just the name).
+  function compactLabelText(marker) {
+    if (!marker) return '—';
+    const grow = marker.grow !== null && marker.grow !== undefined && Number.isFinite(Number(marker.grow))
+      ? Math.round(Number(marker.grow)) + '%' : '';
+    const base = marker.parked ? (marker.dino || '—') : (marker.name || '—');
+    return grow ? base + ' · ' + grow : base;
+  }
+
   // Cluster allies by their *displayed* (animated) screen positions.
-  function buildMarkerGroups(view) {
+  // `mini` uses a tighter threshold and the tiny-pill size factor; `ui` is the
+  // effective label scale (element scale × minimap-label-size for mini pills).
+  function buildMarkerGroups(view, mini, ui) {
     const allies = [];
     const markers = activeMarkers();
     for (let index = 0; index < markers.length; index += 1) {
@@ -2385,8 +2657,9 @@
       allies.push({ marker, index, key, x: pos.x, y: pos.y });
     }
     // Cluster radius follows the label scale so labels that grow with
-    // appearance.scale still cluster at the same on-screen distance.
-    const threshold = 82 * uiScale();
+    // appearance.scale / minimap label size still cluster at the same
+    // on-screen distance.
+    const threshold = (mini ? 46 : 82) * (Number.isFinite(ui) ? ui : uiScale());
     const groups = [];
     for (const item of allies) {
       let group = groups.find((candidate) => {
@@ -2408,11 +2681,15 @@
   // and classes go into `sig`; live coordinates are kept separate so moving a
   // dot never changes the signature and therefore never rebuilds DOM nodes.
   function buildLabelModel(view) {
-    if (!state.big_map) return null;
+    const big = state.big_map === true;
+    const mini = !big && uiPrefs.minimapLabels === true;
+    if (!big && !mini) return null;
     const size = view.size;
-    const ui = uiScale();
+    // Label size factor: appearance.scale for the big menu; on the minimap the
+    // compact pills additionally follow "Размер табличек на миникарте".
+    const ui = uiScale() * (mini ? uiPrefs.minimapLabelSize / 100 : 1);
     const entries = [];
-    let sig = 'u' + ui.toFixed(3);
+    let sig = (mini ? 'mini' : 'big') + 'u' + ui.toFixed(4);
     const selfIndex = state.markers.findIndex((marker) => marker.self);
     if (selfIndex >= 0) {
       const selfMarker = state.markers[selfIndex];
@@ -2422,11 +2699,13 @@
       if (Number.isFinite(pos.x) && Number.isFinite(pos.y)
         && pos.x > -10 && pos.y > -10 && pos.x < size + 10 && pos.y < size + 10) {
         const text = selfLabelText(selfMarker);
-        const esig = text + '|' + (selfMarker.steamId || '');
+        const className = 'mlabel self' + (mini ? ' mini' : '');
+        const esig = text + '|' + (selfMarker.steamId || '') + '|' + className;
         entries.push({
           kind: 'self',
           key: 'self:' + (selfMarker.steamId || ''),
           sig: esig,
+          className,
           steamId: selfMarker.steamId || '',
           text,
           x: pos.x,
@@ -2439,14 +2718,33 @@
     } else {
       sig += '|self:-';
     }
-    for (const group of buildMarkerGroups(view)) {
+    for (const group of buildMarkerGroups(view, mini, ui)) {
       const multi = group.items.length > 1;
       const parked = group.items[0].marker.parked === true;
       const parkedChosen = parked && Boolean(parkedSelectedId)
         && group.items.some((item) => String(item.marker.id) === String(parkedSelectedId));
       let html = '';
       let rowSigs = '';
-      if (multi) {
+      if (mini) {
+        // Compact single-line pills for the minimap: one `.ml-name` per row.
+        if (multi) {
+          html = group.items.slice(0, 6).map((item) => {
+            const marker = item.marker;
+            const text = compactLabelText(marker);
+            const selected = parked && String(marker.id) === String(parkedSelectedId);
+            const parkedId = parked ? (marker.id || '') : '';
+            rowSigs += item.key + ':' + text + ':' + (selected ? '1' : '0') + ';';
+            return `<div class="ml-row${selected ? ' selected' : ''}" data-steam-id="${escapeHtml(marker.steamId || '')}"`
+              + ` data-parked-id="${escapeHtml(parkedId)}">`
+              + `<div class="ml-name">${escapeHtml(text)}</div></div>`;
+          }).join('');
+        } else {
+          const marker = group.items[0].marker;
+          const text = compactLabelText(marker);
+          html = `<div class="ml-name">${escapeHtml(text)}</div>`;
+          rowSigs = group.items[0].key + ':' + text;
+        }
+      } else if (multi) {
         html = group.items.slice(0, 6).map((item) => {
           const marker = item.marker;
           if (parked) {
@@ -2482,7 +2780,7 @@
       }
       const first = group.items[0].marker;
       const className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '')
-        + (parkedChosen ? ' selected' : '');
+        + (parkedChosen ? ' selected' : '') + (mini ? ' mini' : '');
       const memberKey = group.items.map((item) => item.key).join(',');
       const gsig = className + '|' + rowSigs;
       entries.push({
@@ -2499,7 +2797,7 @@
       });
       sig += '|g:' + memberKey + '|' + gsig;
     }
-    return { entries, sig, ui, size };
+    return { entries, sig, ui, size, mini };
   }
 
   function clearLabels() {
@@ -2514,7 +2812,7 @@
   function createLabelRecord(entry) {
     const node = document.createElement('div');
     if (entry.kind === 'self') {
-      node.className = 'mlabel self';
+      node.className = entry.className || 'mlabel self';
       node.dataset.steamId = entry.steamId || '';
       node.innerHTML = `<div class="ml-name">${escapeHtml(entry.text)}</div>`;
       node.addEventListener('mousedown', (event) => event.stopPropagation());
@@ -2577,7 +2875,9 @@
   // Position labels from the same animated coordinates as the dots. This is
   // cheap (no rebuild, no offsetWidth reads) so it can run on every rAF frame.
   function layoutLabels(view) {
-    if (!state.big_map) {
+    const big = state.big_map === true;
+    const mini = !big && uiPrefs.minimapLabels === true;
+    if (!big && !mini) {
       clearLabels();
       return;
     }
@@ -2618,12 +2918,13 @@
     }
     const placed = [];
     const ui = model.ui;
+    const miniLift = model.mini ? 6 * ui : 0;
     for (let i = 0; i < model.entries.length; i += 1) {
       const entry = model.entries[i];
       const record = labelRecords[i];
       if (!record) continue;
-      if (entry.kind === 'self') placeLabel(record, entry.x, entry.y, placed, view.size, ui);
-      else placeLabel(record, entry.cx, entry.minY - 8 * ui, placed, view.size, ui);
+      if (entry.kind === 'self') placeLabel(record, entry.x, entry.y - miniLift, placed, view.size, ui);
+      else placeLabel(record, entry.cx, entry.minY - (model.mini ? 7 : 8) * ui, placed, view.size, ui);
     }
   }
 
@@ -2737,6 +3038,7 @@
     fillInfoCard();
     syncHeatmapButton();
     syncHeatmap();
+    syncUiSettings();
   }
   function escapeHtml(text) {
     return String(text)
@@ -3155,6 +3457,10 @@
       parkedSelectedId = '';
       tabInitialized = true;
       parkedCloseGuard = state.parked_mode === true;
+      // The growth target is a menu-only draft: closing the menu discards an
+      // unconfirmed edit so the next open mirrors the server plan again.
+      growthDraftDirty = false;
+      growthLocalUntil = 0;
       if (wasBig) {
         if (!el.loadModal.hidden) closeLoadModal();
         if (!el.modal.hidden) closeParkingModal();
@@ -3231,6 +3537,14 @@
   if (el.toggleHeatmap) el.toggleHeatmap.addEventListener('click', onHeatmapToggle);
   syncHeatBrightnessUi();
   if (el.heatBrightness) el.heatBrightness.addEventListener('input', onHeatBrightnessInput);
+  // Right-settings sub-panels (heat brightness/minimap + ally icons/labels).
+  if (el.heatMinimap) el.heatMinimap.addEventListener('click', onHeatMinimapToggle);
+  if (el.heatBrMenu) el.heatBrMenu.addEventListener('input', onHeatBrMenuInput);
+  if (el.heatBrMini) el.heatBrMini.addEventListener('input', onHeatBrMiniInput);
+  if (el.allyIconSize) el.allyIconSize.addEventListener('input', onAllyIconSizeInput);
+  if (el.miniIconSize) el.miniIconSize.addEventListener('input', onMiniIconSizeInput);
+  if (el.miniLabelsToggle) el.miniLabelsToggle.addEventListener('click', onMiniLabelsToggle);
+  if (el.miniLabelSize) el.miniLabelSize.addEventListener('input', onMiniLabelSizeInput);
   if (el.heatLegend) {
     // The legend lives inside the map view: never let slider drags, clicks or
     // wheel over it start map panning/zooming.
@@ -3247,10 +3561,11 @@
   });
   el.growthSlider.addEventListener('input', onGrowthSlider);
   el.growthInput.addEventListener('input', onGrowthInput);
-  document.querySelectorAll('.growth-preset').forEach((button) => {
+  growthPresets.forEach((button) => {
     button.addEventListener('click', onGrowthPreset);
   });
-  el.growth88.addEventListener('click', onGrowth88);
+  el.growthPlanConfirm.addEventListener('click', onGrowthConfirm);
+  el.growthPlanClear.addEventListener('click', onGrowthClear);
   el.growthToggle.addEventListener('click', onGrowthPause);
   el.parkedRefresh.addEventListener('click', () => {
     // Manual refresh: immediate visual feedback, then the backend re-fetches
@@ -3354,6 +3669,15 @@
     },
     get heatmap() {
       return { key: heatKey, shown: heatShown, pending: heatPending };
+    },
+    get uiPrefs() {
+      return Object.assign({}, uiPrefs);
+    },
+    get heatBrightness() {
+      return heatBrightness;
+    },
+    get growthDraft() {
+      return { target: growthTarget, dirty: growthDraftDirty, localUntil: growthLocalUntil };
     }
   };
 })();
