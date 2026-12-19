@@ -142,7 +142,7 @@
     parkedAction: document.getElementById('parked-action'),
     ownBlock: document.getElementById('own-block'),
     mapHint: document.getElementById('map-hint'),
-    toggleParked: document.getElementById('toggle-parked'),
+    heatLegend: document.getElementById('heat-legend'),
     tabs: Array.from(document.querySelectorAll('.big-tab')),
     growthBlock: document.getElementById('growth-block'),
     growthCurrent: document.getElementById('growth-current'),
@@ -908,9 +908,11 @@
     return key;
   }
 
-  // Heavy drawing happens ONLY when the cell set changes: soft radial blobs
-  // with additive ('lighter') blending, then a blurred additive composite onto
-  // the cached visible canvas. No text, numbers, legend or counts anywhere.
+  // Heavy drawing happens ONLY when the cell set changes: compact radial blobs
+  // with additive ('lighter') blending, then a light two-pass blur onto the
+  // cached visible canvas. The blobs are kept tight (≈3% of the map radius,
+  // only 1–3 px blur at 1024px) so individual cells stay accurate instead of
+  // melting into one broad cloud. No numbers or counts are ever drawn.
   function renderHeatmapCache(cells) {
     const canvas = el.heatmap;
     if (!canvas) return;
@@ -926,7 +928,7 @@
     raw.clearRect(0, 0, res, res);
     raw.save();
     raw.globalCompositeOperation = 'lighter';
-    const baseR = res * 0.068;
+    const baseR = res * 0.028;
     for (let i = 0; i < cells.length; i += 1) {
       const cell = cells[i];
       const fx = clamp(Number(cell[0]) || 0, 0, 1);
@@ -935,17 +937,15 @@
       const color = heatColorAt(w);
       const cx = fx * res;
       const cy = fy * res;
-      // Peak cells (w -> 1) are stronger and slightly wider than mid/low ones,
-      // so hot red cores win over the orange/yellow ring around them instead
-      // of every weight contributing equally and washing out to white. Low
-      // weights keep a base alpha so blue/cyan blobs stay readable.
-      const radius = baseR * (0.8 + 0.42 * Math.pow(w, 0.8));
-      const alpha = 0.08 + 0.08 * w + 0.30 * Math.pow(w, 4);
+      // Tight blobs: peak cells are slightly larger and much brighter, low
+      // weights keep enough alpha for blue/cyan dots to stay readable.
+      const radius = baseR * (0.9 + 0.5 * Math.pow(w, 0.75));
+      const alpha = 0.13 + 0.12 * w + 0.30 * Math.pow(w, 3);
       const rgb = color[0] + ', ' + color[1] + ', ' + color[2];
       const grad = raw.createRadialGradient(cx, cy, 0, cx, cy, radius);
       grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-      grad.addColorStop(0.32, `rgba(${rgb}, ${(alpha * 0.64).toFixed(3)})`);
-      grad.addColorStop(0.68, `rgba(${rgb}, ${(alpha * 0.2).toFixed(3)})`);
+      grad.addColorStop(0.38, `rgba(${rgb}, ${(alpha * 0.68).toFixed(3)})`);
+      grad.addColorStop(0.72, `rgba(${rgb}, ${(alpha * 0.24).toFixed(3)})`);
       grad.addColorStop(1, `rgba(${rgb}, 0)`);
       raw.fillStyle = grad;
       raw.beginPath();
@@ -959,17 +959,18 @@
       canvas.height = res;
     }
     ctx.clearRect(0, 0, res, res);
-    // Pass 1: broad blur melts neighbouring blobs into one smooth cloud.
+    // Pass 1: only a light blur — enough to soften the dot edge, not to smear
+    // neighbouring cells together.
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.filter = 'blur(' + Math.round(res * 0.014) + 'px)';
+    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.0025)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
-    // Pass 2: a lighter additive pass keeps the hot cores vivid.
+    // Pass 2: almost no blur, keeps the hot cores vivid and precise.
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.4;
-    ctx.filter = 'blur(' + Math.round(res * 0.006) + 'px)';
+    ctx.globalAlpha = 0.45;
+    ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.001)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
   }
@@ -992,6 +993,7 @@
       heatShown = show;
       canvas.classList.toggle('show', show);
       canvas.setAttribute('aria-hidden', show ? 'false' : 'true');
+      if (el.heatLegend) el.heatLegend.hidden = !show;
     }
   }
 
@@ -1398,12 +1400,6 @@
         button.classList.toggle('active', button.dataset.tab === activeTab);
       });
       el.saveBtn.hidden = !parkedMode;
-      // In СЛОТЫ the right-side «Распаковать динозавров» entry is redundant (the
-      // active tab already is the unpack view) and must be hidden; it stays as
-      // the entry point to slots on КАРТА / ОБЩЕЕ. CSS `.load-parked[hidden]`
-      // uses !important so the flex display rule cannot override it.
-      el.toggleParked.hidden = parkedMode;
-      el.toggleParked.classList.remove('on');
       if (!parkedMode) el.parking.hidden = true;
       if (el.infoTitle) {
         el.infoTitle.textContent = parkedMode ? 'СОХРАНЁННЫЕ ДИНО'
@@ -3092,10 +3088,6 @@
   });
   el.growth88.addEventListener('click', onGrowth88);
   el.growthToggle.addEventListener('click', onGrowthPause);
-  el.toggleParked.addEventListener('click', () => {
-    closeLoadModal();
-    sendCommand('set_parked_mode', { value: state.parked_mode !== true });
-  });
   el.parkedRefresh.addEventListener('click', () => {
     // Manual refresh: immediate visual feedback, then the backend re-fetches
     // the inventory (even if a silent 30s poll is in flight).

@@ -128,6 +128,54 @@ body.editor-disabled .stats-slot {
   opacity: 0.82;
 }
 
+.heat-legend {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px;
+  border-radius: 999px;
+  background: rgba(10, 8, 17, 0.8);
+  border: 1px solid rgba(146, 102, 208, 0.45);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  pointer-events: none;
+  user-select: none;
+}
+
+.heat-legend[hidden] {
+  display: none !important;
+}
+
+.heat-legend-bar {
+  width: 92px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg,
+    rgb(30, 72, 255) 0%,
+    rgb(22, 142, 255) 10%,
+    rgb(26, 206, 244) 20%,
+    rgb(48, 224, 136) 30%,
+    rgb(178, 226, 94) 40%,
+    rgb(246, 220, 70) 48%,
+    rgb(255, 150, 54) 56%,
+    rgb(255, 72, 54) 68%,
+    rgb(255, 40, 56) 100%);
+  box-shadow: 0 0 7px rgba(168, 85, 247, 0.35);
+}
+
+.heat-legend-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #e4d6fb;
+  white-space: nowrap;
+}
+
 /* ------------------------------------------------------------------ markers */
 
 .markers {
