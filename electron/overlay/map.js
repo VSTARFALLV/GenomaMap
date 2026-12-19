@@ -53,6 +53,12 @@
     [0.68, [255, 72, 54]],    // red-orange
     [1.0, [255, 40, 56]]      // red
   ];
+  // Heat brightness: 100% reproduces the original look exactly; the slider
+  // lets the blobs go dimmer (50%) or noticeably brighter (up to 300%).
+  const HEAT_BRIGHT_MIN = 50;
+  const HEAT_BRIGHT_MAX = 300;
+  const HEAT_BRIGHT_DEFAULT = 100;
+  const HEAT_BRIGHT_KEY = 'genoma.heatBrightness';
 
   const DEMO = {
     visible: true,
@@ -143,6 +149,8 @@
     ownBlock: document.getElementById('own-block'),
     mapHint: document.getElementById('map-hint'),
     heatLegend: document.getElementById('heat-legend'),
+    heatBrightness: document.getElementById('heat-brightness'),
+    heatBrightnessValue: document.getElementById('heat-brightness-value'),
     tabs: Array.from(document.querySelectorAll('.big-tab')),
     growthBlock: document.getElementById('growth-block'),
     growthCurrent: document.getElementById('growth-current'),
@@ -254,6 +262,7 @@
   let lastHeatButtonKey = '';
   let imgStyleKey = '';
   let heatRawCanvas = null;
+  let heatBrightness = loadHeatBrightness();
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -908,6 +917,60 @@
     return key;
   }
 
+  function clampHeatBrightness(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.round(clamp(n, HEAT_BRIGHT_MIN, HEAT_BRIGHT_MAX)) : HEAT_BRIGHT_DEFAULT;
+  }
+
+  function loadHeatBrightness() {
+    try {
+      const raw = window.localStorage.getItem(HEAT_BRIGHT_KEY);
+      return raw === null ? HEAT_BRIGHT_DEFAULT : clampHeatBrightness(raw);
+    } catch (err) {
+      return HEAT_BRIGHT_DEFAULT;
+    }
+  }
+
+  function saveHeatBrightness() {
+    try {
+      window.localStorage.setItem(HEAT_BRIGHT_KEY, String(heatBrightness));
+    } catch (err) {
+      /* storage may be unavailable — brightness still works for this session */
+    }
+  }
+
+  // Canvas opacity: 100% keeps the historical 0.82; above 100% it ramps up to
+  // fully opaque at 300%, below 100% it dims progressively.
+  function heatCanvasOpacity() {
+    const b = heatBrightness;
+    if (b <= 100) return 0.82 * (0.55 + 0.45 * (b / 100));
+    return Math.min(1, 0.82 + 0.18 * ((b - 100) / 200));
+  }
+
+  function syncHeatBrightnessUi() {
+    if (el.heatBrightness) el.heatBrightness.value = String(heatBrightness);
+    if (el.heatBrightnessValue) el.heatBrightnessValue.textContent = heatBrightness + '%';
+  }
+
+  function applyHeatBrightness() {
+    if (!el.heatmap) return;
+    const show = state.big_map === true
+      && effectiveHeatEnabled()
+      && state.heatmap.available === true
+      && state.heatmap.cells.length > 0;
+    el.heatmap.style.opacity = show ? String(heatCanvasOpacity()) : '';
+  }
+
+  function onHeatBrightnessInput() {
+    heatBrightness = clampHeatBrightness(el.heatBrightness ? el.heatBrightness.value : heatBrightness);
+    syncHeatBrightnessUi();
+    saveHeatBrightness();
+    if (state.heatmap && state.heatmap.cells && state.heatmap.cells.length) {
+      renderHeatmapCache(state.heatmap.cells);
+    }
+    applyHeatBrightness();
+  }
+
   // Heavy drawing happens ONLY when the cell set changes: compact radial blobs
   // with additive ('lighter') blending, then a light two-pass blur onto the
   // cached visible canvas. The blobs are kept tight (≈3% of the map radius,
@@ -940,7 +1003,7 @@
       // Tight blobs: peak cells are slightly larger and much brighter, low
       // weights keep enough alpha for blue/cyan dots to stay readable.
       const radius = baseR * (0.9 + 0.5 * Math.pow(w, 0.75));
-      const alpha = 0.13 + 0.12 * w + 0.30 * Math.pow(w, 3);
+      const alpha = Math.min(1, (0.13 + 0.12 * w + 0.30 * Math.pow(w, 3)) * (heatBrightness / 100));
       const rgb = color[0] + ', ' + color[1] + ', ' + color[2];
       const grad = raw.createRadialGradient(cx, cy, 0, cx, cy, radius);
       grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
@@ -969,7 +1032,7 @@
     // Pass 2: almost no blur, keeps the hot cores vivid and precise.
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = Math.min(1, 0.45 * Math.sqrt(heatBrightness / 100));
     ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.001)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
@@ -994,6 +1057,7 @@
       canvas.classList.toggle('show', show);
       canvas.setAttribute('aria-hidden', show ? 'false' : 'true');
       if (el.heatLegend) el.heatLegend.hidden = !show;
+      applyHeatBrightness();
     }
   }
 
@@ -3076,6 +3140,17 @@
   el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
   if (el.toggleHeatmap) el.toggleHeatmap.addEventListener('click', onHeatmapToggle);
+  syncHeatBrightnessUi();
+  if (el.heatBrightness) el.heatBrightness.addEventListener('input', onHeatBrightnessInput);
+  if (el.heatLegend) {
+    // The legend lives inside the map view: never let slider drags, clicks or
+    // wheel over it start map panning/zooming.
+    el.heatLegend.addEventListener('pointerdown', (event) => event.stopPropagation());
+    el.heatLegend.addEventListener('mousedown', (event) => event.stopPropagation());
+    el.heatLegend.addEventListener('click', (event) => event.stopPropagation());
+    el.heatLegend.addEventListener('dblclick', (event) => event.stopPropagation());
+    el.heatLegend.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
+  }
   el.infoTeleport.addEventListener('click', onTeleportClick);
   el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
   el.tabs.forEach((button) => {

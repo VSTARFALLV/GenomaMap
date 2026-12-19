@@ -156,10 +156,17 @@
           <div id="empty" class="empty">Карта не загружена</div>
           <div id="edit-chip" class="edit-chip">ПРОСМОТР · F9 — выйти</div>
           <div id="map-hint" class="map-hint" hidden>Нажмите на союзника для телепортации</div>
-          <div id="heat-legend" class="heat-legend" hidden aria-hidden="true">
+          <div id="heat-legend" class="heat-legend" hidden>
             <span class="heat-legend-label">Мало</span>
             <span class="heat-legend-bar"></span>
             <span class="heat-legend-label">Много</span>
+            <span class="heat-legend-sep" aria-hidden="true"></span>
+            <label class="heat-bright" title="Яркость тепловой карты">
+              <span class="heat-bright-label">Яркость</span>
+              <input id="heat-brightness" class="heat-bright-range" type="range"
+                     min="50" max="300" step="5" value="100" aria-label="Яркость тепловой карты">
+              <span id="heat-brightness-value" class="heat-bright-value">100%</span>
+            </label>
           </div>
         </div>
         <div id="stats-slot" class="stats-slot">

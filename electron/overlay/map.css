@@ -143,8 +143,9 @@ body.editor-disabled .stats-slot {
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
-  pointer-events: none;
+  pointer-events: auto;
   user-select: none;
+  cursor: default;
 }
 
 .heat-legend[hidden] {
@@ -174,6 +175,77 @@ body.editor-disabled .stats-slot {
   letter-spacing: 0.04em;
   color: #e4d6fb;
   white-space: nowrap;
+  pointer-events: none;
+}
+
+.heat-legend-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 1px;
+  background: rgba(180, 148, 230, 0.32);
+  pointer-events: none;
+}
+
+.heat-bright {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: default;
+}
+
+.heat-bright-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #cdb9ee;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.heat-bright-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 76px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  accent-color: #d8b4fe;
+  cursor: pointer;
+  outline: none;
+}
+
+.heat-bright-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.35), rgba(216, 180, 254, 0.9));
+}
+
+.heat-bright-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #f3e8ff;
+  border: 1px solid #b779ff;
+  box-shadow: 0 0 6px rgba(192, 132, 252, 0.75);
+}
+
+.heat-bright-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px rgba(192, 132, 252, 0.45), 0 0 6px rgba(192, 132, 252, 0.75);
+}
+
+.heat-bright-value {
+  min-width: 31px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #f3e8ff;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ markers */
