@@ -113,6 +113,12 @@ const OVERLAY_MIN_FEED_WIDTH = 220;
 const OVERLAY_MAX_FEED_WIDTH = 600;
 const OVERLAY_DEFAULT_FEED_WIDTH = 300;
 const OVERLAY_FEED_DEFAULT_HEIGHT = 120;
+// The Python host accepts/returns up to 20 kill-feed rows (KF_MAX_MAX).
+const OVERLAY_KILLFEED_MAX = 20;
+// Heatmap payload guard rails: the backend sends ~150 compact [fx, fy, w]
+// cells; never forward an unbounded list from a corrupt/stale state file.
+const OVERLAY_HEATMAP_MAX_CELLS = 1000;
+const OVERLAY_HEATMAP_ERROR_MAX = 200;
 const RENDERER_KILLFEED = path.join(__dirname, 'overlay', 'killfeed.html');
 
 // Teleport request notification: a small, non-focusable card in the bottom-right
@@ -393,6 +399,8 @@ let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
 let mapCaptionExtra = 0; // measured caption strip below the square map (caption mode, scales with map scale)
 let mapBigWas = false; // big-map window state (full work area, focused)
+let mapEditWas = false; // F9 view mode: normal map window currently holds focus/cursor
+let mapFocusAssistAt = 0; // last Windows foreground-assist spawn for F9 edit mode
 
 // full-screen GUI editor (draggable/resizable panel boxes over the real windows)
 let editorWin = null;
@@ -1976,6 +1984,41 @@ function syncBackendEnabled(element, enabled) {
   }
 }
 
+// Heatmap comes from the Python host as map.heatmap:
+//   { enabled, available, loading, error, cells: [[fx, fy, w], ...] }
+// Normalise/validate it here so the map renderer can trust every cell: finite
+// fx/fy inside 0..1 (out-of-range cells are dropped, not pinned to an edge),
+// finite w clamped to 0..1, at most 1000 cells, always plain [fx, fy, w]
+// arrays. The object is always included, even when disabled/unavailable/empty,
+// so the renderer can cleanly clear its canvas and read enabled/loading/error.
+function normalizeHeatmapCell(cell) {
+  if (!Array.isArray(cell) || cell.length < 3) return null;
+  const fx = cell[0];
+  const fy = cell[1];
+  const w = cell[2];
+  if (typeof fx !== 'number' || typeof fy !== 'number' || typeof w !== 'number') return null;
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(w)) return null;
+  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+  return [fx === 0 ? 0 : fx, fy === 0 ? 0 : fy, clampNumber(w, 0, 1)];
+}
+
+function normalizeHeatmap(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawCells = Array.isArray(source.cells) ? source.cells : [];
+  const cells = [];
+  for (let i = 0; i < rawCells.length && cells.length < OVERLAY_HEATMAP_MAX_CELLS; i += 1) {
+    const cell = normalizeHeatmapCell(rawCells[i]);
+    if (cell) cells.push(cell);
+  }
+  return {
+    enabled: source.enabled === true,
+    available: source.available === true,
+    loading: source.loading === true,
+    error: typeof source.error === 'string' ? source.error.slice(0, OVERLAY_HEATMAP_ERROR_MAX) : '',
+    cells
+  };
+}
+
 function overlayMapPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
@@ -1988,10 +2031,20 @@ function overlayMapPayload(state) {
   const gameOnly = source.game_only === true;
   const gameActive = source.game_active !== false;
   // Editor preview always shows the normal map, even with game_only on, the
-  // minimap disabled in the backend or the style element switched off. Normal
-  // mode: style.enabled only hides the normal minimap; the big map/menu stays.
-  const baseVisible = map.visible !== false && (!gameOnly || gameActive);
-  const visible = editorOn ? true : (baseVisible && (effectiveEnabled || bigMap));
+  // minimap disabled in the backend or the style element switched off.
+  // The big map/menu owns the screen: while it is open game_only/game_active
+  // must not mask it (the user is in a menu, not necessarily in the game
+  // window; the host also reports game_active while the menu is open). As
+  // soon as big_map closes, the normal game_only mask applies again.
+  // F9 edit/view mode is treated like the menu (the host keeps map.visible
+  // true while editing): it must stay on screen while the user drags/resizes
+  // it, even with game_only and the focus on the overlay, and even when the
+  // normal minimap is disabled (backend disable_minimap only hides the normal
+  // minimap). Normal mode: style.enabled only hides the normal minimap.
+  const editView = !bigMap && map.edit === true;
+  const baseVisible = map.visible !== false
+    && (bigMap || editView || !gameOnly || gameActive);
+  const visible = editorOn ? true : (baseVisible && (effectiveEnabled || bigMap || editView));
   const statsColor = mapStyle.color || colors.map_stats;
   const size = Math.round(clampNumber(numberOr(map.size, mapGeom.size), OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
   const caption = Math.round(clampNumber(numberOr(map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80));
@@ -2048,7 +2101,8 @@ function overlayMapPayload(state) {
     parked: normalizeParked(map.parked),
     parked_markers: normalizeParkedMarkers(map.parked_markers),
     growth_stop: normalizeGrowthStop(map.growth_stop),
-    teleport_action: normalizeOverlayAction(source.teleport_action)
+    teleport_action: normalizeOverlayAction(source.teleport_action),
+    heatmap: normalizeHeatmap(map.heatmap)
   };
 }
 
@@ -2164,7 +2218,7 @@ function overlayKillfeedPayload(state) {
   const effectiveEnabled = elementEffectiveEnabled('killfeed', source);
   const effectiveColor = feedStyle.color || colors.killfeed;
   const rawEntries = Array.isArray(feed.entries) ? feed.entries : [];
-  const entries = rawEntries.slice(0, 12).map(normalizeKillfeedEntry);
+  const entries = rawEntries.slice(0, OVERLAY_KILLFEED_MAX).map(normalizeKillfeedEntry);
   const style = String(feed.style) === 'clean' ? 'clean' : 'panel';
   const width = Math.round(clampNumber(
     numberOr(feed.width, feedGeom.width),
@@ -2188,7 +2242,7 @@ function overlayKillfeedPayload(state) {
     style,
     show_dino: feed.show_dino === true,
     show_growth: feed.show_growth === true,
-    max: Math.round(clampNumber(numberOr(feed.max, 5), 1, 8)),
+    max: Math.round(clampNumber(numberOr(feed.max, 5), 1, OVERLAY_KILLFEED_MAX)),
     entries,
     color: effectiveColor,
     editor_open: editorOn,
@@ -2299,7 +2353,10 @@ function createMapWindow(map) {
     alwaysOnTop: true,
     hasShadow: false,
     roundedCorners: false,
-    focusable: map.big_map === true,
+    // The F9 edit/view mode also needs a focusable window so the OS cursor
+    // appears and the game releases mouse capture. The GUI editor preview
+    // (editor_preview) never focuses the map: that window stays click-through.
+    focusable: map.big_map === true || (map.edit === true && map.editor_preview !== true),
     show: false,
     title: OVERLAY_MAP_TITLE,
     webPreferences: overlayWebPreferences()
@@ -2336,12 +2393,48 @@ function createMapWindow(map) {
     setOverlayWindowVisible(mapWin, payload.visible, 'map');
     if (payload.big_map) {
       try {
+        if (!target.isFocusable()) target.setFocusable(true);
+        if (target.isMinimized()) target.restore();
+        target.setAlwaysOnTop(true, 'screen-saver');
         target.show();
+        target.moveTop();
         target.focus();
+        try {
+          app.focus({ steal: true });
+        } catch (err) {
+          /* ignore */
+        }
+        mapBigWas = true;
+        log('overlay big map opened (focus captured)');
+        assistMapWindowForeground(target);
       } catch (err) {
         /* ignore */
       }
       raiseTeleportWindow();
+    } else if (payload.edit && payload.visible && !payload.editor_preview) {
+      // F9 view mode: the normal minimap must be interactive and take focus
+      // immediately on its first show so the OS cursor appears and the game
+      // releases mouse capture. Later state ticks keep it focused/re-acquire
+      // focus in applyMapBounds().
+      try {
+        setOverlayIgnoreMouse(target, false, 'map');
+        if (!target.isFocusable()) target.setFocusable(true);
+        if (target.isMinimized()) target.restore();
+        target.setAlwaysOnTop(true, 'screen-saver');
+        target.show();
+        target.moveTop();
+        target.focus();
+        try {
+          app.focus({ steal: true });
+        } catch (err) {
+          /* ignore */
+        }
+        assistMapWindowForeground(target);
+        mapEditWas = true;
+        log('overlay map edit mode entered (F9 view mode: focus captured, click-through=false)');
+      } catch (err) {
+        log('overlay map edit mode focus failed', err && err.message ? err.message : String(err));
+      }
     }
     sendOverlayState();
     log('overlay map ready');
@@ -2959,6 +3052,121 @@ function setOverlayWindowVisible(target, visible, key) {
   }
 }
 
+// Native HWND from a real BrowserWindow (Buffer), or null for mocks/platforms
+// where it is unavailable. Used only by the Windows foreground assist below.
+function windowNativeHandle(target) {
+  try {
+    if (!target || target.isDestroyed() || typeof target.getNativeWindowHandle !== 'function') return null;
+    const handle = target.getNativeWindowHandle();
+    if (!handle || typeof handle.length !== 'number' || handle.length < 4) return null;
+    if (handle.length >= 8) {
+      const value = handle.readBigUInt64LE(0);
+      if (value <= 0n || value > 9007199254740991n) return null;
+      return Number(value);
+    }
+    const value = handle.readUInt32LE(0);
+    return value > 0 ? value : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Windows only allows the foreground process (or one that received the last
+// input) to call SetForegroundWindow(). When the game owns the foreground and
+// the user presses F9 (or opens the big map/menu), Electron's show()/moveTop()/
+// focus()/app.focus({steal}) may only move Chromium's internal focus: the game
+// keeps the OS foreground and its mouse capture, so the cursor never appears
+// over the map. Best-effort assist: attach to the current foreground/target
+// input queues in a short hidden PowerShell helper and force the map HWND to
+// the foreground (the same AttachThreadInput technique the Python host uses
+// for the big map; it also still runs its own worker for the menu). It runs
+// only for real Electron windows (getNativeWindowHandle), never in VM mocks.
+function assistMapWindowForeground(target) {
+  if (process.platform !== 'win32') return false;
+  const hwnd = windowNativeHandle(target);
+  if (!hwnd) return false;
+  const now = Date.now();
+  if (now - mapFocusAssistAt < 350) return false;
+  mapFocusAssistAt = now;
+  const script = [
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class GenomaFocus {',
+    '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+    '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+    '  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);',
+    '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+    '  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
+    '}',
+    '"@',
+    '$target = [IntPtr][long]' + hwnd + ';',
+    'if (-not [GenomaFocus]::IsWindow($target) -or -not [GenomaFocus]::IsWindowVisible($target)) { exit 2 }',
+    '$fg = [GenomaFocus]::GetForegroundWindow();',
+    'if ($fg.ToInt64() -eq $target.ToInt64()) { exit 0 }',
+    '[uint32]$fgPid = 0;',
+    '$fgThread = [GenomaFocus]::GetWindowThreadProcessId($fg, [ref]$fgPid);',
+    '[uint32]$targetPid = 0;',
+    '$targetThread = [GenomaFocus]::GetWindowThreadProcessId($target, [ref]$targetPid);',
+    '$current = [GenomaFocus]::GetCurrentThreadId();',
+    '$attachedFg = $false;',
+    'if ($fgThread -ne 0 -and $fgThread -ne $current) { $attachedFg = [GenomaFocus]::AttachThreadInput($current, $fgThread, $true) }',
+    '$attachedTarget = $false;',
+    'if ($targetThread -ne 0 -and $targetThread -ne $current) { $attachedTarget = [GenomaFocus]::AttachThreadInput($current, $targetThread, $true) }',
+    '[void][GenomaFocus]::ShowWindow($target, 5);',
+    '[void][GenomaFocus]::BringWindowToTop($target);',
+    '$ok = [GenomaFocus]::SetForegroundWindow($target);',
+    '[void][GenomaFocus]::SetFocus($target);',
+    'if ($attachedTarget) { [void][GenomaFocus]::AttachThreadInput($current, $targetThread, $false) }',
+    'if ($attachedFg) { [void][GenomaFocus]::AttachThreadInput($current, $fgThread, $false) }',
+    'if ($ok) { exit 0 } else { exit 1 }'
+  ].join('\n');
+  try {
+    const helper = spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script
+    ], { windowsHide: true, stdio: 'ignore' });
+    if (typeof helper.on === 'function') {
+      helper.on('error', (err) => {
+        log('overlay map foreground assist failed', err && err.message ? err.message : String(err));
+      });
+      helper.on('exit', (code) => {
+        log('overlay map foreground assist', { hwnd, ok: code === 0, code });
+      });
+    }
+    if (typeof helper.unref === 'function') helper.unref();
+    return true;
+  } catch (err) {
+    log('overlay map foreground assist failed', err && err.message ? err.message : String(err));
+    return false;
+  }
+}
+
+// F9 view mode ends: give up focusability so the window is click-through again
+// (applyOverlayMouse() applies setIgnoreMouseEvents(true) later in the same
+// state pass; the hidden-window path in applyOverlayState calls this directly).
+// We deliberately do not force focus back to the game: Windows hands focus
+// back to the previous window and the game can recapture it on its own.
+function releaseMapEditFocus(target) {
+  if (!mapEditWas) return false;
+  mapEditWas = false;
+  if (target && !target.isDestroyed()) {
+    try {
+      if (typeof target.blur === 'function') target.blur();
+      if (target.isFocusable()) target.setFocusable(false);
+      target.setAlwaysOnTop(true, 'screen-saver');
+    } catch (err) {
+      /* ignore */
+    }
+  }
+  log('overlay map edit mode exited (F9 view mode off: focus released, click-through=true)');
+  return true;
+}
+
 function applyMapBounds(map) {
   const target = mapWin;
   if (!target || target.isDestroyed()) return;
@@ -2971,9 +3179,20 @@ function applyMapBounds(map) {
   } catch (err) {
     log('overlay map zoom failed', err && err.message ? err.message : String(err));
   }
+  // F9 view mode: only the normal minimap can grab focus so the OS cursor
+  // appears and the game releases mouse capture. The full-screen menu has its
+  // own focus handling below and the GUI editor (editorOn) owns input itself,
+  // so the map stays click-through while the editor is open.
+  const editFocus = map.edit === true && map.big_map !== true && !editorActiveOrRequested();
   if (map.big_map) {
     const entering = !mapBigWas;
     mapBigWas = true;
+    if (mapEditWas) {
+      // The menu now owns focus; if the host closes it back into edit mode the
+      // edit branch below re-acquires focus for the normal minimap.
+      mapEditWas = false;
+      log('overlay map edit mode paused (big map/menu opened)');
+    }
     try {
       if (!target.isFocusable()) target.setFocusable(true);
       if (target.isMinimized()) target.restore();
@@ -2988,6 +3207,7 @@ function applyMapBounds(map) {
           /* ignore */
         }
         if (entering) log('overlay big map opened (focus captured)');
+        if (entering) assistMapWindowForeground(target);
       }
     } catch (err) {
       /* ignore focus errors */
@@ -2999,12 +3219,55 @@ function applyMapBounds(map) {
     if (mapBigWas) {
       mapBigWas = false;
       try {
-        target.setFocusable(false);
+        // Closing the menu releases its focus, unless F9 edit mode takes over.
+        if (!editFocus) {
+          if (typeof target.blur === 'function') target.blur();
+          target.setFocusable(false);
+        }
         target.setAlwaysOnTop(true, 'screen-saver');
       } catch (err) {
         /* ignore */
       }
       log('overlay big map closed');
+    }
+    if (editFocus) {
+      // Keep this BEFORE the "bounds unchanged" early return below: the map
+      // window usually already has its normal bounds when F9 toggles edit on.
+      const entering = !mapEditWas;
+      mapEditWas = true;
+      try {
+        if (!target.isFocusable()) target.setFocusable(true);
+        if (target.isMinimized()) target.restore();
+        target.setAlwaysOnTop(true, 'screen-saver');
+        // Hit-testable before taking focus: the OS cursor must appear over the
+        // map and the game must drop its mouse capture. applyOverlayMouse()
+        // also sets this later in the pass; doing it here makes the transition
+        // atomic for the focus grab even before that call.
+        setOverlayIgnoreMouse(target, false, 'map');
+        if (entering || !target.isFocused()) {
+          target.show();
+          target.moveTop();
+          target.focus();
+          try {
+            app.focus({ steal: true });
+          } catch (err) {
+            /* ignore */
+          }
+          if (entering) {
+            log('overlay map edit mode entered (F9 view mode: focus captured, click-through=false)');
+          } else {
+            log('overlay map edit mode focus re-acquired');
+          }
+          // Electron's calls above may only move Chromium focus while the game
+          // still owns the Windows foreground; force the HWND foreground so
+          // the game releases mouse capture and the OS cursor appears.
+          assistMapWindowForeground(target);
+        }
+      } catch (err) {
+        /* ignore focus errors */
+      }
+    } else if (mapEditWas) {
+      releaseMapEditFocus(target);
     } else if (target.isFocusable()) {
       try {
         target.setFocusable(false);
@@ -3162,7 +3425,11 @@ function setOverlayIgnoreMouse(target, ignore, key) {
 
 function applyOverlayMouse() {
   const map = overlayMapPayload(overlayState);
-  const editorOpen = Boolean(editorWin && !editorWin.isDestroyed());
+  // The GUI editor owns input while it is requested/open. applyOverlayMouse()
+  // runs before applyEditorState() creates the window in the same state pass,
+  // so also honour the requested flag: an edit-mode map must not briefly
+  // become interactive under the GUI editor before its window exists.
+  const editorOpen = Boolean(editorWin && !editorWin.isDestroyed()) || editorActiveOrRequested();
   if (mapWin && !mapWin.isDestroyed()) {
     setOverlayIgnoreMouse(mapWin, editorOpen || !(map.edit || map.big_map), 'map');
   }
@@ -3261,13 +3528,38 @@ function applyOverlayState(state) {
   if (map.visible) {
     if (!mapWin || mapWin.isDestroyed()) createMapWindow(map);
     else {
-      // Entering/leaving the big map must apply immediately, even if a pending
-      // overlay geometry lock (editor/kill-feed animation) is still active.
-      if ((map.big_map === true) !== mapBigWas) overlayGeomLockUntil = 0;
+      // Entering/leaving the big map or the F9 edit/view mode must apply
+      // immediately, even if a pending overlay geometry lock (editor/kill-feed
+      // animation) is still active.
+      const editFocusWanted = map.edit === true && map.big_map !== true && !editorOn;
+      if ((map.big_map === true) !== mapBigWas
+        || (map.visible && editFocusWanted !== mapEditWas)) {
+        overlayGeomLockUntil = 0;
+      }
       applyMapBounds(map);
       setOverlayWindowVisible(mapWin, true, 'map');
     }
   } else if (mapWin && !mapWin.isDestroyed()) {
+    // Map hidden: a menu may close straight into a hidden minimap (game_only +
+    // game inactive). applyMapBounds() is not reached for hidden windows, so
+    // release the menu's focusability here; otherwise a hidden window would
+    // stay focusable until it is shown again.
+    if (mapBigWas && !map.big_map) {
+      mapBigWas = false;
+      try {
+        if (mapWin.isFocusable()) {
+          if (typeof mapWin.blur === 'function') mapWin.blur();
+          mapWin.setFocusable(false);
+        }
+        mapWin.setAlwaysOnTop(true, 'screen-saver');
+      } catch (err) {
+        /* ignore */
+      }
+      log('overlay big map closed');
+    }
+    // F9 edit mode ended while the map was masked/hidden: release edit-mode
+    // focusability too so the next normal show is click-through again.
+    if (mapEditWas && !map.big_map) releaseMapEditFocus(mapWin);
     setOverlayWindowVisible(mapWin, false, 'map');
   }
 
