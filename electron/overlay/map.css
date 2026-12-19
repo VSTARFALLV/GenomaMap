@@ -59,6 +59,7 @@ body {
  * menu chrome (big_map cards/tabs) never gets this class. Window opacity is
  * applied by the main process, never here. */
 body.editor-disabled .map-img,
+body.editor-disabled .heatmap,
 body.editor-disabled .markers,
 body.editor-disabled .marker-labels,
 body.editor-disabled .tooltip,
@@ -103,6 +104,28 @@ body.editor-disabled .stats-slot {
 
 .map-ready .map-img {
   opacity: 1;
+}
+
+/* ---------------------------------------------------------------- heat map */
+/* Additive-blended blobs drawn on a cached 1024px offscreen canvas. The real
+ * <canvas> only carries the cached bitmap and is transformed exactly like the
+ * map image (width/height/translate set from map.js), so pan/zoom never cause
+ * a redraw. No numbers, no legend, no text — just colour. */
+.heatmap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  max-height: none;
+  transform-origin: 0 0;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+.map-ready .heatmap.show {
+  opacity: 0.82;
 }
 
 /* ------------------------------------------------------------------ markers */
@@ -960,6 +983,48 @@ body.big-map-active .big-card {
   color: #a8e8bd;
 }
 
+/* Heat map toggle: same pill/“on” behaviour as follow, with a warm active
+ * state that reads as the heat layer. Unavailable/loading states dim it. */
+.set-heatmap.on {
+  border-color: rgba(255, 154, 96, 0.84);
+  background: linear-gradient(160deg, rgba(88, 46, 24, 0.96), rgba(36, 20, 14, 0.96));
+  color: #fff0e2;
+  box-shadow: 0 0 14px rgba(255, 130, 70, 0.28);
+}
+
+.set-heatmap.on:hover {
+  border-color: rgba(255, 194, 126, 0.96);
+  box-shadow: 0 0 16px rgba(255, 140, 70, 0.38);
+}
+
+.set-heatmap.on .set-dot {
+  background: #ffd9a8;
+  box-shadow: 0 0 9px #ff9a4a;
+}
+
+.set-heatmap.unavailable {
+  opacity: 0.5;
+  filter: saturate(0.55);
+}
+
+.set-heatmap.unavailable:not(.on) {
+  cursor: default;
+}
+
+.set-heatmap:disabled:hover {
+  border-color: rgba(146, 102, 208, 0.45);
+  box-shadow: none;
+}
+
+.set-heatmap.loading .set-dot {
+  animation: heatPulse 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes heatPulse {
+  from { opacity: 0.3; }
+  to { opacity: 1; }
+}
+
 .set-zoom {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1079,7 +1144,7 @@ body.big-map-active .map-root {
   position: absolute;
   pointer-events: auto;
   transform: translate(-50%, -100%);
-  max-width: calc(200px * var(--ui-scale, 1));
+  max-width: calc(220px * var(--ui-scale, 1));
   padding: calc(4px * var(--ui-scale, 1)) calc(7px * var(--ui-scale, 1)) calc(5px * var(--ui-scale, 1));
   border-radius: calc(8px * var(--ui-scale, 1));
   background: rgba(10, 8, 17, 0.93);
@@ -1131,7 +1196,7 @@ body.big-map-active .map-root {
 
 .mlabel.multi {
   padding: calc(3px * var(--ui-scale, 1)) calc(6px * var(--ui-scale, 1)) calc(4px * var(--ui-scale, 1));
-  max-width: calc(220px * var(--ui-scale, 1));
+  max-width: calc(240px * var(--ui-scale, 1));
 }
 
 .mlabel.multi .ml-row {
@@ -2479,6 +2544,7 @@ body.big-map-active .save-dino {
 /* hidden menu controls: CSS display rules must not override [hidden] */
 .save-dino[hidden],
 .load-parked[hidden],
+.set-heatmap[hidden],
 .exit-big[hidden],
 .parking[hidden],
 .set-follow[hidden] {

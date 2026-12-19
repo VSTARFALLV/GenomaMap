@@ -149,6 +149,7 @@
       <div id="map-root" class="map-root">
         <div id="map-view" class="map-view">
           <img id="map-img" class="map-img" alt="" draggable="false">
+          <canvas id="heatmap" class="heatmap" width="1024" height="1024" aria-hidden="true"></canvas>
           <div id="markers" class="markers"></div>
           <div id="marker-labels" class="marker-labels"></div>
           <div id="tooltip" class="tooltip"></div>
@@ -177,6 +178,11 @@
         <button id="set-zoom-out" class="set-btn" type="button">− <b class="set-key" id="set-zoom-out-key">[-]</b></button>
         <button id="set-zoom-in" class="set-btn" type="button">+ <b class="set-key" id="set-zoom-in-key">[+]</b></button>
       </div>
+
+      <button id="toggle-heatmap" class="set-follow set-heatmap" type="button" aria-pressed="false">
+        <span class="set-dot"></span>
+        <span class="set-label">Тепловая карта</span>
+      </button>
 
       <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
 

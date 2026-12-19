@@ -28,6 +28,32 @@
   const ZOOM_MAX = 20;
   const VIEW_LOCK_MS = 800;
 
+  // Smooth-motion layer. Backend state arrives ~1.2–1.5 s apart, so positions
+  // are animated locally (60 fps) from the last two samples: velocity is
+  // derived from receipt timestamps, extrapolated for a bounded horizon and
+  // the displayed dot eases towards the prediction. Big jumps (teleport) snap.
+  const ANIM_TAU = 0.07;           // display easing time constant, seconds
+  const ANIM_EXTRAP_MAX = 1.6;     // max prediction horizon after a sample, s
+  const ANIM_STALE_TAU = 0.35;     // velocity decay once samples stop, s
+  const ANIM_MAX_VEL = 0.3;        // clamp: map fractions / second
+  const ANIM_SNAP_DIST = 0.18;     // per-sample jump treated as teleport -> snap
+  const ANIM_SNAP_GAP_MS = 6000;   // long silence -> snap to the fresh sample
+  const FOLLOW_VIEW_TAU = 0.09;    // follow-camera easing time constant, s
+
+  // Heat-map blob palette by weight: blue -> cyan -> green -> yellow -> orange -> red.
+  const HEAT_RES = 1024;
+  const HEAT_STOPS = [
+    [0.0, [30, 72, 255]],     // deep blue
+    [0.10, [22, 142, 255]],   // blue -> azure
+    [0.20, [26, 206, 244]],   // cyan
+    [0.30, [48, 224, 136]],   // green
+    [0.40, [178, 226, 94]],   // yellow-green
+    [0.48, [246, 220, 70]],   // yellow
+    [0.56, [255, 150, 54]],   // orange
+    [0.68, [255, 72, 54]],    // red-orange
+    [1.0, [255, 40, 56]]      // red
+  ];
+
   const DEMO = {
     visible: true,
     x: 60,
@@ -65,6 +91,7 @@
     panel: document.getElementById('panel'),
     strip: document.getElementById('strip'),
     labels: document.getElementById('marker-labels'),
+    heatmap: document.getElementById('heatmap'),
     layout: document.getElementById('big-layout'),
     center: document.getElementById('big-center'),
     infoCard: document.getElementById('big-info'),
@@ -142,6 +169,7 @@
     pmCancel: document.getElementById('pm-cancel'),
     pmConfirm: document.getElementById('pm-confirm'),
     followBtn: document.getElementById('set-follow'),
+    toggleHeatmap: document.getElementById('toggle-heatmap'),
     zoomOutBtn: document.getElementById('set-zoom-out'),
     zoomInBtn: document.getElementById('set-zoom-in'),
     followKey: document.getElementById('set-follow-key'),
@@ -149,6 +177,8 @@
     zoomInKey: document.getElementById('set-zoom-in-key'),
     closeKey: document.getElementById('set-close-key')
   };
+
+  const growthPresets = Array.from(document.querySelectorAll('.growth-preset'));
 
   const PARKING_STATES = new Set(['idle', 'starting', 'countdown', 'saving', 'done', 'error']);
   const EMPTY_PARKING = {
@@ -170,7 +200,6 @@
   let panelHiddenFor = null; // steamId the user closed; do not reopen
   let panelTeleportPending = false;
   let panelPendingUntil = 0; // while waiting for select_friend state
-  let labelsKey = ''; // cache: labels are DOM-stable so clicks are not lost
   let parkingOptimisticUntil = 0; // show "Подготовка…" right after save_dino
   let parkingLocalHide = false; // done banner auto-hidden after ~5 s
   let parkingHideTimer = null;
@@ -185,6 +214,46 @@
   let growthEditing = false;
   let growthLocalUntil = 0;
   let parkedRefreshPendingUntil = 0; // optimistic "Обновление…" after click
+
+  // Smooth-motion layer: animated positions (map fractions) by stable key.
+  const anims = new Map();
+  // View actually painted; state.left/top/zoom stays the backend/manual target.
+  const liveView = { left: 0, top: 0, zoom: 1 };
+  let animFrame = 0;
+  let animLastTs = 0;
+  let tooltipFor = null;
+  let manualViewUntil = 0; // ignore follow-chase briefly after a user pan/zoom
+
+  // DOM-diff caches: unchanged content is never re-written / re-created.
+  let lastRootKey = '';
+  let lastHotkeyKey = '';
+  let lastFollowShown = null;
+  let lastVitalsKey = '';
+  let lastInfoImageKey = '';
+  let lastAllyImageKey = '';
+  let lastParkedImageKey = '';
+  let lastInfoChrome = '';
+  let lastOwnKey = '';
+  let lastAllyKey = '';
+  let lastHintKey = '';
+  let lastParkingKey = '';
+  let lastGrowthKey = '';
+  let lastParkedChromeKey = '';
+  let lastParkedDetailsKey = '';
+  let parkedActiveId = null;
+  let parkedDetailsShown = null;
+  let parkedCloseGuard = false;
+  // Labels: nodes are rebuilt only when cluster membership/text changes.
+  let labelRecords = [];
+  const labelRecordMap = new Map();
+  let labelRebuildCount = 0;
+  // Heat map: cached bitmap key + visibility + optimistic toggle.
+  let heatKey = '';
+  let heatShown = false;
+  let heatPending = null;
+  let lastHeatButtonKey = '';
+  let imgStyleKey = '';
+  let heatRawCanvas = null;
 
   // view-mode interaction state
   const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
@@ -263,6 +332,29 @@
       editor_preview: hintPreview,
       editor_disabled: hintPreview && rawHint.editor_disabled === true
     };
+    // Heat map payload (always validated here even if main/backend change shape):
+    // {enabled, available, loading, error, cells:[[fx, fy, w], ...]}.
+    const rawHeat = source.heatmap && typeof source.heatmap === 'object' ? source.heatmap : {};
+    const heatCells = [];
+    if (Array.isArray(rawHeat.cells)) {
+      for (const cell of rawHeat.cells) {
+        if (!Array.isArray(cell) || cell.length < 3) continue;
+        const fx = Number(cell[0]);
+        const fy = Number(cell[1]);
+        const weight = Number(cell[2]);
+        if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(weight)) continue;
+        if (fx < 0 || fx > 1 || fy < 0 || fy > 1) continue;
+        heatCells.push([fx, fy, clamp(weight, 0, 1)]);
+        if (heatCells.length >= 1000) break;
+      }
+    }
+    const heatmap = {
+      enabled: rawHeat.enabled === true,
+      available: rawHeat.available === true,
+      loading: rawHeat.loading === true,
+      error: typeof rawHeat.error === 'string' ? rawHeat.error : '',
+      cells: heatCells
+    };
     return {
       visible: source.visible !== false,
       base_url: typeof source.base_url === 'string' && source.base_url
@@ -294,6 +386,7 @@
       },
       selected: normalizeSelected(source.selected),
       self: normalizeSelfClient(source.self),
+      heatmap,
       parking: normalizeParkingClient(source.parking),
       parked_mode: source.parked_mode === true,
       parked: normalizeParkedClient(source.parked),
@@ -475,14 +568,27 @@
 
   function viewTransform() {
     const size = viewSize();
-    const zoom = state.zoom;
+    const zoom = liveView.zoom;
     const span = 1 / zoom;
-    const left = clamp(state.left, 0, Math.max(0, 1 - span));
-    const top = clamp(state.top, 0, Math.max(0, 1 - span));
+    const left = clamp(liveView.left, 0, Math.max(0, 1 - span));
+    const top = clamp(liveView.top, 0, Math.max(0, 1 - span));
     const scaled = size * zoom;
-    el.img.style.width = scaled + 'px';
-    el.img.style.height = scaled + 'px';
-    el.img.style.transform = `translate(${-left * scaled}px, ${-top * scaled}px)`;
+    const key = scaled.toFixed(2) + '|' + left.toFixed(5) + '|' + top.toFixed(5);
+    if (key !== imgStyleKey) {
+      imgStyleKey = key;
+      const dx = -left * scaled;
+      const dy = -top * scaled;
+      el.img.style.width = scaled + 'px';
+      el.img.style.height = scaled + 'px';
+      el.img.style.transform = `translate(${dx}px, ${dy}px)`;
+      // The heat-map canvas is a direct sibling of the map image and uses the
+      // exact same geometry, so pan/zoom transforms it without any redraw.
+      if (el.heatmap) {
+        el.heatmap.style.width = scaled + 'px';
+        el.heatmap.style.height = scaled + 'px';
+        el.heatmap.style.transform = `translate(${dx}px, ${dy}px)`;
+      }
+    }
     return { size, zoom, left, top };
   }
 
@@ -510,6 +616,426 @@
     el.img.src = src;
   }
 
+  /* ---------------------------------------------------------- smooth motion */
+
+  function animAllowed() {
+    return state.visible !== false && typeof document !== 'undefined' && !document.hidden;
+  }
+
+  // Stable identity for a marker across state ticks. It is also the DOM key,
+  // so nodes survive updates and clicks/hover bindings are never lost.
+  function markerKey(marker, index) {
+    if (!marker) return 'x:' + (index || 0);
+    if (marker.self) return 's:' + (marker.steamId || '');
+    if (marker.parked) {
+      return 'p:' + (marker.id !== undefined && marker.id !== null && marker.id !== '' ? String(marker.id) : '#' + (index || 0));
+    }
+    if (marker.steamId) return 'a:' + marker.steamId;
+    return 'a:n:' + (index || 0) + ':' + (marker.name || '') + '|' + (marker.dino || '');
+  }
+
+  function snapAnim(a, fx, fy, now) {
+    a.x = fx;
+    a.y = fy;
+    a.sx = fx;
+    a.sy = fy;
+    a.st = now;
+    a.vx = 0;
+    a.vy = 0;
+  }
+
+  // Record a new backend sample for an animated marker.
+  function pushAnimSample(a, fx, fy, now) {
+    if (a.sx === fx && a.sy === fy) return; // exact repeat: keep horizon/velocity
+    if (!animAllowed()) {
+      snapAnim(a, fx, fy, now);
+      return;
+    }
+    const dtMs = now - a.st;
+    const dx = fx - a.sx;
+    const dy = fy - a.sy;
+    const dist = Math.hypot(dx, dy);
+    if (dtMs < 25) {
+      // Refinement inside the same tick: no reliable velocity; keep the old
+      // one and restart prediction from the fresher sample.
+      a.sx = fx;
+      a.sy = fy;
+      a.st = now;
+      return;
+    }
+    if (dist > ANIM_SNAP_DIST || dtMs > ANIM_SNAP_GAP_MS) {
+      // Teleport / long silence: snap the displayed dot, forget old velocity.
+      snapAnim(a, fx, fy, now);
+      return;
+    }
+    const dt = dtMs / 1000;
+    let vx = dx / dt;
+    let vy = dy / dt;
+    const speed = Math.hypot(vx, vy);
+    if (speed > ANIM_MAX_VEL) {
+      vx = vx / speed * ANIM_MAX_VEL;
+      vy = vy / speed * ANIM_MAX_VEL;
+    }
+    a.vx = vx;
+    a.vy = vy;
+    a.sx = fx;
+    a.sy = fy;
+    a.st = now;
+  }
+
+  // Called once per state payload with the receipt timestamp.
+  function sampleMotion(now) {
+    const seen = new Set();
+    const add = (key, fx, fy) => {
+      if (!Number.isFinite(fx) || !Number.isFinite(fy) || seen.has(key)) return;
+      seen.add(key);
+      let a = anims.get(key);
+      if (!a) {
+        a = { x: fx, y: fy, sx: fx, sy: fy, st: now, vx: 0, vy: 0, rendered: false };
+        anims.set(key, a);
+        return;
+      }
+      pushAnimSample(a, fx, fy, now);
+    };
+    state.markers.forEach((marker, index) => {
+      add(markerKey(marker, index), Number(marker.fx), Number(marker.fy));
+    });
+    state.parked_markers.forEach((marker, index) => {
+      add(markerKey({ parked: true, id: marker.id }, index), Number(marker.fx), Number(marker.fy));
+    });
+    for (const key of Array.from(anims.keys())) {
+      if (!seen.has(key)) anims.delete(key);
+    }
+  }
+
+  function predictedPosition(a, now) {
+    const e = Math.max(0, (now - a.st) / 1000);
+    let horizon;
+    if (e <= ANIM_EXTRAP_MAX) {
+      horizon = e;
+    } else {
+      // Stale: keep drifting with exponentially decaying velocity and come to
+      // rest slightly ahead of the last known position (never backtrack).
+      horizon = ANIM_EXTRAP_MAX + ANIM_STALE_TAU * (1 - Math.exp(-(e - ANIM_EXTRAP_MAX) / ANIM_STALE_TAU));
+    }
+    return {
+      x: clamp(a.sx + a.vx * horizon, 0, 1),
+      y: clamp(a.sy + a.vy * horizon, 0, 1),
+      e
+    };
+  }
+
+  // How much further the prediction can still travel (map fractions). Used to
+  // decide when an extrapolating marker has come to rest so the rAF loop can
+  // sleep instead of chasing an asymptotically creeping target forever.
+  function animRemaining(a, pred) {
+    const speed = Math.hypot(a.vx, a.vy);
+    if (speed <= 0) return 0;
+    if (pred.e < ANIM_EXTRAP_MAX) return speed * ((ANIM_EXTRAP_MAX - pred.e) + ANIM_STALE_TAU);
+    return speed * ANIM_STALE_TAU * Math.exp(-(pred.e - ANIM_EXTRAP_MAX) / ANIM_STALE_TAU);
+  }
+
+  const ANIM_REST_DIST = 5e-5;      // sub-visible remainder (~0.1 px): snap & rest
+  const ANIM_REST_TRAVEL = 4e-4;    // remaining predicted travel deemed invisible
+
+  // Advance every animated position one frame towards its prediction.
+  // Returns true while any displayed marker still needs frames.
+  function stepAnimations(now, dt) {
+    const k = 1 - Math.exp(-dt / ANIM_TAU);
+    let needs = false;
+    for (const a of anims.values()) {
+      const pred = predictedPosition(a, now);
+      const dx = pred.x - a.x;
+      const dy = pred.y - a.y;
+      const diff = Math.hypot(dx, dy);
+      const tracking = animRemaining(a, pred) > ANIM_REST_TRAVEL;
+      if (!tracking && diff <= ANIM_REST_DIST) {
+        // Close enough to be invisible: land exactly on the prediction.
+        a.x = pred.x;
+        a.y = pred.y;
+      } else if (diff > 1e-7) {
+        a.x = clamp(a.x + dx * k, 0, 1);
+        a.y = clamp(a.y + dy * k, 0, 1);
+      } else {
+        a.x = pred.x;
+        a.y = pred.y;
+      }
+      if (!a.rendered) continue;
+      // Keep animating while the prediction is still travelling visibly or
+      // the displayed dot has not yet caught up with it.
+      if (tracking || diff > ANIM_REST_DIST) needs = true;
+    }
+    return needs;
+  }
+
+  function motionPending(now) {
+    if (!animAllowed()) return false;
+    for (const a of anims.values()) {
+      if (!a.rendered) continue;
+      const pred = predictedPosition(a, now);
+      if (animRemaining(a, pred) > ANIM_REST_TRAVEL) return true;
+      if (Math.hypot(pred.x - a.x, pred.y - a.y) > ANIM_REST_DIST) return true;
+    }
+    const target = followTarget();
+    if (target && (Math.abs(target.left - liveView.left) > 4e-5 || Math.abs(target.top - liveView.top) > 4e-5)) return true;
+    return false;
+  }
+
+  /* ------------------------------------------------------ follow camera ease */
+
+  function followChaseActive() {
+    return state.follow === true && state.zoom > 1
+      && !pan.active && Date.now() >= manualViewUntil
+      && !(viewLockUntil > Date.now() && sentView);
+  }
+
+  function selfDisplayedFrac() {
+    const index = state.markers.findIndex((marker) => marker.self);
+    if (index < 0) return null;
+    const marker = state.markers[index];
+    const a = anims.get(markerKey(marker, index));
+    if (!a) return null;
+    return { x: a.x, y: a.y };
+  }
+
+  // In follow mode with zoom > 1 the camera target is the centre on the
+  // *displayed* (animated) self position, not the raw backend echo.
+  function followTarget() {
+    if (!followChaseActive() || !animAllowed()) return null;
+    const self = selfDisplayedFrac();
+    if (!self) return null;
+    const span = 1 / state.zoom;
+    return clampView(self.x - span / 2, self.y - span / 2, state.zoom);
+  }
+
+  function stepFollowView(now, dt) {
+    liveView.zoom = state.zoom;
+    const target = followTarget();
+    if (!target) return false;
+    const k = 1 - Math.exp(-dt / FOLLOW_VIEW_TAU);
+    const dx = target.left - liveView.left;
+    const dy = target.top - liveView.top;
+    if (Math.abs(dx) + Math.abs(dy) < 4e-5) {
+      liveView.left = target.left;
+      liveView.top = target.top;
+      return false;
+    }
+    const maxL = Math.max(0, 1 - 1 / liveView.zoom);
+    liveView.left = clamp(liveView.left + dx * k, 0, maxL);
+    liveView.top = clamp(liveView.top + dy * k, 0, maxL);
+    return true;
+  }
+
+  // Called from apply() after the new state is stored: snap unless the camera
+  // is following self, in which case the animation loop glides to the target.
+  function syncLiveViewOnApply() {
+    liveView.zoom = state.zoom;
+    if (followChaseActive() && animAllowed()) {
+      const target = followTarget();
+      if (target) {
+        const maxL = Math.max(0, 1 - 1 / state.zoom);
+        liveView.left = clamp(liveView.left, 0, maxL);
+        liveView.top = clamp(liveView.top, 0, maxL);
+        return;
+      }
+    }
+    liveView.left = state.left;
+    liveView.top = state.top;
+  }
+
+  function ensureAnimLoop() {
+    if (animFrame) return;
+    if (!motionPending(performance.now())) return;
+    animLastTs = 0;
+    animFrame = requestAnimationFrame(animFrameCb);
+  }
+
+  function animFrameCb() {
+    animFrame = 0;
+    const now = performance.now();
+    const dt = animLastTs ? clamp((now - animLastTs) / 1000, 0.001, 0.05) : 1 / 60;
+    animLastTs = now;
+    if (!animAllowed()) {
+      animLastTs = 0;
+      return;
+    }
+    const viewMoved = stepFollowView(now, dt);
+    const markersMoving = stepAnimations(now, dt);
+    const view = viewTransform();
+    paintMarkers(view);
+    layoutLabels(view);
+    if (viewMoved || markersMoving) {
+      animFrame = requestAnimationFrame(animFrameCb);
+    } else {
+      animLastTs = 0;
+    }
+  }
+
+  /* --------------------------------------------------------------- heat map */
+
+  function effectiveHeatEnabled() {
+    const heat = state.heatmap || {};
+    if (heatPending && Date.now() < heatPending.until) return heatPending.value === true;
+    return heat.enabled === true;
+  }
+
+  function clearStaleHeatPending() {
+    if (!heatPending) return;
+    const heat = state.heatmap || {};
+    if (Date.now() >= heatPending.until || heat.enabled === heatPending.value) heatPending = null;
+  }
+
+  function heatColorAt(weight) {
+    const w = clamp(Number(weight) || 0, 0, 1);
+    let i = 0;
+    while (i < HEAT_STOPS.length - 2 && w > HEAT_STOPS[i + 1][0]) i += 1;
+    const a = HEAT_STOPS[i];
+    const b = HEAT_STOPS[i + 1];
+    const t = clamp((w - a[0]) / ((b[0] - a[0]) || 1), 0, 1);
+    return [
+      Math.round(a[1][0] + (b[1][0] - a[1][0]) * t),
+      Math.round(a[1][1] + (b[1][1] - a[1][1]) * t),
+      Math.round(a[1][2] + (b[1][2] - a[1][2]) * t)
+    ];
+  }
+
+  function heatCellsKey(cells) {
+    let key = cells.length + '|';
+    for (let i = 0; i < cells.length; i += 1) {
+      const cell = cells[i];
+      key += Math.round(cell[0] * 100000) + ',' + Math.round(cell[1] * 100000) + ',' + Math.round(cell[2] * 1000) + ';';
+    }
+    return key;
+  }
+
+  // Heavy drawing happens ONLY when the cell set changes: soft radial blobs
+  // with additive ('lighter') blending, then a blurred additive composite onto
+  // the cached visible canvas. No text, numbers, legend or counts anywhere.
+  function renderHeatmapCache(cells) {
+    const canvas = el.heatmap;
+    if (!canvas) return;
+    const res = HEAT_RES;
+    if (!heatRawCanvas) heatRawCanvas = document.createElement('canvas');
+    if (heatRawCanvas.width !== res || heatRawCanvas.height !== res) {
+      heatRawCanvas.width = res;
+      heatRawCanvas.height = res;
+    }
+    const raw = heatRawCanvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
+    if (!raw || !ctx) return;
+    raw.clearRect(0, 0, res, res);
+    raw.save();
+    raw.globalCompositeOperation = 'lighter';
+    const baseR = res * 0.068;
+    for (let i = 0; i < cells.length; i += 1) {
+      const cell = cells[i];
+      const fx = clamp(Number(cell[0]) || 0, 0, 1);
+      const fy = clamp(Number(cell[1]) || 0, 0, 1);
+      const w = clamp(Number(cell[2]) || 0, 0, 1);
+      const color = heatColorAt(w);
+      const cx = fx * res;
+      const cy = fy * res;
+      // Peak cells (w -> 1) are stronger and slightly wider than mid/low ones,
+      // so hot red cores win over the orange/yellow ring around them instead
+      // of every weight contributing equally and washing out to white. Low
+      // weights keep a base alpha so blue/cyan blobs stay readable.
+      const radius = baseR * (0.8 + 0.42 * Math.pow(w, 0.8));
+      const alpha = 0.08 + 0.08 * w + 0.30 * Math.pow(w, 4);
+      const rgb = color[0] + ', ' + color[1] + ', ' + color[2];
+      const grad = raw.createRadialGradient(cx, cy, 0, cx, cy, radius);
+      grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+      grad.addColorStop(0.32, `rgba(${rgb}, ${(alpha * 0.64).toFixed(3)})`);
+      grad.addColorStop(0.68, `rgba(${rgb}, ${(alpha * 0.2).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+      raw.fillStyle = grad;
+      raw.beginPath();
+      raw.arc(cx, cy, radius, 0, Math.PI * 2);
+      raw.fill();
+    }
+    raw.restore();
+
+    if (canvas.width !== res || canvas.height !== res) {
+      canvas.width = res;
+      canvas.height = res;
+    }
+    ctx.clearRect(0, 0, res, res);
+    // Pass 1: broad blur melts neighbouring blobs into one smooth cloud.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.filter = 'blur(' + Math.round(res * 0.014) + 'px)';
+    ctx.drawImage(heatRawCanvas, 0, 0);
+    ctx.restore();
+    // Pass 2: a lighter additive pass keeps the hot cores vivid.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.4;
+    ctx.filter = 'blur(' + Math.round(res * 0.006) + 'px)';
+    ctx.drawImage(heatRawCanvas, 0, 0);
+    ctx.restore();
+  }
+
+  function syncHeatmap() {
+    const canvas = el.heatmap;
+    if (!canvas) return;
+    clearStaleHeatPending();
+    const heat = state.heatmap || { enabled: false, available: false, loading: false, error: '', cells: [] };
+    const enabled = effectiveHeatEnabled();
+    const show = state.big_map === true && enabled && heat.available === true && heat.cells.length > 0;
+    if (show) {
+      const key = heatCellsKey(heat.cells);
+      if (key !== heatKey) {
+        heatKey = key;
+        renderHeatmapCache(heat.cells);
+      }
+    }
+    if (show !== heatShown) {
+      heatShown = show;
+      canvas.classList.toggle('show', show);
+      canvas.setAttribute('aria-hidden', show ? 'false' : 'true');
+    }
+  }
+
+  function syncHeatmapButton() {
+    const btn = el.toggleHeatmap;
+    if (!btn) return;
+    const heat = state.heatmap || { enabled: false, available: false, loading: false, error: '' };
+    const enabled = effectiveHeatEnabled();
+    const available = heat.available === true;
+    const loading = heat.loading === true;
+    // NOTE: the backend clears available/cells whenever the layer is disabled,
+    // so a plain off state (enabled=false, available=false, error='') is NOT
+    // "unavailable" — the button must stay bright and clickable to turn it on.
+    // It is unavailable only while the layer is wanted (enabled/loading) or an
+    // error is reported. An enabled toggle always stays clickable so the user
+    // can switch it off even when the server/cookie cannot provide cells.
+    const unavailable = !available && !loading && (enabled || Boolean(heat.error));
+    const disabled = unavailable && !enabled;
+    const key = [enabled ? '1' : '0', available ? '1' : '0', loading ? '1' : '0', disabled ? '1' : '0', heat.error].join('|');
+    if (key === lastHeatButtonKey) return;
+    lastHeatButtonKey = key;
+    btn.classList.toggle('on', enabled);
+    btn.classList.toggle('unavailable', unavailable);
+    btn.classList.toggle('loading', loading);
+    btn.disabled = disabled;
+    btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+    btn.title = heat.error || (loading ? 'Загрузка тепловой карты…' : (unavailable ? 'Тепловая карта недоступна' : 'Тепловая карта'));
+  }
+
+  function onHeatmapToggle() {
+    const next = !effectiveHeatEnabled();
+    heatPending = { value: next, until: Date.now() + 1600 };
+    sendCommand('set_heatmap_enabled', { value: next });
+    syncHeatmapButton();
+    syncHeatmap();
+    setTimeout(() => {
+      if (!heatPending || heatPending.value !== next) return;
+      clearStaleHeatPending();
+      syncHeatmapButton();
+      syncHeatmap();
+    }, 1700);
+  }
+
   /* ----------------------------------------------------------------- markers */
 
   function markerSize(zoom) {
@@ -520,53 +1046,94 @@
     return state.appearance.scale / 100;
   }
 
-  function renderMarkers(view) {
-    const alive = new Set();
+  // Paint marker dots from the animated positions. Nodes are created once per
+  // marker key and reused across every state tick and animation frame; only
+  // changed metadata (classes/colours/size) is written, and left/top follow
+  // the displayed fraction so hitboxes move with the dot at 60 fps.
+  function paintMarkers(view) {
     const ui = uiScale();
     // Marker dots grow/shrink with the element scale (big map labels use the
     // same factor); the map image itself is not rescaled.
     const radius = markerSize(view.zoom) * ui;
     const markers = activeMarkers();
+    const alive = new Set();
+    for (const a of anims.values()) a.rendered = false;
     for (let index = 0; index < markers.length; index += 1) {
       const marker = markers[index] || {};
-      const id = marker.parked ? `p:${marker.id}` : `${index}:${marker.name || ''}`;
-      alive.add(id);
-      let node = markerNodes.get(id);
+      const key = markerKey(marker, index);
+      alive.add(key);
+      const a = anims.get(key);
+      const fx = a ? a.x : Number(marker.fx);
+      const fy = a ? a.y : Number(marker.fy);
+      if (a) a.rendered = true;
+      let node = markerNodes.get(key);
       if (!node) {
         node = document.createElement('div');
-        node.className = 'marker' + (marker.self ? ' self' : '') + (marker.parked ? ' parked' : '');
-        node.dataset.index = String(index);
-        markerNodes.set(id, node);
+        node.className = 'marker';
+        node.dataset.key = key;
+        node._sig = '';
+        node._shown = null;
+        node._x = NaN;
+        node._y = NaN;
+        markerNodes.set(key, node);
         el.markers.appendChild(node);
       }
-      node.classList.toggle('parked', marker.parked === true);
       const selectedParked = marker.parked === true && state.big_map
         && state.parked_mode === true && Boolean(parkedSelectedId)
         && String(marker.id) === String(parkedSelectedId);
-      node.classList.toggle('selected', selectedParked);
       const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
-      node.style.setProperty('--mc', color);
       // --ms is inline, so the selected marker's bigger size is set here too.
-      node.style.setProperty('--ms', (marker.self ? radius + 3 * ui : (selectedParked ? radius + 5 * ui : radius)) + 'px');
-      node.dataset.steamId = marker.steamId || '';
-      node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
-      node.dataset.kind = marker.kind || 'unknown';
-      node.classList.toggle('kind-carnivore', marker.kind === 'carnivore');
-      node.classList.toggle('kind-herbivore', marker.kind === 'herbivore');
-      node.classList.toggle('kind-omnivore', marker.kind === 'omnivore');
-      const x = (Number(marker.fx) - view.left) * view.zoom * view.size;
-      const y = (Number(marker.fy) - view.top) * view.zoom * view.size;
+      const size = marker.self ? radius + 3 * ui : (selectedParked ? radius + 5 * ui : radius);
+      const sig = [
+        marker.self ? 's' : (marker.parked ? 'p' : 'a'),
+        color,
+        size.toFixed(2),
+        marker.steamId || '',
+        marker.parked ? (marker.id || '') : '',
+        marker.kind || 'unknown',
+        selectedParked ? '1' : '0',
+        String(index)
+      ].join('|');
+      if (node._sig !== sig) {
+        node._sig = sig;
+        node.className = 'marker' + (marker.self ? ' self' : '') + (marker.parked ? ' parked' : '')
+          + (selectedParked ? ' selected' : '');
+        node.style.setProperty('--mc', color);
+        node.style.setProperty('--ms', size + 'px');
+        node.dataset.index = String(index);
+        node.dataset.steamId = marker.steamId || '';
+        node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
+        node.dataset.kind = marker.kind || 'unknown';
+        node.classList.toggle('kind-carnivore', marker.kind === 'carnivore');
+        node.classList.toggle('kind-herbivore', marker.kind === 'herbivore');
+        node.classList.toggle('kind-omnivore', marker.kind === 'omnivore');
+      }
+      const x = (fx - view.left) * view.zoom * view.size;
+      const y = (fy - view.top) * view.zoom * view.size;
       const visible = Number.isFinite(x) && Number.isFinite(y)
         && x > -20 && y > -20 && x < view.size + 20 && y < view.size + 20;
-      node.style.display = visible ? 'block' : 'none';
-      node.style.left = x + 'px';
-      node.style.top = y + 'px';
+      if (node._shown !== visible) {
+        node._shown = visible;
+        node.style.display = visible ? 'block' : 'none';
+      }
+      if (node._x !== x || node._y !== y) {
+        node._x = x;
+        node._y = y;
+        node.style.left = x + 'px';
+        node.style.top = y + 'px';
+      }
+      // A visible minimap tooltip stays glued to its animated marker.
+      if (tooltipFor === key) {
+        if (visible) positionTooltip(x, y);
+        else hideTooltip();
+      }
     }
-    for (const [id, node] of markerNodes) {
-      if (alive.has(id)) continue;
+    for (const [key, node] of Array.from(markerNodes)) {
+      if (alive.has(key)) continue;
       node.remove();
-      markerNodes.delete(id);
+      markerNodes.delete(key);
     }
+    if (tooltipFor !== null && !alive.has(tooltipFor)) hideTooltip();
   }
 
   // In parked mode the map shows only parked (white) dinos + the self marker;
@@ -607,9 +1174,9 @@
       const node = event.target && event.target.closest ? event.target.closest('.marker') : null;
       if (!node) return;
       const index = Number(node.dataset.index);
-      const marker = state.markers[index];
+      const marker = activeMarkers()[index];
       if (!marker) return;
-      showTooltip(marker, node);
+      showTooltip(marker, markerKey(marker, index), node._x, node._y);
     });
     el.markers.addEventListener('mouseout', (event) => {
       const node = event.target && event.target.closest ? event.target.closest('.marker') : null;
@@ -617,7 +1184,15 @@
     });
   }
 
-  function showTooltip(marker, node) {
+  function positionTooltip(x, y) {
+    const size = viewSize();
+    const tx = clamp(Number.isFinite(x) ? x : 0, 60, Math.max(60, size - 60));
+    const ty = clamp((Number.isFinite(y) ? y : 0) - 8, 40, size);
+    el.tooltip.style.left = tx + 'px';
+    el.tooltip.style.top = ty + 'px';
+  }
+
+  function showTooltip(marker, key, x, y) {
     const parts = [];
     if (marker.self) parts.push('<div class="t-self">Это ты</div>');
     if (marker.name) parts.push(`<div class="t-name">${escapeHtml(marker.name)}</div>`);
@@ -628,15 +1203,15 @@
     if (!parts.length) parts.push('<div class="t-name">Метка</div>');
     el.tooltip.innerHTML = parts.join('');
     el.tooltip.classList.add('show');
-    const size = viewSize();
-    const x = clamp(node.offsetLeft, 60, Math.max(60, size - 60));
-    const y = clamp(node.offsetTop - 8, 40, size);
-    el.tooltip.style.left = x + 'px';
-    el.tooltip.style.top = y + 'px';
+    tooltipFor = key;
+    positionTooltip(x, y);
   }
 
   function hideTooltip() {
-    el.tooltip.classList.remove('show');
+    if (tooltipFor !== null || el.tooltip.classList.contains('show')) {
+      tooltipFor = null;
+      el.tooltip.classList.remove('show');
+    }
   }
 
     /* --------------------------------------- big map: info/settings/labels */
@@ -658,6 +1233,9 @@
   }
 
   function applyHotkeyLabels() {
+    const key = [state.hotkeys.follow, state.hotkeys.zoom_out, state.hotkeys.zoom_in, state.hotkeys.big_map].join('|');
+    if (key === lastHotkeyKey) return;
+    lastHotkeyKey = key;
     el.followKey.textContent = hotkeyLabel(state.hotkeys.follow);
     el.zoomOutKey.textContent = hotkeyLabel(state.hotkeys.zoom_out);
     el.zoomInKey.textContent = hotkeyLabel(state.hotkeys.zoom_in);
@@ -674,8 +1252,12 @@
   function applyInfoImage(source) {
     const species = slugifySpecies(source);
     const kind = source.kind && KIND_LABELS[source.kind] ? source.kind : 'unknown';
+    const letter = (source.dino || source.name || '?').slice(0, 1).toUpperCase();
+    const key = species + '|' + kind + '|' + letter;
+    if (key === lastInfoImageKey) return;
+    lastInfoImageKey = key;
     el.infoFallback.dataset.kind = kind;
-    el.infoFallbackLabel.textContent = (source.dino || source.name || '?').slice(0, 1).toUpperCase();
+    el.infoFallbackLabel.textContent = letter;
     if (!species) {
       el.infoImg.hidden = true;
       el.infoFallback.hidden = false;
@@ -695,8 +1277,12 @@
   function applyAllyImage(source) {
     const species = slugifySpecies(source);
     const kind = source.kind && KIND_LABELS[source.kind] ? source.kind : 'unknown';
+    const letter = (source.dino || source.name || '?').slice(0, 1).toUpperCase();
+    const key = species + '|' + kind + '|' + letter;
+    if (key === lastAllyImageKey) return;
+    lastAllyImageKey = key;
     el.allyFallback.dataset.kind = kind;
-    el.allyFallbackLabel.textContent = (source.dino || source.name || '?').slice(0, 1).toUpperCase();
+    el.allyFallbackLabel.textContent = letter;
     if (!species) {
       el.allyImg.hidden = true;
       el.allyFallback.hidden = false;
@@ -734,6 +1320,14 @@
 
   function renderVitals(vitals) {
     const values = normalizeVitalsClient(vitals);
+    // Cache by shown values: own vitals are re-sent on every state tick, so the
+    // four bars must not be re-created unless a percentage actually changed.
+    const key = VITAL_DEFS.map((def) => {
+      const value = values[def.key];
+      return value === null || value === undefined ? '-' : Math.round(value * 100);
+    }).join('|');
+    if (key === lastVitalsKey) return;
+    lastVitalsKey = key;
     el.infoVitals.innerHTML = VITAL_DEFS.map((def) => {
       const value = values[def.key];
       const empty = value === null || value === undefined;
@@ -785,113 +1379,143 @@
     const parkedMode = activeTab === 'slots';
     const generalMode = activeTab === 'general';
     const mapMode = !parkedMode && !generalMode;
-    el.toggleParked.classList.toggle('on', parkedMode);
-    if (!parkedMode) {
-      parkedSelectedId = '';
-      parkedListKey = '';
-      if (!el.loadModal.hidden) closeLoadModal();
+
+    // Structural chrome (tabs, blocks, titles): only touch the DOM when the
+    // mode/selection shape actually changes, not on every state tick.
+    const chromeKey = [activeTab, parkedMode ? '1' : '0', generalMode ? '1' : '0', mapMode ? '1' : '0',
+      ally ? 'a' : '', state.big_map ? '1' : '0', state.parked_mode ? '1' : '0'].join('|');
+    if (chromeKey !== lastInfoChrome) {
+      lastInfoChrome = chromeKey;
+      if (!parkedMode) {
+        parkedSelectedId = '';
+        parkedListKey = '';
+        lastParkedDetailsKey = '';
+        parkedActiveId = null;
+        parkedDetailsShown = null;
+        if (!el.loadModal.hidden) closeLoadModal();
+      }
+      el.tabs.forEach((button) => {
+        button.classList.toggle('active', button.dataset.tab === activeTab);
+      });
+      el.saveBtn.hidden = !parkedMode;
+      // In СЛОТЫ the right-side «Распаковать динозавров» entry is redundant (the
+      // active tab already is the unpack view) and must be hidden; it stays as
+      // the entry point to slots on КАРТА / ОБЩЕЕ. CSS `.load-parked[hidden]`
+      // uses !important so the flex display rule cannot override it.
+      el.toggleParked.hidden = parkedMode;
+      el.toggleParked.classList.remove('on');
+      if (!parkedMode) el.parking.hidden = true;
+      if (el.infoTitle) {
+        el.infoTitle.textContent = parkedMode ? 'СОХРАНЁННЫЕ ДИНО'
+          : (generalMode ? 'СТОП РОСТА' : 'ИНФО О ДИНО');
+      }
+      el.infoMode.textContent = parkedMode ? 'СЛОТЫ' : (generalMode ? 'ОБЩЕЕ' : (ally ? 'СОЮЗНИК' : 'ВЫ'));
+      el.infoMode.classList.toggle('ally', Boolean(ally) && mapMode);
+      if (mapMode) el.allyHint.textContent = 'Нажмите на союзника для телепортации';
+      if (parkedMode) {
+        // Parked/unpack mode: no own-dino block, only the saved-dino list.
+        if (el.ownBlock) el.ownBlock.hidden = true;
+        el.allyBlock.hidden = true;
+        el.allyHint.hidden = true;
+        el.growthBlock.hidden = true;
+        el.teleportBarWrap.hidden = true;
+        el.parkedBlock.hidden = false;
+      } else if (generalMode) {
+        // ОБЩЕЕ: growth-stop panel replaces ally/parked content.
+        el.parkedBlock.hidden = true;
+        if (el.ownBlock) el.ownBlock.hidden = true;
+        el.allyBlock.hidden = true;
+        el.allyHint.hidden = true;
+        el.teleportBarWrap.hidden = true;
+        el.growthBlock.hidden = false;
+      } else {
+        el.parkedBlock.hidden = true;
+        el.growthBlock.hidden = true;
+        if (el.ownBlock) el.ownBlock.hidden = false;
+        el.allyBlock.hidden = !ally;
+        // The instruction now lives in the small pill above the map, so the
+        // bulky dashed hint in the card is no longer needed.
+        el.allyHint.hidden = true;
+        if (!ally) {
+          el.teleportBarWrap.hidden = true;
+          teleportDeadline = 0;
+        }
+      }
     }
-    el.tabs.forEach((button) => {
-      button.classList.toggle('active', button.dataset.tab === activeTab);
-    });
-    el.saveBtn.hidden = !parkedMode;
-    el.toggleParked.hidden = !parkedMode;
-    if (!parkedMode) el.parking.hidden = true;
-    const own = selfCardData();
-    if (el.infoTitle) {
-      el.infoTitle.textContent = parkedMode ? 'СОХРАНЁННЫЕ ДИНО'
-        : (generalMode ? 'СТОП РОСТА' : 'ИНФО О ДИНО');
-    }
-    el.infoMode.textContent = parkedMode ? 'СЛОТЫ' : (generalMode ? 'ОБЩЕЕ' : (ally ? 'СОЮЗНИК' : 'ВЫ'));
-    el.infoMode.classList.toggle('ally', Boolean(ally) && mapMode);
     // Hint over the map: in the menu only while allies are shown; in the GUI
     // editor it is always previewed so it can be positioned/styled.
     syncHint();
-    if (mapMode) el.allyHint.textContent = 'Нажмите на союзника для телепортации';
 
+    const own = selfCardData();
     // Own character block is ALWAYS rendered from map.self (own vitals, never
-    // overwritten by the ally's empty vitals).
-    el.infoName.textContent = own.name || '—';
-    el.infoDino.textContent = own.dino || '—';
-    const ownKind = own.kind && KIND_LABELS[own.kind] ? own.kind : 'unknown';
-    el.infoKind.textContent = KIND_LABELS[ownKind];
-    el.infoKind.dataset.kind = ownKind;
-    el.infoGrowth.innerHTML = own.growth === null || own.growth === undefined
-      ? '<small>рост</small> —'
-      : `${Math.round(own.growth)}% <small>рост</small>`;
-    applyInfoImage(own);
-    renderVitals(own.vitals);
+    // overwritten by the ally's empty vitals). Cached: unchanged fields keep
+    // their existing text nodes and vitals bars untouched.
+    const ownKey = [own.steamId, own.name, own.dino, own.species, own.kind, own.growth,
+      JSON.stringify(own.vitals || null)].join('|');
+    if (ownKey !== lastOwnKey) {
+      lastOwnKey = ownKey;
+      el.infoName.textContent = own.name || '—';
+      el.infoDino.textContent = own.dino || '—';
+      const ownKind = own.kind && KIND_LABELS[own.kind] ? own.kind : 'unknown';
+      el.infoKind.textContent = KIND_LABELS[ownKind];
+      el.infoKind.dataset.kind = ownKind;
+      el.infoGrowth.innerHTML = own.growth === null || own.growth === undefined
+        ? '<small>рост</small> —'
+        : `${Math.round(own.growth)}% <small>рост</small>`;
+      applyInfoImage(own);
+      renderVitals(own.vitals);
+    }
 
     if (parkedMode) {
-      // Parked/unpack mode: no own-dino block, only the saved-dino list.
-      if (el.ownBlock) el.ownBlock.hidden = true;
-      el.allyBlock.hidden = true;
-      el.allyHint.hidden = true;
-      el.growthBlock.hidden = true;
-      el.teleportBarWrap.hidden = true;
-      el.parkedBlock.hidden = false;
       renderParkedBlock();
       return;
     }
-    el.parkedBlock.hidden = true;
     if (generalMode) {
-      // ОБЩЕЕ: growth-stop panel replaces ally/parked content.
-      if (el.ownBlock) el.ownBlock.hidden = true;
-      el.allyBlock.hidden = true;
-      el.allyHint.hidden = true;
-      el.teleportBarWrap.hidden = true;
-      el.growthBlock.hidden = false;
       renderGrowth();
       return;
     }
-    el.growthBlock.hidden = true;
-    if (el.ownBlock) el.ownBlock.hidden = false;
-
-    if (!ally) {
-      el.allyBlock.hidden = true;
-      // The instruction now lives in the small pill above the map, so the
-      // bulky dashed hint in the card is no longer needed.
-      el.allyHint.hidden = true;
-      el.teleportBarWrap.hidden = true;
-      teleportDeadline = 0;
-      return;
-    }
-
-    el.allyBlock.hidden = false;
-    el.allyHint.hidden = true;
-    el.allyName.textContent = ally.name || '—';
-    el.allyDino.textContent = ally.dino || '—';
-    const allyKind = ally.kind && KIND_LABELS[ally.kind] ? ally.kind : 'unknown';
-    el.allyKind.textContent = KIND_LABELS[allyKind];
-    el.allyKind.dataset.kind = allyKind;
-    el.allyGrowth.innerHTML = ally.growth === null || ally.growth === undefined
-      ? '<small>рост</small> —'
-      : `${Math.round(ally.growth)}% <small>рост</small>`;
-    applyAllyImage(ally);
+    if (!ally) return;
 
     const teleport = ally.teleport || { state: 'idle', error: '', ttl: null };
     const sent = teleport.state === 'sent';
-    el.infoTeleport.disabled = sent || panelTeleportPending || !ally.steamId;
-    el.infoTeleport.textContent = 'Телепорт к союзнику';
-    if (teleport.state === 'error') {
-      el.infoStatus.textContent = teleport.error || 'Не удалось телепортироваться';
-      el.infoStatus.classList.add('error');
-      teleportDeadline = 0;
-    } else if (sent) {
-      el.infoStatus.classList.remove('error');
-      if (!teleportDeadline) {
-        const ttlMs = Math.max(1, Number(teleport.ttl) || 90) * 1000;
-        const sentAtMs = Number(teleport.sentAt) > 0 ? Number(teleport.sentAt) * 1000 : 0;
-        teleportDeadline = sentAtMs ? sentAtMs + ttlMs : Date.now() + ttlMs;
+    // Ally card + teleport state: rewritten only when its content changes; the
+    // TTL countdown itself is updated in place by smoothTick().
+    const allyKey = [ally.steamId, ally.name, ally.dino, ally.species, ally.growth, ally.kind,
+      ally.self ? '1' : '0', teleport.state, teleport.error, teleport.ttl, teleport.sentAt,
+      panelTeleportPending ? '1' : '0'].join('|');
+    if (allyKey !== lastAllyKey) {
+      lastAllyKey = allyKey;
+      el.allyName.textContent = ally.name || '—';
+      el.allyDino.textContent = ally.dino || '—';
+      const allyKind = ally.kind && KIND_LABELS[ally.kind] ? ally.kind : 'unknown';
+      el.allyKind.textContent = KIND_LABELS[allyKind];
+      el.allyKind.dataset.kind = allyKind;
+      el.allyGrowth.innerHTML = ally.growth === null || ally.growth === undefined
+        ? '<small>рост</small> —'
+        : `${Math.round(ally.growth)}% <small>рост</small>`;
+      applyAllyImage(ally);
+      el.infoTeleport.disabled = sent || panelTeleportPending || !ally.steamId;
+      el.infoTeleport.textContent = 'Телепорт к союзнику';
+      if (teleport.state === 'error') {
+        el.infoStatus.textContent = teleport.error || 'Не удалось телепортироваться';
+        el.infoStatus.classList.add('error');
+        teleportDeadline = 0;
+      } else if (sent) {
+        el.infoStatus.classList.remove('error');
+        if (!teleportDeadline) {
+          const ttlMs = Math.max(1, Number(teleport.ttl) || 90) * 1000;
+          const sentAtMs = Number(teleport.sentAt) > 0 ? Number(teleport.sentAt) * 1000 : 0;
+          teleportDeadline = sentAtMs ? sentAtMs + ttlMs : Date.now() + ttlMs;
+        }
+      } else if (panelTeleportPending) {
+        el.infoStatus.textContent = 'Отправка запроса…';
+        el.infoStatus.classList.remove('error');
+        teleportDeadline = 0;
+      } else {
+        el.infoStatus.textContent = '';
+        el.infoStatus.classList.remove('error');
+        teleportDeadline = 0;
       }
-    } else if (panelTeleportPending) {
-      el.infoStatus.textContent = 'Отправка запроса…';
-      el.infoStatus.classList.remove('error');
-      teleportDeadline = 0;
-    } else {
-      el.infoStatus.textContent = '';
-      el.infoStatus.classList.remove('error');
-      teleportDeadline = 0;
     }
     smoothTick();
   }
@@ -920,8 +1544,12 @@
   function applyParkedDetailsImage(item) {
     const species = parkedImageSpecies(item);
     const kind = kindOf(item);
+    const letter = (item.dino || item.dinoLabel || '?').slice(0, 1).toUpperCase();
+    const key = species + '|' + kind + '|' + letter;
+    if (key === lastParkedImageKey) return;
+    lastParkedImageKey = key;
     el.parkedFallback.dataset.kind = kind;
-    el.parkedFallbackLabel.textContent = (item.dino || item.dinoLabel || '?').slice(0, 1).toUpperCase();
+    el.parkedFallbackLabel.textContent = letter;
     if (!species) {
       el.parkedImg.hidden = true;
       el.parkedFallback.hidden = false;
@@ -1077,7 +1705,6 @@
       el.parkedList.appendChild(row);
     }
     el.parkedList.scrollTop = prevScroll;
-    updateParkedScrollbar();
   }
 
   function fillParkedDetails(item, parked) {
@@ -1121,14 +1748,8 @@
       available: false, loading: false, error: '', action: { state: 'idle', message: '' }, items: []
     };
     const items = Array.isArray(parked.items) ? parked.items : [];
-    el.parkedCount.textContent = String(items.length);
     if (parked.loading) parkedRefreshPendingUntil = 0;
     const refreshing = parked.loading === true || Date.now() < parkedRefreshPendingUntil;
-    if (el.parkedRefresh) {
-      el.parkedRefresh.disabled = refreshing;
-      el.parkedRefresh.textContent = refreshing ? 'Обновление…' : 'Обновить';
-      el.parkedRefresh.classList.toggle('busy', refreshing);
-    }
 
     let statusText = '';
     let statusClass = 'parked-status';
@@ -1142,10 +1763,25 @@
     } else if (!parked.available || !items.length) {
       statusText = 'Нет сохранённых динозавров';
     }
-    el.parkedStatus.hidden = !statusText;
-    if (statusText) {
-      el.parkedStatus.className = statusClass;
-      el.parkedStatus.textContent = statusText;
+
+    // Count / refresh button / status banner: cached so an unchanged parked
+    // payload (re-sent every state tick) never touches these nodes.
+    const chromeKey = [items.length, parked.loading ? '1' : '0', refreshing ? '1' : '0',
+      parked.error, parked.available ? '1' : '0', statusText, statusClass].join('|');
+    if (chromeKey !== lastParkedChromeKey) {
+      lastParkedChromeKey = chromeKey;
+      const count = String(items.length);
+      if (el.parkedCount.textContent !== count) el.parkedCount.textContent = count;
+      if (el.parkedRefresh) {
+        el.parkedRefresh.disabled = refreshing;
+        el.parkedRefresh.textContent = refreshing ? 'Обновление…' : 'Обновить';
+        el.parkedRefresh.classList.toggle('busy', refreshing);
+      }
+      el.parkedStatus.hidden = !statusText;
+      if (statusText) {
+        el.parkedStatus.className = statusClass;
+        el.parkedStatus.textContent = statusText;
+      }
     }
 
     if (parkedSelectedId && !items.some((item) => item.id === parkedSelectedId)) parkedSelectedId = '';
@@ -1157,22 +1793,46 @@
     const listKey = items.map((item) => [item.id, item.dino, item.dinoLabel, item.grow, item.prime,
       item.rebirths, item.mutations.length, item.locked].join(':')).join('|')
       + '#' + items.length;
+    let listChanged = false;
     if (listKey !== parkedListKey) {
       parkedListKey = listKey;
+      listChanged = true;
+      parkedActiveId = null;
       rebuildParkedList(items);
     }
-    el.parkedList.querySelectorAll('.parked-row').forEach((row) => {
-      row.classList.toggle('active', row.dataset.parkedId === parkedSelectedId);
-    });
+    if (parkedActiveId !== parkedSelectedId) {
+      parkedActiveId = parkedSelectedId;
+      el.parkedList.querySelectorAll('.parked-row').forEach((row) => {
+        row.classList.toggle('active', row.dataset.parkedId === parkedSelectedId);
+      });
+    }
 
+    const wasShown = parkedDetailsShown;
     if (!selected) {
-      el.parkedDetails.hidden = true;
-      updateParkedScrollbar();
+      if (parkedDetailsShown !== false) {
+        parkedDetailsShown = false;
+        el.parkedDetails.hidden = true;
+      }
+      if (listChanged || wasShown !== false) updateParkedScrollbar();
       return;
     }
-    el.parkedDetails.hidden = false;
-    fillParkedDetails(selected, parked);
-    updateParkedScrollbar();
+    if (parkedDetailsShown !== true) {
+      parkedDetailsShown = true;
+      el.parkedDetails.hidden = false;
+    }
+    // Selected-dino details: rebuilt/rewritten only when their content changes.
+    const action = parked.action || { state: 'idle', message: '' };
+    const detailsKey = [parkedSelectedId, selected.id, selected.dino, selected.dinoLabel, selected.species,
+      selected.dinoClass, selected.kind, selected.grow, selected.prime ? '1' : '0', selected.rebirths,
+      selected.mutations.join(','), selected.locked ? '1' : '0', selected.lockReason,
+      action.state, action.message, parked.loading ? '1' : '0', parked.error].join('|');
+    let detailsChanged = false;
+    if (detailsKey !== lastParkedDetailsKey) {
+      lastParkedDetailsKey = detailsKey;
+      detailsChanged = true;
+      fillParkedDetails(selected, parked);
+    }
+    if (listChanged || wasShown !== true || detailsChanged) updateParkedScrollbar();
   }
 
   function selectParked(id) {
@@ -1239,44 +1899,59 @@
 
     const own = selfCardData();
     const current = growth.current !== null ? growth.current : own.growth;
-    el.growthCurrent.textContent = current === null || current === undefined ? '—' : `${current}%`;
-    el.growthState.textContent = growth.pending ? 'ОБРАБОТКА…'
+    const currentText = current === null || current === undefined ? '—' : `${current}%`;
+    const stateText = growth.pending ? 'ОБРАБОТКА…'
       : (growth.paused ? 'ПАУЗА' : (growth.enabled ? 'СТОП ВКЛ' : 'РОСТ ИДЁТ'));
+    const pending = growth.pending === true || growth.action.state === 'loading';
+    let statusText = '';
+    let statusError = false;
+    if (growth.action.state === 'error') {
+      statusText = growth.action.message || 'Ошибка';
+      statusError = true;
+    } else if (growth.action.state === 'done') {
+      statusText = growth.action.message || 'Готово';
+    } else if (growth.paused) {
+      statusText = 'Рост остановлен';
+    } else if (growth.enabled) {
+      statusText = `Остановка на ${growth.target}%`;
+    }
+
+    // Cache: every state tick re-sends growth_stop; nothing is written unless
+    // an input value or derived label actually changed.
+    const key = [growthTarget, growth.target, growth.enabled ? '1' : '0', growth.paused ? '1' : '0',
+      pending ? '1' : '0', currentText, stateText, statusText, statusError ? '1' : '0'].join('|');
+    if (key === lastGrowthKey) return;
+    lastGrowthKey = key;
+
+    const currentEl = el.growthCurrent;
+    if (currentEl.textContent !== currentText) currentEl.textContent = currentText;
+    if (el.growthState.textContent !== stateText) el.growthState.textContent = stateText;
     el.growthState.classList.toggle('paused', growth.paused === true);
 
-    el.growthSlider.value = String(growthTarget);
-    el.growthInput.value = String(growthTarget);
-    el.growthTargetLabel.textContent = `${growthTarget}%`;
-    document.querySelectorAll('.growth-preset').forEach((button) => {
+    const targetValue = String(growthTarget);
+    if (el.growthSlider.value !== targetValue) el.growthSlider.value = targetValue;
+    if (el.growthInput.value !== targetValue) el.growthInput.value = targetValue;
+    const targetLabel = `${growthTarget}%`;
+    if (el.growthTargetLabel.textContent !== targetLabel) el.growthTargetLabel.textContent = targetLabel;
+    growthPresets.forEach((button) => {
       button.classList.toggle('active', Number(button.dataset.preset) === growthTarget);
     });
     el.growth88.classList.toggle('active', growth.enabled === true && growth.target === 88);
 
-    const pending = growth.pending === true || growth.action.state === 'loading';
     el.growthSlider.disabled = pending;
     el.growthInput.disabled = pending;
     el.growth88.disabled = pending;
     el.growthToggle.disabled = pending;
-    document.querySelectorAll('.growth-preset').forEach((button) => {
+    growthPresets.forEach((button) => {
       button.disabled = pending;
     });
 
-    el.growthToggle.textContent = growth.paused ? 'Возобновить рост' : 'Стоп роста';
+    const toggleText = growth.paused ? 'Возобновить рост' : 'Стоп роста';
+    if (el.growthToggle.textContent !== toggleText) el.growthToggle.textContent = toggleText;
     el.growthToggle.classList.toggle('paused', growth.paused === true);
 
-    el.growthStatus.className = 'growth-status';
-    if (growth.action.state === 'error') {
-      el.growthStatus.textContent = growth.action.message || 'Ошибка';
-      el.growthStatus.classList.add('error');
-    } else if (growth.action.state === 'done') {
-      el.growthStatus.textContent = growth.action.message || 'Готово';
-    } else if (growth.paused) {
-      el.growthStatus.textContent = 'Рост остановлен';
-    } else if (growth.enabled) {
-      el.growthStatus.textContent = `Остановка на ${growth.target}%`;
-    } else {
-      el.growthStatus.textContent = '';
-    }
+    el.growthStatus.className = 'growth-status' + (statusError ? ' error' : '');
+    el.growthStatus.textContent = statusText;
   }
 
   function scheduleGrowthTarget(value, immediate) {
@@ -1328,6 +2003,7 @@
     activeTab = tab;
     tabIntentUntil = Date.now() + 1800;
     if (tab === 'slots') {
+      parkedCloseGuard = false;
       if (changed && state.parked_mode !== true) sendCommand('set_parked_mode', { value: true });
     } else if (state.parked_mode === true) {
       sendCommand('set_parked_mode', { value: false });
@@ -1361,6 +2037,13 @@
     const doneBannerVisible = parking.state === 'done' && !parkingLocalHide;
     const available = !parkingBusy(parking) && !doneBannerVisible;
     const slotsTab = activeTab === 'slots';
+    // Cache: the parking block (and the save button) is only re-rendered when
+    // its visual state changes, not on every 150 ms state tick.
+    const key = [slotsTab ? '1' : '0', parking.state, parking.seconds, parking.message,
+      parking.busy ? '1' : '0', parking.dinoClass, parking.grow,
+      parkingLocalHide ? '1' : '0', cancelled ? '1' : '0', available ? '1' : '0'].join('|');
+    if (key === lastParkingKey) return;
+    lastParkingKey = key;
     el.saveBtn.hidden = !slotsTab;
     el.saveBtn.disabled = !available;
     el.saveBtn.textContent = 'Сохранить динозавра';
@@ -1570,22 +2253,48 @@
 
   /* ------------------------------------------------- markers: labels/clusters */
 
-  function markerScreenPos(marker, view) {
+  function markerScreenPos(fx, fy, view) {
     return {
-      x: (Number(marker.fx) - view.left) * view.zoom * view.size,
-      y: (Number(marker.fy) - view.top) * view.zoom * view.size
+      x: (Number(fx) - view.left) * view.zoom * view.size,
+      y: (Number(fy) - view.top) * view.zoom * view.size
     };
   }
 
+  // Second label line for an ally: `dino · 74%` (or just `74%` without a dino,
+  // or just the dino when growth is unknown). Parked labels keep their old
+  // `grow% · перерождений: N` format.
+  function allySubline(marker) {
+    const dino = marker && marker.dino ? String(marker.dino) : '';
+    const grow = marker && marker.grow !== null && marker.grow !== undefined && Number.isFinite(Number(marker.grow))
+      ? Math.round(Number(marker.grow)) + '%' : '';
+    if (dino && grow) return dino + ' · ' + grow;
+    return dino || grow || '';
+  }
+
+  function selfLabelText(marker) {
+    let grow = null;
+    if (state.self && state.self.growth !== null && state.self.growth !== undefined && Number.isFinite(Number(state.self.growth))) {
+      grow = Math.round(Number(state.self.growth));
+    } else if (marker && marker.grow !== null && marker.grow !== undefined && Number.isFinite(Number(marker.grow))) {
+      grow = Math.round(Number(marker.grow));
+    }
+    return grow === null ? 'Вы' : `Вы · ${grow}%`;
+  }
+
+  // Cluster allies by their *displayed* (animated) screen positions.
   function buildMarkerGroups(view) {
     const allies = [];
-    activeMarkers().forEach((marker) => {
-      if (marker.self || (!marker.steamId && !marker.parked)) return;
-      const pos = markerScreenPos(marker, view);
-      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
-      if (pos.x < -10 || pos.y < -10 || pos.x > view.size + 10 || pos.y > view.size + 10) return;
-      allies.push({ marker, x: pos.x, y: pos.y });
-    });
+    const markers = activeMarkers();
+    for (let index = 0; index < markers.length; index += 1) {
+      const marker = markers[index] || {};
+      if (marker.self || (!marker.steamId && !marker.parked)) continue;
+      const key = markerKey(marker, index);
+      const a = anims.get(key);
+      const pos = markerScreenPos(a ? a.x : marker.fx, a ? a.y : marker.fy, view);
+      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) continue;
+      if (pos.x < -10 || pos.y < -10 || pos.x > view.size + 10 || pos.y > view.size + 10) continue;
+      allies.push({ marker, index, key, x: pos.x, y: pos.y });
+    }
     // Cluster radius follows the label scale so labels that grow with
     // appearance.scale still cluster at the same on-screen distance.
     const threshold = 82 * uiScale();
@@ -1606,101 +2315,233 @@
     return groups;
   }
 
-  function renderLabels(view) {
-    if (!state.big_map) {
-      if (el.labels.childElementCount) el.labels.innerHTML = '';
-      labelsKey = '';
-      return;
-    }
-    const key = [
-      Math.round(view.size), view.left.toFixed(4), view.top.toFixed(4), view.zoom.toFixed(3),
-      uiScale().toFixed(3),
-      state.parked_mode === true ? parkedSelectedId : '',
-      activeMarkers().map((marker) => `${marker.self ? 's' : (marker.parked ? 'p' : 'a')}:`
-        + `${marker.steamId || ''}:${marker.id || ''}:${marker.name}:${marker.dino}:${marker.grow}:`
-        + `${marker.rebirths || 0}:${marker.fx}:${marker.fy}`).join('|')
-    ].join('#');
-    if (key === labelsKey && el.labels.childElementCount) return;
-    labelsKey = key;
-    el.labels.innerHTML = '';
+  // Build the desired label layer from animated positions: membership, text
+  // and classes go into `sig`; live coordinates are kept separate so moving a
+  // dot never changes the signature and therefore never rebuilds DOM nodes.
+  function buildLabelModel(view) {
+    if (!state.big_map) return null;
     const size = view.size;
-    const placed = [];
-    const selfMarker = state.markers.find((marker) => marker.self);
-    if (selfMarker) {
-      const pos = markerScreenPos(selfMarker, view);
+    const ui = uiScale();
+    const entries = [];
+    let sig = 'u' + ui.toFixed(3);
+    const selfIndex = state.markers.findIndex((marker) => marker.self);
+    if (selfIndex >= 0) {
+      const selfMarker = state.markers[selfIndex];
+      const animKey = markerKey(selfMarker, selfIndex);
+      const a = anims.get(animKey);
+      const pos = markerScreenPos(a ? a.x : selfMarker.fx, a ? a.y : selfMarker.fy, view);
       if (Number.isFinite(pos.x) && Number.isFinite(pos.y)
         && pos.x > -10 && pos.y > -10 && pos.x < size + 10 && pos.y < size + 10) {
-        const node = document.createElement('div');
-        node.className = 'mlabel self';
-        node.dataset.steamId = selfMarker.steamId || '';
-        node.innerHTML = '<div class="ml-name">Вы</div>';
-        node.addEventListener('mousedown', (event) => event.stopPropagation());
-        node.addEventListener('click', (event) => {
-          event.stopPropagation();
-          revertToSelf({ sendClear: true });
+        const text = selfLabelText(selfMarker);
+        const esig = text + '|' + (selfMarker.steamId || '');
+        entries.push({
+          kind: 'self',
+          key: 'self:' + (selfMarker.steamId || ''),
+          sig: esig,
+          steamId: selfMarker.steamId || '',
+          text,
+          x: pos.x,
+          y: pos.y
         });
-        el.labels.appendChild(node);
-        placeLabel(node, pos.x, pos.y, placed, size);
+        sig += '|self:' + esig;
+      } else {
+        sig += '|self:-';
       }
+    } else {
+      sig += '|self:-';
     }
-
     for (const group of buildMarkerGroups(view)) {
-      const node = document.createElement('div');
       const multi = group.items.length > 1;
       const parked = group.items[0].marker.parked === true;
       const parkedChosen = parked && Boolean(parkedSelectedId)
         && group.items.some((item) => String(item.marker.id) === String(parkedSelectedId));
-      node.className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '')
-        + (parkedChosen ? ' selected' : '');
-      node.dataset.steamId = group.items[0].marker.steamId || '';
-      node.dataset.parkedId = parked ? (group.items[0].marker.id || '') : '';
+      let html = '';
+      let rowSigs = '';
       if (multi) {
-        node.innerHTML = group.items.slice(0, 6).map((item) => (
-          `<div class="ml-row${parked && String(item.marker.id) === String(parkedSelectedId) ? ' selected' : ''}" data-steam-id="${escapeHtml(item.marker.steamId || '')}"`
-          + ` data-parked-id="${escapeHtml(item.marker.parked ? (item.marker.id || '') : '')}">`
-          + `<div class="ml-name">${escapeHtml(item.marker.parked ? (item.marker.dino || '—') : (item.marker.name || '—'))}</div>`
-          + `<div class="ml-dino">${escapeHtml(item.marker.parked
-            ? `${item.marker.grow === null || item.marker.grow === undefined ? '—' : item.marker.grow + '%'}`
-              + `${item.marker.rebirths ? ' · перерождений: ' + item.marker.rebirths : ''}`
-            : (item.marker.dino || ''))}</div></div>`
-        )).join('');
-        node.addEventListener('click', (event) => {
-          event.stopPropagation();
-          const row = event.target.closest ? event.target.closest('.ml-row') : null;
+        html = group.items.slice(0, 6).map((item) => {
+          const marker = item.marker;
           if (parked) {
-            const parkedId = (row && row.dataset.parkedId) || node.dataset.parkedId;
-            if (parkedId) selectParked(parkedId);
-            return;
+            const selected = String(marker.id) === String(parkedSelectedId);
+            const sub = (marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%')
+              + (marker.rebirths ? ' · перерождений: ' + marker.rebirths : '');
+            rowSigs += item.key + ':' + (marker.dino || '—') + ':' + sub + ':' + (selected ? '1' : '0') + ';';
+            return `<div class="ml-row${selected ? ' selected' : ''}" data-steam-id="${escapeHtml(marker.steamId || '')}"`
+              + ` data-parked-id="${escapeHtml(marker.id || '')}">`
+              + `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
+              + `<div class="ml-dino">${escapeHtml(sub)}</div></div>`;
           }
-          const steamId = (row && row.dataset.steamId) || node.dataset.steamId;
-          if (steamId) selectAlly(steamId);
-        });
+          const sub = allySubline(marker);
+          rowSigs += item.key + ':' + (marker.name || '—') + ':' + sub + ';';
+          return `<div class="ml-row" data-steam-id="${escapeHtml(marker.steamId || '')}" data-parked-id="">`
+            + `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
+            + `<div class="ml-dino">${escapeHtml(sub)}</div></div>`;
+        }).join('');
       } else {
         const marker = group.items[0].marker;
-        node.innerHTML = parked
-          ? `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
-            + `<div class="ml-dino">${marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%'}`
-            + `${marker.rebirths ? ' · перерождений: ' + marker.rebirths : ''}</div>`
-          : `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
-            + `<div class="ml-dino">${escapeHtml(marker.dino || '')}</div>`;
-        node.addEventListener('click', (event) => {
-          event.stopPropagation();
-          if (parked) {
-            if (marker.id) selectParked(marker.id);
-          } else if (marker.steamId) selectAlly(marker.steamId);
-        });
+        if (parked) {
+          const sub = (marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%')
+            + (marker.rebirths ? ' · перерождений: ' + marker.rebirths : '');
+          html = `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
+            + `<div class="ml-dino">${escapeHtml(sub)}</div>`;
+          rowSigs = group.items[0].key + ':' + (marker.dino || '—') + ':' + sub;
+        } else {
+          const sub = allySubline(marker);
+          html = `<div class="ml-name">${escapeHtml(marker.name || '—')}</div>`
+            + `<div class="ml-dino">${escapeHtml(sub)}</div>`;
+          rowSigs = group.items[0].key + ':' + (marker.name || '—') + ':' + sub;
+        }
       }
+      const first = group.items[0].marker;
+      const className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '')
+        + (parkedChosen ? ' selected' : '');
+      const memberKey = group.items.map((item) => item.key).join(',');
+      const gsig = className + '|' + rowSigs;
+      entries.push({
+        kind: 'group',
+        key: 'g:' + memberKey,
+        sig: gsig,
+        className,
+        parked,
+        html,
+        steamId: first.steamId || '',
+        parkedId: parked ? (first.id || '') : '',
+        cx: group.cx,
+        minY: Math.min(...group.items.map((item) => item.y))
+      });
+      sig += '|g:' + memberKey + '|' + gsig;
+    }
+    return { entries, sig, ui, size };
+  }
+
+  function clearLabels() {
+    if (!el.labels.childElementCount && !labelRecords.length) return;
+    el.labels.innerHTML = '';
+    labelRecords = [];
+    labelRecordMap.clear();
+  }
+
+  // Create one label node (+ its listeners). Only called when a label is new
+  // or its own membership/text/selected state changed.
+  function createLabelRecord(entry) {
+    const node = document.createElement('div');
+    if (entry.kind === 'self') {
+      node.className = 'mlabel self';
+      node.dataset.steamId = entry.steamId || '';
+      node.innerHTML = `<div class="ml-name">${escapeHtml(entry.text)}</div>`;
       node.addEventListener('mousedown', (event) => event.stopPropagation());
-      el.labels.appendChild(node);
-      const minY = Math.min(...group.items.map((item) => item.y));
-      placeLabel(node, group.cx, minY - 8 * uiScale(), placed, size);
+      node.addEventListener('click', (event) => {
+        event.stopPropagation();
+        revertToSelf({ sendClear: true });
+      });
+    } else {
+      node.className = entry.className;
+      node.dataset.steamId = entry.steamId || '';
+      node.dataset.parkedId = entry.parkedId || '';
+      node.innerHTML = entry.html;
+      node.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const row = event.target.closest ? event.target.closest('.ml-row') : null;
+        if (entry.parked) {
+          const parkedId = (row && row.dataset.parkedId) || node.dataset.parkedId;
+          if (parkedId) selectParked(parkedId);
+          return;
+        }
+        const steamId = (row && row.dataset.steamId) || node.dataset.steamId;
+        if (steamId) selectAlly(steamId);
+      });
+      node.addEventListener('mousedown', (event) => event.stopPropagation());
+    }
+    return { key: entry.key, sig: entry.sig, node, w: 0, h: 0, left: NaN, top: NaN, transform: '' };
+  }
+
+  // Per-label reconciliation: a label whose key + own signature is unchanged
+  // keeps its DOM node (and its cached measured size); only changed/new labels
+  // are recreated. Removed labels are detached.
+  function reconcileLabels(model) {
+    const next = [];
+    for (const entry of model.entries) {
+      const existing = labelRecordMap.get(entry.key);
+      if (existing && existing.sig === entry.sig) {
+        next.push(existing);
+        continue;
+      }
+      const fresh = createLabelRecord(entry);
+      if (existing) existing.node.replaceWith(fresh.node);
+      labelRecordMap.set(entry.key, fresh);
+      next.push(fresh);
+      labelRebuildCount += 1;
+    }
+    const keep = new Set(next.map((record) => record.key));
+    for (const old of labelRecords) {
+      if (keep.has(old.key)) continue;
+      old.node.remove();
+      if (labelRecordMap.get(old.key) === old) labelRecordMap.delete(old.key);
+    }
+    const orderOk = el.labels.childElementCount === next.length
+      && next.every((record, index) => el.labels.children[index] === record.node);
+    if (!orderOk) {
+      for (const record of next) el.labels.appendChild(record.node);
+    }
+    labelRecords = next;
+  }
+
+  // Position labels from the same animated coordinates as the dots. This is
+  // cheap (no rebuild, no offsetWidth reads) so it can run on every rAF frame.
+  function layoutLabels(view) {
+    if (!state.big_map) {
+      clearLabels();
+      return;
+    }
+    const model = buildLabelModel(view);
+    if (!model) {
+      clearLabels();
+      return;
+    }
+    let needReconcile = model.entries.length !== labelRecords.length;
+    if (!needReconcile) {
+      for (let i = 0; i < model.entries.length; i += 1) {
+        const entry = model.entries[i];
+        const record = labelRecords[i];
+        if (!record || record.key !== entry.key || record.sig !== entry.sig) {
+          needReconcile = true;
+          break;
+        }
+      }
+    }
+    if (needReconcile) reconcileLabels(model);
+    // Measure only new/invalidated nodes (one batched layout read); every
+    // later frame / state tick reuses rec.w / rec.h.
+    let needMeasure = false;
+    for (const record of labelRecords) {
+      if (!record.w || !record.h) {
+        needMeasure = true;
+        break;
+      }
+    }
+    if (needMeasure) {
+      for (const record of labelRecords) {
+        if (record.w && record.h) continue;
+        const w = record.node.offsetWidth;
+        const h = record.node.offsetHeight;
+        if (w > 0) record.w = w;
+        if (h > 0) record.h = h;
+      }
+    }
+    const placed = [];
+    const ui = model.ui;
+    for (let i = 0; i < model.entries.length; i += 1) {
+      const entry = model.entries[i];
+      const record = labelRecords[i];
+      if (!record) continue;
+      if (entry.kind === 'self') placeLabel(record, entry.x, entry.y, placed, view.size, ui);
+      else placeLabel(record, entry.cx, entry.minY - 8 * ui, placed, view.size, ui);
     }
   }
 
-  function placeLabel(node, x, y, placed, size) {
-    const ui = uiScale();
-    const width = node.offsetWidth || 120;
-    const height = node.offsetHeight || 30;
+  function placeLabel(record, x, y, placed, size, ui) {
+    const node = record.node;
+    const width = record.w || 120;
+    const height = record.h || 30;
     const half = Math.min(width / 2, size / 2 - 4);
     let left = clamp(x, half + 4, Math.max(half + 4, size - half - 4));
     let top = y;
@@ -1709,9 +2550,18 @@
       below = true;
       top = y + 16 * ui;
     }
-    node.style.transform = below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)';
-    node.style.left = left + 'px';
-    node.style.top = top + 'px';
+    const setTransform = () => {
+      const value = below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)';
+      if (record.transform !== value) {
+        record.transform = value;
+        node.style.transform = value;
+      }
+    };
+    setTransform();
+    if (record.left !== left) {
+      record.left = left;
+      node.style.left = left + 'px';
+    }
     const rect = {
       left: left - width / 2,
       right: left + width / 2,
@@ -1732,13 +2582,15 @@
       if (rect.top < 2) {
         below = true;
         top = y + 16 * ui + attempt * (height + 4 * ui);
-        node.style.transform = 'translate(-50%, 0)';
-        node.style.top = top + 'px';
+        setTransform();
         rect.top = top;
         rect.bottom = top + height;
       }
     }
-    node.style.top = top + 'px';
+    if (record.top !== top) {
+      record.top = top;
+      node.style.top = top + 'px';
+    }
     placed.push(rect);
   }
 
@@ -1786,18 +2638,24 @@
     document.body.classList.toggle('big-map-active', big);
     if (big) hideTooltip();
     applyHotkeyLabels();
-    el.followBtn.classList.toggle('on', state.follow === true);
-    el.followBtn.setAttribute('aria-pressed', state.follow === true ? 'true' : 'false');
+    const followOn = state.follow === true;
+    if (lastFollowShown !== followOn) {
+      lastFollowShown = followOn;
+      el.followBtn.classList.toggle('on', followOn);
+      el.followBtn.setAttribute('aria-pressed', followOn ? 'true' : 'false');
+    }
     if (!big) {
       if (panelSelected) revertToSelf({ sendClear: false });
       panelHiddenFor = null;
-      closeParkingModal();
+      if (!el.modal.hidden) closeParkingModal();
       parkingOptimisticUntil = 0;
     }
     // Layout the big-map square BEFORE the hint measurement scheduled by
     // fillInfoCard()/syncHint(), so the first setHintSize is already correct.
     scheduleBigLayout();
     fillInfoCard();
+    syncHeatmapButton();
+    syncHeatmap();
   }
   function escapeHtml(text) {
     return String(text)
@@ -1892,7 +2750,14 @@
     const node = el.mapHint;
     if (!node) return;
     const hint = state.hint;
-    node.hidden = !hintShouldShow();
+    const show = hintShouldShow();
+    // Cache: the hint lives inside the overlay; rewriting its CSS variables on
+    // every state tick forces style recalculation for no visual change.
+    const key = [show ? '1' : '0', hint.fx, hint.fy, hint.scale, hint.opacity, hint.color,
+      hint.editor_disabled ? '1' : '0', hint.editor_preview ? '1' : '0'].join('|');
+    if (key === lastHintKey) return;
+    lastHintKey = key;
+    node.hidden = !show;
     node.style.setProperty('--hint-fx', String(hint.fx));
     node.style.setProperty('--hint-fy', String(hint.fy));
     node.style.setProperty('--hint-scale', String(hint.scale / 100));
@@ -1974,9 +2839,8 @@
 
   function renderMapOnly() {
     const view = viewTransform();
-    renderMarkers(view);
-    renderLabels(view);
-    hideTooltip();
+    paintMarkers(view);
+    layoutLabels(view);
   }
 
   /* ------------------------------------------------- view-mode pan and zoom */
@@ -1989,8 +2853,9 @@
     pan.active = true;
     pan.startX = event.clientX;
     pan.startY = event.clientY;
-    pan.left = state.left;
-    pan.top = state.top;
+    // Start from what is on screen right now (the follow camera may be mid-ease).
+    pan.left = liveView.left;
+    pan.top = liveView.top;
     el.view.classList.add('panning');
     window.addEventListener('mousemove', onPanMove);
     window.addEventListener('mouseup', onPanUp);
@@ -2008,6 +2873,10 @@
     );
     state.left = next.left;
     state.top = next.top;
+    liveView.left = next.left;
+    liveView.top = next.top;
+    liveView.zoom = next.zoom;
+    manualViewUntil = Date.now() + VIEW_LOCK_MS + 150;
     renderMapOnly();
     queueViewSend();
   }
@@ -2043,6 +2912,12 @@
     state.zoom = next.zoom;
     state.left = next.left;
     state.top = next.top;
+    // Manual zoom is applied instantly; follow-chase must not pull the view
+    // back while the backend echo still carries follow=true.
+    liveView.zoom = next.zoom;
+    liveView.left = next.left;
+    liveView.top = next.top;
+    manualViewUntil = Date.now() + VIEW_LOCK_MS + 150;
     renderMapOnly();
     queueViewSend();
   }
@@ -2051,46 +2926,54 @@
 
   function render() {
     const root = el.root;
-    root.style.setProperty('--caption', state.caption + 'px');
-    root.classList.toggle('numbers', state.style === 'numbers');
-    root.classList.toggle('caption-mode', state.position !== 'panel');
-    root.classList.toggle('panel-mode', state.position === 'panel');
-    root.classList.toggle('view-mode', state.edit === true);
-    root.classList.toggle('big-map', state.big_map === true);
     // Per-element appearance: --ui-scale drives markers/labels/stats/hint
     // sizes (menu chrome in big_map keeps its designed layout/theme).
     // Opacity is owned by main (window.setOpacity) and not applied here.
     const ui = uiScale();
-    root.style.setProperty('--ui-scale', String(ui));
     const accent = state.appearance.color || '#a855f7';
-    root.style.setProperty('--map-accent', accent);
-    root.style.setProperty('--map-accent-hi', softColor(accent));
-    root.style.setProperty('--map-accent-border', hexToRgba(accent, 0.58));
-    root.style.setProperty('--map-accent-border-hi', hexToRgba(softColor(accent), 0.9));
-    root.style.setProperty('--map-accent-glow', hexToRgba(accent, 0.28));
-    root.style.setProperty('--map-accent-faint', hexToRgba(accent, 0.24));
-    // Disabled map preview: CSS-only dim on the map content (never the menu
-    // chrome and never the hint — the hint carries its own dim class).
-    document.body.classList.toggle('editor-disabled', state.appearance.editor_disabled === true);
-    root.style.setProperty('--stats-accent', state.stats_color);
-    root.style.setProperty('--stats-border', hexToRgba(state.stats_color, 0.55));
-    root.style.setProperty('--stats-glow', hexToRgba(state.stats_color, 0.18));
     const hasStats = state.show_stats && state.stats.length > 0;
-    root.classList.toggle('show-stats', hasStats);
     const extra = hasStats
       ? (state.position === 'panel' ? state.panel_height : state.caption)
       : 0;
-    root.style.setProperty('--map-w', state.size + 'px');
-    root.style.setProperty('--map-h', (state.size + extra) + 'px');
+    // Root styles/classes only change when an input changes; position-only
+    // state ticks (the common case) skip all CSS variable writes here.
+    const rootKey = [state.caption, state.style, state.position, state.edit === true ? '1' : '0',
+      state.big_map === true ? '1' : '0', ui, accent, state.appearance.editor_disabled === true ? '1' : '0',
+      state.stats_color, hasStats ? '1' : '0', state.size, extra].join('|');
+    if (rootKey !== lastRootKey) {
+      lastRootKey = rootKey;
+      root.style.setProperty('--caption', state.caption + 'px');
+      root.classList.toggle('numbers', state.style === 'numbers');
+      root.classList.toggle('caption-mode', state.position !== 'panel');
+      root.classList.toggle('panel-mode', state.position === 'panel');
+      root.classList.toggle('view-mode', state.edit === true);
+      root.classList.toggle('big-map', state.big_map === true);
+      root.style.setProperty('--ui-scale', String(ui));
+      root.style.setProperty('--map-accent', accent);
+      root.style.setProperty('--map-accent-hi', softColor(accent));
+      root.style.setProperty('--map-accent-border', hexToRgba(accent, 0.58));
+      root.style.setProperty('--map-accent-border-hi', hexToRgba(softColor(accent), 0.9));
+      root.style.setProperty('--map-accent-glow', hexToRgba(accent, 0.28));
+      root.style.setProperty('--map-accent-faint', hexToRgba(accent, 0.24));
+      // Disabled map preview: CSS-only dim on the map content (never the menu
+      // chrome and never the hint — the hint carries its own dim class).
+      document.body.classList.toggle('editor-disabled', state.appearance.editor_disabled === true);
+      root.style.setProperty('--stats-accent', state.stats_color);
+      root.style.setProperty('--stats-border', hexToRgba(state.stats_color, 0.55));
+      root.style.setProperty('--stats-glow', hexToRgba(state.stats_color, 0.18));
+      root.classList.toggle('show-stats', hasStats);
+      root.style.setProperty('--map-w', state.size + 'px');
+      root.style.setProperty('--map-h', (state.size + extra) + 'px');
+      scheduleExtraMeasure();
+    }
 
     renderStats();
 
     setMapSource(state.map_src || '');
-    if (mapLoaded) root.classList.add('map-ready');
+    if (mapLoaded && !root.classList.contains('map-ready')) root.classList.add('map-ready');
 
     applyBigChrome();
     renderMapOnly();
-    scheduleExtraMeasure();
   }
 
   /* -------------------------------------------------------------------- boot */
@@ -2110,17 +2993,40 @@
       sentView = null;
     }
     const modeChanged = next.position !== state.position || next.style !== state.style;
+    const wasBig = state.big_map === true;
     state = next;
     if (modeChanged) stripKey = '';
-    if (!tabInitialized) {
-      activeTab = state.parked_mode ? 'slots' : 'map';
+    if (!state.big_map) {
+      // Menu closed (or minimap-only): immediately return to the normal ally
+      // map locally — reset tab intent and the parked selection so the next
+      // open/minimap never shows a stale СЛОТЫ view. Backend also resets
+      // parked_mode=false; while a stale true echo lingers we keep a guard.
+      activeTab = 'map';
+      tabIntentUntil = 0;
+      parkedSelectedId = '';
       tabInitialized = true;
-    } else if (Date.now() > tabIntentUntil) {
-      if (state.parked_mode && activeTab === 'map') activeTab = 'slots';
-      else if (!state.parked_mode && activeTab === 'slots') activeTab = 'map';
+      parkedCloseGuard = state.parked_mode === true;
+      if (wasBig) {
+        if (!el.loadModal.hidden) closeLoadModal();
+        if (!el.modal.hidden) closeParkingModal();
+      }
+    } else {
+      if (parkedCloseGuard && state.parked_mode !== true) parkedCloseGuard = false;
+      if (!tabInitialized) {
+        activeTab = (state.parked_mode && !parkedCloseGuard) ? 'slots' : 'map';
+        tabInitialized = true;
+      } else if (Date.now() > tabIntentUntil) {
+        if (state.parked_mode && activeTab === 'map' && !parkedCloseGuard) activeTab = 'slots';
+        else if (!state.parked_mode && activeTab === 'slots') activeTab = 'map';
+      }
     }
+    // Smooth-motion layer: sample raw positions with the receipt timestamp,
+    // then let the rAF loop paint/animate. render() only updates changed chrome.
+    sampleMotion(performance.now());
+    syncLiveViewOnApply();
     syncSelection();
     render();
+    ensureAnimLoop();
   }
 
   function syncSelection() {
@@ -2173,6 +3079,7 @@
   el.followBtn.addEventListener('click', () => sendCommand('toggle_follow', {}));
   el.zoomOutBtn.addEventListener('click', () => sendCommand('zoom_out', {}));
   el.zoomInBtn.addEventListener('click', () => sendCommand('zoom_in', {}));
+  if (el.toggleHeatmap) el.toggleHeatmap.addEventListener('click', onHeatmapToggle);
   el.infoTeleport.addEventListener('click', onTeleportClick);
   el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
   el.tabs.forEach((button) => {
@@ -2245,15 +3152,26 @@
   new ResizeObserver(() => scheduleBigLayout()).observe(el.center);
   if (el.mapHint) new ResizeObserver(() => scheduleHintMeasure()).observe(el.mapHint);
   if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(() => scheduleHintMeasure()).catch(() => {});
+    document.fonts.ready.then(() => {
+      // Fonts arrived: label sizes may differ from the first measurement, so
+      // invalidate the cached widths and re-measure once.
+      for (const record of labelRecords) {
+        record.w = 0;
+        record.h = 0;
+      }
+      scheduleHintMeasure();
+      if (state.big_map) renderMapOnly();
+    }).catch(() => {});
   }
   // Smooth client-side timer animation (card revert + teleport request TTL).
   setInterval(() => {
     if (state.big_map) smoothTick();
   }, 100);
-  new ResizeObserver(() => scheduleExtraMeasure()).observe(el.slot);
 
+  sampleMotion(performance.now());
+  syncLiveViewOnApply();
   render();
+  ensureAnimLoop();
 
   // Small debug surface for the beta harness.
   window.__genomaMap = {
@@ -2265,6 +3183,21 @@
     },
     get hiddenFor() {
       return panelHiddenFor;
+    },
+    get tab() {
+      return activeTab;
+    },
+    get view() {
+      return { left: liveView.left, top: liveView.top, zoom: liveView.zoom };
+    },
+    get anims() {
+      return anims;
+    },
+    get labelsRebuilt() {
+      return labelRebuildCount;
+    },
+    get heatmap() {
+      return { key: heatKey, shown: heatShown, pending: heatPending };
     }
   };
 })();
