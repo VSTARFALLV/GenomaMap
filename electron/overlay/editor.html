@@ -8,21 +8,130 @@
 <body>
   <div id="stage" class="stage">
     <div id="dim-layer" class="dim-layer" aria-hidden="true"></div>
+    <div id="grid-overlay" class="grid-overlay" aria-hidden="true"></div>
     <div id="boxes" class="boxes"></div>
-    <div class="chrome">
+    <svg id="links" class="links" aria-hidden="true"></svg>
+    <div id="guides" class="guides" aria-hidden="true"></div>
+
+    <div class="chrome" id="chrome">
       <div class="chrome-card">
-        <div class="chrome-head">
-          <span class="chrome-mark"></span>
-          <span class="chrome-title">Редактор GUI</span>
-        </div>
-        <div class="chrome-hint">Перетащите карту/HUD за края или ручки</div>
-        <div class="chrome-actions">
+        <div class="chrome-row">
+          <div class="chrome-head">
+            <span class="chrome-mark"></span>
+            <span class="chrome-title">Редактор GUI</span>
+          </div>
+          <span class="chrome-sep" aria-hidden="true"></span>
+          <div class="snap-group" id="snap-group" role="group" aria-label="Режим выравнивания">
+            <button type="button" class="snap-btn" id="snap-grid" data-snap-mode="grid" aria-pressed="false"
+              title="Перемещение и размер округляются к шагу сетки">Жёсткая сетка</button>
+            <button type="button" class="snap-btn" id="snap-smart" data-snap-mode="smart" aria-pressed="false"
+              title="Магнит к краям и центрам других элементов; совпадение X и Y с одним элементом — привязка">Свободная</button>
+            <button type="button" class="snap-btn" id="snap-free" data-snap-mode="free" aria-pressed="false"
+              title="Свободное перемещение без сетки, магнита и привязок">Полностью свободная</button>
+          </div>
+          <label class="grid-step" id="grid-step" for="grid-size" hidden>
+            <span class="grid-step-label">Шаг сетки</span>
+            <select id="grid-size" class="grid-select" aria-label="Шаг сетки">
+              <option value="8">8 px</option>
+              <option value="16">16 px</option>
+              <option value="32">32 px</option>
+            </select>
+          </label>
+          <span class="chrome-spacer" aria-hidden="true"></span>
           <span class="chrome-esc">Esc — закрыть</span>
           <button id="done" class="done-btn" type="button">Готово</button>
         </div>
+        <div class="chrome-hint" id="mode-hint"></div>
       </div>
     </div>
-    <div id="status" class="status" aria-live="polite"></div>
+
+    <div id="settings-bar" class="settings-bar" role="region" aria-label="Настройки элемента" data-selected="" hidden>
+      <div class="settings-head">
+        <div class="settings-title-wrap">
+          <span class="settings-dot" id="opt-dot" aria-hidden="true"></span>
+          <span class="settings-title" id="opt-title">—</span>
+          <span class="settings-badge settings-badge-type" id="opt-badge" hidden></span>
+          <span class="settings-badge settings-badge-hidden" id="opt-hidden-badge" hidden>СКРЫТ</span>
+          <span class="settings-badge settings-badge-attach" id="opt-attach-badge" hidden></span>
+        </div>
+        <div class="settings-head-right">
+          <span class="settings-attach-info" id="opt-attach-info" hidden>Привязан к <b id="opt-attach-parent">—</b></span>
+          <button type="button" class="ghost-btn attach-btn" id="opt-detach" hidden title="Снять привязку к родительскому элементу">Отвязать</button>
+          <button type="button" class="ghost-btn reset-btn" id="opt-reset" title="Вернуть размер, прозрачность, цвет, видимость и привязку к значениям по умолчанию">Сбросить элемент</button>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <label class="toggle-field" for="opt-enabled" title="Показывать элемент в оверлее (выключенный остаётся видимым в редакторе приглушённым)">
+          <input type="checkbox" id="opt-enabled" class="switch-input" data-testid="opt-enabled">
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          <span class="field-label">Показывать</span>
+        </label>
+
+        <span class="settings-sep" aria-hidden="true"></span>
+
+        <div class="geom-group" id="geom-group" role="group" aria-label="Позиция и размер">
+          <label class="num-field" id="field-x" for="opt-x">
+            <span class="num-label">X</span>
+            <input type="number" id="opt-x" class="num-input" data-field="x" data-testid="opt-x" step="1" inputmode="numeric" autocomplete="off">
+            <span class="num-unit">px</span>
+          </label>
+          <label class="num-field" id="field-y" for="opt-y">
+            <span class="num-label">Y</span>
+            <input type="number" id="opt-y" class="num-input" data-field="y" data-testid="opt-y" step="1" inputmode="numeric" autocomplete="off">
+            <span class="num-unit">px</span>
+          </label>
+          <label class="num-field" id="field-width" for="opt-width">
+            <span class="num-label">W</span>
+            <input type="number" id="opt-width" class="num-input" data-field="width" data-testid="opt-width" step="1" inputmode="numeric" autocomplete="off">
+            <span class="num-unit">px</span>
+          </label>
+          <label class="num-field" id="field-height" for="opt-height">
+            <span class="num-label">H</span>
+            <input type="number" id="opt-height" class="num-input" data-field="height" data-testid="opt-height" step="1" inputmode="numeric" autocomplete="off">
+            <span class="num-unit">px</span>
+          </label>
+        </div>
+
+        <span class="settings-sep" aria-hidden="true"></span>
+
+        <div class="slider-field" data-opt="scale">
+          <div class="slider-head">
+            <label class="field-label" for="opt-scale-range">Размер</label>
+            <span class="slider-value">
+              <input type="number" id="opt-scale-num" class="num-mini" data-opt="scale-num" data-testid="opt-scale-num" min="50" max="200" step="1" inputmode="numeric" autocomplete="off" aria-label="Размер в процентах">
+              <span class="num-unit">%</span>
+            </span>
+          </div>
+          <input type="range" id="opt-scale-range" class="range" data-opt="scale-range" data-testid="opt-scale-range" min="50" max="200" step="1" value="100" aria-label="Размер (50–200%)">
+        </div>
+
+        <span class="settings-sep" aria-hidden="true"></span>
+
+        <div class="slider-field" data-opt="opacity">
+          <div class="slider-head">
+            <label class="field-label" for="opt-opacity-range" title="Непрозрачность: 100% — элемент полностью видимый, 20% — сильно прозрачный">Прозрачность</label>
+            <span class="slider-value">
+              <input type="number" id="opt-opacity-num" class="num-mini" data-opt="opacity-num" data-testid="opt-opacity-num" min="20" max="100" step="1" inputmode="numeric" autocomplete="off" aria-label="Прозрачность в процентах">
+              <span class="num-unit">%</span>
+            </span>
+          </div>
+          <input type="range" id="opt-opacity-range" class="range" data-opt="opacity-range" data-testid="opt-opacity-range" min="20" max="100" step="1" value="100" aria-label="Прозрачность (20–100%)">
+        </div>
+
+        <span class="settings-sep" aria-hidden="true"></span>
+
+        <div class="color-field">
+          <span class="field-label">Цвет</span>
+          <div class="color-line">
+            <input type="color" id="opt-color" class="color-input" data-testid="opt-color" value="#a855f7" aria-label="Цвет элемента">
+            <input type="text" id="opt-color-hex" class="hex-input" data-testid="opt-color-hex" value="#a855f7" maxlength="7" spellcheck="false" autocomplete="off" aria-label="HEX-цвет">
+            <span class="color-state" id="opt-color-state" data-custom="false" title="Цвет по умолчанию">по умолчанию</span>
+            <button type="button" class="ghost-btn color-reset" id="opt-color-reset" title="Вернуть цвет по умолчанию">Сбросить цвет</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
   <script src="editor.js"></script>
 </body>

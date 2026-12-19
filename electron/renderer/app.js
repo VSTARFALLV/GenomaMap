@@ -15,6 +15,7 @@
     ["toggle_visible", "Показать / скрыть"],
     ["toggle_interactive", "Режим просмотра"],
   ["big_map", "Меню"],
+    ["accept_teleport", "Принять телепорт"],
     ["zoom_in", "Приблизить"],
     ["zoom_out", "Отдалить"],
     ["follow", "Слежение за игроком"],
@@ -72,7 +73,7 @@
     hotkeys: {
       toggle_visible: "F8", toggle_interactive: "F9", zoom_in: "+",
       zoom_out: "-", follow: "F1",
-      settings: "VK:45", big_map: "M", quit: "F12",
+      settings: "VK:45", big_map: "M", accept_teleport: "Y", quit: "F12",
     },
     map_status: "Карта выключена",
     version: "1.12",
