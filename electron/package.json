@@ -1,7 +1,7 @@
 {
   "name": "genomamap-launcher",
   "productName": "GenomaMap",
-  "version": "2.23.7-beta.1",
+  "version": "2.23.8-beta.1",
   "private": true,
   "description": "GenomaMap launcher and overlay UI",
   "main": "main.js",
@@ -53,7 +53,7 @@
       "icon": "../icon.ico"
     },
     "portable": {
-      "artifactName": "GenomaMap-2.23.7-beta.1-win64.exe",
+      "artifactName": "GenomaMap-2.23.8-beta.1-win64.exe",
       "requestExecutionLevel": "user"
     }
   }
