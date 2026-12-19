@@ -503,8 +503,10 @@ DEFAULTS: dict = {
         "zoom_in": "+",
         "zoom_out": "-",
         "follow": "F1",
-    "settings": "VK:45",
+        "settings": "VK:45",
         "big_map": "M",
+        # принять входящий телепорт (отклонение хоткеем не предусмотрено)
+        "accept_teleport": "Y",
         "quit": "F12",
     },
     # Калибровка карты: fx = ax + bx * wx,  fy = ay + by * wy
@@ -3054,6 +3056,21 @@ class MinimapBackend:
                     request = None
             return request
 
+    def _hotkey_accept_teleport(self) -> None:
+        """Y: принять входящий телепорт, если запрос ещё актуален.
+
+        Действие always: работает и в игре, и в меню/лаунчере. Если запроса
+        нет, он истёк или ответ уже отправляется — молча ничего не делаем.
+        Отклонение хоткеем не предусмотрено.
+        """
+        request = self._teleport_request_state()
+        if not request:
+            return
+        with self._teleport_req_lock:
+            if self._teleport_respond_running:
+                return
+        self.respond_teleport(request.get("id"), True)
+
     def _teleport_action_state(self) -> dict:
         with self._teleport_req_lock:
             action = dict(self._teleport_action)
@@ -3448,6 +3465,7 @@ class MinimapBackend:
             "editor": {"open": bool(self._editor_open)},
             "map": {
                 "visible": bool(self._map_visible),
+                "minimap_disabled": bool(self.ui.get("disable_minimap")),
                 "base_url": normalize_genoma_base(
                     (self.cfg.data.get("live") or {}).get("base_url")),
                 "x": int(map_x),
@@ -3486,6 +3504,7 @@ class MinimapBackend:
             },
             "hud": {
                 "visible": bool(self._hud_visible),
+                "enabled": bool(hud.get("enabled")),
                 "x": int(hud_x),
                 "y": int(hud_y),
                 "width": max(HUD_MIN_WIDTH, min(
@@ -3499,6 +3518,7 @@ class MinimapBackend:
             },
             "killfeed": {
                 "visible": bool(self._killfeed_visible()),
+                "enabled": bool(kf.get("enabled")),
                 "x": int(kf_x),
                 "y": int(kf_y),
                 "width": max(KF_MIN_WIDTH, min(
@@ -3515,6 +3535,7 @@ class MinimapBackend:
             "game_only": bool(self.ui.get("game_only")),
             "game_active": bool(self._game_active()),
             "server_online": bool(self._server_online),
+            "teleport_hotkey": str(hotkeys.get("accept_teleport") or ""),
             "teleport_request": self._teleport_request_state(),
             "teleport_action": self._teleport_action_state(),
         }
@@ -3554,6 +3575,16 @@ class MinimapBackend:
             return
         self._editor_open = value
         if value:
+            # Из меню (большой карты) редактор открывается только после
+            # закрытия big-режима: иначе он унаследует полноэкранные размеры
+            # и big_map=true, а после «Готово» меню останется висеть.
+            if self._big_mode:
+                self._close_big_map_for_editor()
+            # редактор работает с обычной картой, без старого F9-режима правки
+            self._edit_mode = False
+            # редактор — источник истины по геометрии: защитная блокировка от
+            # недавнего закрытия меню не должна глотать его drag/resize
+            self._geom_lock_until = 0.0
             # редактору нужна видимая карта, лаунчер только мешает
             if not self.map_started:
                 self.map_started = True
@@ -3569,6 +3600,42 @@ class MinimapBackend:
         self._write_launcher_state()
         self._write_launcher_preview()
         self._dbg(f"editor {'opened' if value else 'closed'}")
+
+    def _close_big_map_for_editor(self) -> None:
+        """Закрыть большую карту (меню) перед открытием GUI-редактора.
+
+        Возвращает сохранённые обычные размер/позицию из _big_saved и кладёт
+        их обратно в config (big-геометрия в конфиг не попадает никогда).
+        """
+        saved = self._big_saved
+        self._big_mode = False
+        self._big_pos = None
+        self._big_saved = None
+        self._edit_mode = False
+        side: Optional[int] = None
+        x: Optional[int] = None
+        y: Optional[int] = None
+        if isinstance(saved, (tuple, list)) and len(saved) == 3:
+            try:
+                side, x, y = int(saved[0]), int(saved[1]), int(saved[2])
+            except (TypeError, ValueError):
+                side = x = y = None
+        if side is None or x is None or y is None:
+            # битое/отсутствующее сохранение: обычная геометрия из config
+            self.size = max(MAP_MIN_SIZE, min(
+                MAP_MAX_SIZE, _as_int(self.cfg.data.get("size"), self.size)))
+            x, y = self._map_pos()
+        else:
+            self.size = max(MAP_MIN_SIZE, min(MAP_MAX_SIZE, side))
+            height = self._win_height()
+            _left, top, _right, bottom = work_area()
+            y = min(int(y), max(int(top), int(bottom) - height))
+            x = int(x)
+        x, y = self._clamp_map(x, y, self.size)
+        self.cfg.data["size"] = int(self.size)
+        self.cfg.data["x"] = int(x)
+        self.cfg.data["y"] = int(y)
+        self.cfg.save()
 
     def open_settings(self, splash: bool = False) -> None:
         """Показать лаунчер (Tk-лаунчера больше нет — его рисует Electron)."""
@@ -4365,6 +4432,10 @@ class MinimapBackend:
     def toggle_big_map(self) -> None:
         """M — большая интерактивная карта; только при активном окне игры."""
         try:
+            if self._editor_open and not self._big_mode:
+                # GUI-редактор уже владеет экраном: меню поверх него не
+                # открываем, иначе после «Готово» оно останется открытым
+                return
             if (not self._big_mode and not self._game_foreground()
                     and not self._game_process_running()):
                 return
@@ -5156,13 +5227,14 @@ class MinimapBackend:
             "follow": self.toggle_follow,
             "settings": self.toggle_launcher,
             "big_map": self.toggle_big_map,
+            "accept_teleport": self._hotkey_accept_teleport,
             "quit": self.quit,
         }
-        # «Показать/скрыть», лаунчер и выход работают всегда. Зум/фоллоу/
-        # большая карта/режим правки — когда оверлей виден (или открыт лаунчер/
-        # редактор), а не только когда фокус в окне игры: детект игры может
-        # не сработать, а зум должен работать и вне игры.
-        always = {"settings", "quit", "toggle_visible"}
+        # «Показать/скрыть», лаунчер, принятие телепорта и выход работают
+        # всегда. Зум/фоллоу/большая карта/режим правки — когда оверлей виден
+        # (или открыт лаунчер/редактор), а не только когда фокус в окне игры:
+        # детект игры может не сработать, а зум должен работать и вне игры.
+        always = {"settings", "quit", "toggle_visible", "accept_teleport"}
         contextual = {"toggle_interactive", "zoom_in", "zoom_out", "follow",
                       "big_map"}
         overlay_visible = bool(self._map_visible or self._launcher_visible
