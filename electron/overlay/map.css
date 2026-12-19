@@ -136,8 +136,8 @@ body.editor-disabled .stats-slot {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 10px 5px;
-  border-radius: 999px;
+  padding: 16px 10px 5px;
+  border-radius: 16px;
   background: rgba(10, 8, 17, 0.8);
   border: 1px solid rgba(146, 102, 208, 0.45);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
@@ -152,8 +152,43 @@ body.editor-disabled .stats-slot {
   display: none !important;
 }
 
+.heat-bar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.heat-ticks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 2px);
+  height: 11px;
+  pointer-events: none;
+}
+
+.heat-tick {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 11px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+.heat-tick-1 { color: #58b8ff; }
+.heat-tick-2 { color: #5be8cf; }
+.heat-tick-4 { color: #ffd45e; }
+.heat-tick-8 { color: #ff6b6b; transform: translateX(-100%); }
+
 .heat-legend-bar {
-  width: 92px;
+  width: 120px;
   height: 6px;
   border-radius: 3px;
   background: linear-gradient(90deg,

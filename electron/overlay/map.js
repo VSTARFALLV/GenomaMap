@@ -972,10 +972,11 @@
   }
 
   // Heavy drawing happens ONLY when the cell set changes: compact radial blobs
-  // with additive ('lighter') blending, then a light two-pass blur onto the
-  // cached visible canvas. The blobs are kept tight (≈3% of the map radius,
-  // only 1–3 px blur at 1024px) so individual cells stay accurate instead of
-  // melting into one broad cloud. No numbers or counts are ever drawn.
+  // colored by weight, composited with normal source-over (NOT additive), so a
+  // bright red core stays a strong saturated red and blue/cyan areas just glow
+  // instead of all channels adding up to white. Cells are painted from the
+  // weakest to the strongest so hot cores sit on top; two light blur passes
+  // keep edges soft while staying precise. No numbers are drawn on the canvas.
   function renderHeatmapCache(cells) {
     const canvas = el.heatmap;
     if (!canvas) return;
@@ -990,20 +991,25 @@
     if (!raw || !ctx) return;
     raw.clearRect(0, 0, res, res);
     raw.save();
-    raw.globalCompositeOperation = 'lighter';
+    raw.globalCompositeOperation = 'source-over';
     const baseR = res * 0.028;
-    for (let i = 0; i < cells.length; i += 1) {
-      const cell = cells[i];
+    // Weak (blue) blobs first, hot (red) blobs last so strong red cores are
+    // never overwritten by weaker neighbours.
+    const ordered = cells.slice().sort((a, b) => (Number(a[2]) || 0) - (Number(b[2]) || 0));
+    for (let i = 0; i < ordered.length; i += 1) {
+      const cell = ordered[i];
       const fx = clamp(Number(cell[0]) || 0, 0, 1);
       const fy = clamp(Number(cell[1]) || 0, 0, 1);
       const w = clamp(Number(cell[2]) || 0, 0, 1);
       const color = heatColorAt(w);
       const cx = fx * res;
       const cy = fy * res;
-      // Tight blobs: peak cells are slightly larger and much brighter, low
-      // weights keep enough alpha for blue/cyan dots to stay readable.
+      // Tight blobs: stronger cells are slightly larger and brighter; low
+      // weights keep enough alpha for blue/cyan dots to stay readable. The
+      // brightness slider raises the alpha of all blobs (clamped below 1), so
+      // blue areas glow more without clipping red to white.
       const radius = baseR * (0.9 + 0.5 * Math.pow(w, 0.75));
-      const alpha = Math.min(1, (0.13 + 0.12 * w + 0.30 * Math.pow(w, 3)) * (heatBrightness / 100));
+      const alpha = Math.min(0.96, (0.12 + 0.14 * w + 0.40 * Math.pow(w, 3)) * (heatBrightness / 100));
       const rgb = color[0] + ', ' + color[1] + ', ' + color[2];
       const grad = raw.createRadialGradient(cx, cy, 0, cx, cy, radius);
       grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
@@ -1023,15 +1029,16 @@
     }
     ctx.clearRect(0, 0, res, res);
     // Pass 1: only a light blur — enough to soften the dot edge, not to smear
-    // neighbouring cells together.
+    // neighbouring cells together. Source-over keeps every hue pure.
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = 'source-over';
     ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.0025)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);
     ctx.restore();
-    // Pass 2: almost no blur, keeps the hot cores vivid and precise.
+    // Pass 2: almost no blur, reinforces the cores and makes bright blue/cyan
+    // areas glow — still source-over, so colours never turn white.
     ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = Math.min(1, 0.45 * Math.sqrt(heatBrightness / 100));
     ctx.filter = 'blur(' + Math.max(1, Math.round(res * 0.001)) + 'px)';
     ctx.drawImage(heatRawCanvas, 0, 0);

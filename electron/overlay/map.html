@@ -156,9 +156,17 @@
           <div id="empty" class="empty">Карта не загружена</div>
           <div id="edit-chip" class="edit-chip">ПРОСМОТР · F9 — выйти</div>
           <div id="map-hint" class="map-hint" hidden>Нажмите на союзника для телепортации</div>
-          <div id="heat-legend" class="heat-legend" hidden>
+          <div id="heat-legend" class="heat-legend" hidden title="Примерно игроков в зоне: 1, 2, 4, 8">
             <span class="heat-legend-label">Мало</span>
-            <span class="heat-legend-bar"></span>
+            <span class="heat-bar-wrap">
+              <span class="heat-ticks" aria-hidden="true">
+                <span class="heat-tick heat-tick-1" style="left:12.5%">1</span>
+                <span class="heat-tick heat-tick-2" style="left:25%">2</span>
+                <span class="heat-tick heat-tick-4" style="left:50%">4</span>
+                <span class="heat-tick heat-tick-8" style="left:100%">8</span>
+              </span>
+              <span class="heat-legend-bar"></span>
+            </span>
             <span class="heat-legend-label">Много</span>
             <span class="heat-legend-sep" aria-hidden="true"></span>
             <label class="heat-bright" title="Яркость тепловой карты">

@@ -482,6 +482,9 @@ HEATMAP_REFRESH_SECONDS = 45.0
 HEATMAP_RETRY_SECONDS = 30.0
 HEATMAP_MIN_REFRESH_SECONDS = 30.0
 HEATMAP_MAX_REFRESH_SECONDS = 120.0
+# Шкала для оверлея: w = n / 8. Так цвета и легенда «1 / 2 / 4 / 8»
+# соответствуют примерно 1, 2, 4 и 8 игрокам в ячейке (8+ — красный).
+HEATMAP_MAX_PEOPLE = 8.0
 # Короткие тексты для оверлея: без чисел/кодов/деталей сети.
 HEATMAP_ERROR_AUTH = "Нужно войти в Steam"
 HEATMAP_ERROR_NET = "Сервер не ответил"
@@ -958,7 +961,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.10-beta.1"
+APP_VERSION = "2.23.11-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -4960,8 +4963,9 @@ class MinimapBackend:
         """cells [{x,y,n}] (мировые координаты) -> [[fx,fy,w], ...].
 
         fx/fy — доли карты через _world_to_frac (та же калибровка, что у
-        игроков), клампятся в 0..1; w = n/peak в 0..1 (если peak<=0 —
-        максимум n в ответе). Ячейки с неизвестными/битыми координатами
+        игроков), клампятся в 0..1; w = n / 8 в 0..1 — абсолютная шкала
+        «примерно игроков»: 1 -> синий, 2 -> бирюзовый, 4 -> жёлто-оранжевый,
+        8+ -> красный. Ячейки с неизвестными/битыми координатами
         пропускаются. Формат компактный: [fx, fy, w].
         """
         raw_cells = payload.get("cells")
@@ -4992,11 +4996,9 @@ class MinimapBackend:
                 max_n = weight_n
         if not parsed:
             return []
-        denom = peak if (peak is not None and peak > 0.0) else max_n
         out: List[List[float]] = []
         for fx, fy, weight_n in parsed:
-            weight = (weight_n / denom) if denom > 0.0 else 0.0
-            weight = min(max(weight, 0.0), 1.0)
+            weight = min(max(weight_n / HEATMAP_MAX_PEOPLE, 0.0), 1.0)
             out.append([round(fx, 5), round(fy, 5), round(weight, 5)])
         return out
 
