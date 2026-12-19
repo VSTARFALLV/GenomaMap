@@ -265,6 +265,48 @@ def is_game_exe(name: str) -> bool:
     return "theisleclient" in name or ("theisle" in name and "shipping" in name)
 
 
+def find_game_window() -> int:
+    """hwnd видимого верхнего окна игры (0 — не найдено).
+
+    Нужен, чтобы вернуть фокус игре после закрытия меню: процесс игры мог
+    сменить foreground на оверлей, а при game_only миникарта снова появится
+    только когда игра опять станет foreground. Перебираем видимые top-level
+    окна и сверяем имя exe их процесса с is_game_exe().
+    """
+    if sys.platform != "win32":
+        return 0
+    try:
+        user32 = ctypes.windll.user32
+        callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        titled: List[int] = []
+        untitled: List[int] = []
+
+        def callback(hwnd: int, _lparam: int) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wt.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if not pid.value or not is_game_exe(
+                        process_exe_name(int(pid.value))):
+                    return True
+                if user32.GetWindowTextLengthW(hwnd) > 0:
+                    titled.append(int(hwnd))
+                else:
+                    untitled.append(int(hwnd))
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(callback_type(callback), 0)
+        # окно с заголовком надёжнее безымянного служебного окна процесса
+        if titled:
+            return titled[0]
+        return untitled[0] if untitled else 0
+    except Exception:
+        return 0
+
+
 def key_down(vk: int) -> bool:
     return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
 
@@ -395,6 +437,18 @@ def _as_float(value: object, default: float) -> float:
         return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
+
+
+# Цель стопа роста по умолчанию (старая 88 убрана: такие конфиги -> 99).
+GROWTH_STOP_DEFAULT_TARGET = 99
+
+
+def _normalize_growth_target(value: object) -> int:
+    """Цель стопа роста: 1..100; нет/битое -> 99; убранная 88 -> 99."""
+    target = _as_int(value, GROWTH_STOP_DEFAULT_TARGET)
+    if target == 88:
+        target = GROWTH_STOP_DEFAULT_TARGET
+    return max(1, min(100, target))
 
 
 def _write_json_atomic(path: str, payload: object) -> None:
@@ -585,7 +639,7 @@ DEFAULTS: dict = {
     "colors": dict(DEFAULT_COLORS),
     "markers": {},           # "gateway.png": {"fx": 0.5, "fy": 0.5, "wx":.., "wy":..}
     # стоп роста (клиентский таргет: Genoma умеет только pause on/off)
-    "growth_stop": {"target": 88, "enabled": False},
+    "growth_stop": {"target": GROWTH_STOP_DEFAULT_TARGET, "enabled": False},
 }
 
 
@@ -701,7 +755,9 @@ def _migrate_config(raw: dict) -> dict:
     raw_growth = raw.get("growth_stop")
     if not isinstance(raw_growth, dict):
         raw_growth = {}
-    growth_target = max(1, min(100, _as_int(raw_growth.get("target"), 88)))
+    # 88 — старая цель по умолчанию, она убрана: такие конфиги переезжают
+    # на 99. Остальные валидные значения (50/75/100/...) сохраняем.
+    growth_target = _normalize_growth_target(raw_growth.get("target"))
     data["growth_stop"] = {
         "target": growth_target,
         "enabled": bool(raw_growth.get("enabled", False)),
@@ -1125,9 +1181,11 @@ class MinimapBackend:
         self._hide_at: Optional[float] = None
         self._game_check_at = 0.0
         self._big_saved: Optional[Tuple[int, int, int]] = None
+        self._big_prev_hwnd = 0          # foreground до открытия меню
         self._big_mode = False
         self._big_pos: Optional[Tuple[int, int]] = None
         self._focus_worker_running = False
+        self._focus_restore_gen = 0      # отменяет старые попытки вернуть фокус
         self._geom_lock_until = 0.0
         self._quitting = False
         # геометрию материализуем после полей big-map (их использует _map_pos)
@@ -1210,9 +1268,12 @@ class MinimapBackend:
         self._parked_load_running = False
         self._parked_service_at = 0.0
 
-        # стоп роста (клиентский таргет 88% по умолчанию)
+        # стоп роста (клиентский таргет 99% по умолчанию)
         self._growth_lock = threading.Lock()
         self._growth_paused = False
+        # ручная пауза «Стоп роста»: авто-возобновление при current < target
+        # её не снимает; сбрасывается только resume/подтверждением плана
+        self._growth_manual_pause = False
         self._growth_pending = False
         self._growth_action = {"state": "idle", "message": ""}
         self._growth_retry_at = 0.0
@@ -2946,9 +3007,11 @@ class MinimapBackend:
     def _growth_stop_cfg(self) -> dict:
         cfg = self.cfg.data.get("growth_stop")
         if not isinstance(cfg, dict):
-            cfg = {"target": 88, "enabled": False}
+            cfg = {"target": 99, "enabled": False}
             self.cfg.data["growth_stop"] = cfg
-        cfg["target"] = max(1, min(100, _as_int(cfg.get("target"), 88)))
+        # 88 — убранная старая цель по умолчанию: даже если конфиг не прошёл
+        # миграцию, ведём рост к 99, а не к 88.
+        cfg["target"] = _normalize_growth_target(cfg.get("target"))
         cfg["enabled"] = bool(cfg.get("enabled", False))
         return cfg
 
@@ -2975,6 +3038,7 @@ class MinimapBackend:
         with self._growth_lock:
             paused = bool(self._growth_paused)
             pending = bool(self._growth_pending)
+            manual_pause = bool(self._growth_manual_pause)
             action = dict(self._growth_action)
         state = str(action.get("state") or "idle").lower()
         if state not in ("idle", "applying", "done", "error"):
@@ -2985,6 +3049,7 @@ class MinimapBackend:
             "current": self._growth_current(),
             "paused": paused,
             "pending": pending,
+            "manual_pause": manual_pause,
             "action": {"state": state,
                        "message": str(action.get("message") or "")},
         }
@@ -2998,24 +3063,33 @@ class MinimapBackend:
             self._growth_retry_at = 0.0
             self._growth_set_action("idle", "")
         else:
-            cfg["target"] = max(1, min(100, target))
+            cfg["target"] = _normalize_growth_target(target)
             cfg["enabled"] = True
             self._growth_retry_at = 0.0
             self._growth_set_action("idle", "")
+        # Подтверждение плана (или его отключение) снимает ручную паузу:
+        # рост снова идёт к цели и останавливается сам на target.
+        with self._growth_lock:
+            self._growth_manual_pause = False
         self.cfg.save()
         self._dbg(f"growth stop: target={cfg['target']} "
                   f"enabled={cfg['enabled']}")
         self._service_growth_stop(force=True)
         self.render()
 
-    def growth_pause(self, on: bool) -> None:
-        """Немедленно включить/выключить паузу роста через API."""
+    def growth_pause(self, on: bool, manual: bool = False) -> None:
+        """Немедленно включить/выключить паузу роста через API.
+
+        manual=True (кнопка «Стоп роста») — ручная пауза: даже при включённом
+        плане и current < target авто-возобновление её не снимает.
+        Старые вызовы только с on сохраняют прежнюю семантику (manual=False).
+        """
         if self._growth_pending:
             return
         self._growth_retry_at = 0.0
-        self._growth_start_pause(bool(on))
+        self._growth_start_pause(bool(on), bool(manual))
 
-    def _growth_start_pause(self, on: bool) -> None:
+    def _growth_start_pause(self, on: bool, manual: bool = False) -> None:
         with self._growth_lock:
             if self._growth_pending:
                 return
@@ -3024,10 +3098,11 @@ class MinimapBackend:
         self.render()
         live = self.cfg.data.get("live")
         threading.Thread(target=self._growth_pause_worker,
-                         args=(bool(on), dict(live or {})),
+                         args=(bool(on), dict(live or {}), bool(manual)),
                          name="growth-pause", daemon=True).start()
 
-    def _growth_pause_worker(self, on: bool, live: dict) -> None:
+    def _growth_pause_worker(self, on: bool, live: dict,
+                             manual: bool = False) -> None:
         base = str(live.get("base_url")
                    or GENOMA_BASE_LEGACY).rstrip("/")
         headers = self._live_headers(base, live)
@@ -3049,6 +3124,10 @@ class MinimapBackend:
             self._growth_pending = False
             if ok:
                 self._growth_paused = bool(on)
+                if on and manual:
+                    self._growth_manual_pause = True
+                elif not on:
+                    self._growth_manual_pause = False
                 self._growth_retry_at = 0.0
                 if on:
                     current = self._growth_current()
@@ -3074,6 +3153,7 @@ class MinimapBackend:
             if self._growth_pending:
                 return
             paused = bool(self._growth_paused)
+            manual_pause = bool(self._growth_manual_pause)
         now = time.monotonic()
         if not force and now < self._growth_retry_at:
             return
@@ -3084,7 +3164,8 @@ class MinimapBackend:
         target = int(cfg["target"])
         if current >= target and not paused:
             self._growth_start_pause(True)
-        elif current < target and paused:
+        elif current < target and paused and not manual_pause:
+            # ручную паузу («Стоп роста») авто-возобновление не снимает
             self._growth_start_pause(False)
 
     # -- входящие телепорт-запросы ----------------------------------------- #
@@ -3674,6 +3755,11 @@ class MinimapBackend:
         self._big_mode = False
         self._big_pos = None
         self._big_saved = None
+        # меню закрыто ради редактора: фокус игре не возвращаем и забываем
+        # сохранённый foreground (плюс отменяем возможные старые попытки)
+        self._big_prev_hwnd = 0
+        self._focus_restore_gen = int(
+            getattr(self, "_focus_restore_gen", 0) or 0) + 1
         self._edit_mode = False
         side: Optional[int] = None
         x: Optional[int] = None
@@ -4062,7 +4148,10 @@ class MinimapBackend:
             elif name == "set_growth_stop":
                 self.set_growth_stop(args.get("value"))
             elif name == "growth_pause":
-                self.growth_pause(bool(args.get("on")))
+                # manual=True — ручная пауза «Стоп роста»; старые вызовы
+                # только с on работают как раньше (manual=False)
+                self.growth_pause(bool(args.get("on")),
+                                  bool(args.get("manual", False)))
             elif name == "refresh_growth_stop":
                 self._service_growth_stop(force=True)
                 self.render()
@@ -4532,19 +4621,36 @@ class MinimapBackend:
         self.render()
 
     def toggle_big_map(self) -> None:
-        """M — большая интерактивная карта; только при активном окне игры."""
+        """M — большая интерактивная карта.
+
+        Открыть можно в игре, а также при видимом оверлее/лаунчере: M работает
+        из лаунчера и при видимой карте даже без процесса игры. Обычное
+        закрытие возвращает фокус игре (см. _restore_menu_focus), чтобы при
+        game_only миникарта снова стала активной; закрытие ради редактора
+        фокус не трогает.
+        """
         try:
             if self._editor_open and not self._big_mode:
                 # GUI-редактор уже владеет экраном: меню поверх него не
                 # открываем, иначе после «Готово» оно останется открытым
                 return
             if (not self._big_mode and not self._game_foreground()
-                    and not self._game_process_running()):
+                    and not self._game_process_running()
+                    and not self._launcher_visible
+                    and not self._map_visible
+                    and not self._hud_visible):
                 return
             left, top, right, bottom = work_area()
             if self._big_saved is None:
                 x, y = self._map_pos()
                 self._big_saved = (self.size, x, y)
+                # foreground до открытия меню: если окно игры при закрытии не
+                # найдётся, вернём фокус хотя бы ему (лаунчер/рабочий стол)
+                try:
+                    self._big_prev_hwnd = int(
+                        ctypes.windll.user32.GetForegroundWindow() or 0)
+                except Exception:
+                    self._big_prev_hwnd = 0
                 side = int(min(right - left, bottom - top) * 0.90)
                 self.size = max(240, side)
                 height = self._win_height()
@@ -4583,6 +4689,11 @@ class MinimapBackend:
                 # Electron показывает/ресайзит окно; фокус возвращаем чуть позже,
                 # иначе камера игры продолжает двигаться до клика мышью
                 self._kick_big_map_focus()
+            else:
+                # Обычное закрытие меню (не редактор): вернуть фокус игре,
+                # чтобы она снова стала foreground, получила ввод и при
+                # game_only миникарта вернулась без ожидания hide_delay.
+                self._restore_menu_focus()
         except Exception as exc:
             self._dbg(f"big map fail: {exc}")
 
@@ -4634,6 +4745,61 @@ class MinimapBackend:
             self._dbg("big map focus: giving up")
         finally:
             self._focus_worker_running = False
+
+    # Задержки попыток вернуть фокус игре после обычного закрытия меню (сек).
+    MENU_FOCUS_RESTORE_DELAYS = (0.03, 0.08, 0.15, 0.25, 0.4, 0.6)
+
+    def _restore_menu_focus(self) -> None:
+        """Вернуть фокус окну игры после обычного закрытия меню (не редактор).
+
+        Цель — видимое окно игры (find_game_window), иначе foreground,
+        запомненный до открытия меню. Несколько попыток в фоновом потоке:
+        Electron может прятать окно меню и отдавать фокус не сразу. Поток
+        останавливается, если приложение закрывают, меню снова открыто или
+        начата более новая попытка восстановления.
+        """
+        prev = int(getattr(self, "_big_prev_hwnd", 0) or 0)
+        self._big_prev_hwnd = 0
+        try:
+            target = int(find_game_window() or 0) or prev
+        except Exception:
+            target = prev
+        self._focus_restore_gen = int(
+            getattr(self, "_focus_restore_gen", 0) or 0) + 1
+        gen = self._focus_restore_gen
+        if not target:
+            self._dbg("menu focus restore: no target window")
+            return
+        if sys.platform != "win32":
+            return
+        try:
+            threading.Thread(target=self._restore_menu_focus_worker,
+                             args=(target, gen),
+                             name="menu-focus-restore", daemon=True).start()
+        except Exception as exc:
+            self._dbg(f"menu focus restore: thread start failed: {exc}")
+
+    def _restore_menu_focus_worker(self, target: int, gen: int = 0) -> None:
+        """Фоново сделать target foreground: несколько попыток с паузами."""
+        try:
+            for attempt, delay in enumerate(
+                    self.MENU_FOCUS_RESTORE_DELAYS, start=1):
+                time.sleep(delay)
+                if gen and gen != self._focus_restore_gen:
+                    return  # начата более новая попытка восстановления
+                if self._quitting or self._big_mode:
+                    return  # приложение закрывают или меню снова открыто
+                try:
+                    focused = bool(force_window_foreground(target))
+                except Exception:
+                    focused = False  # сбой одной попытки — пробуем дальше
+                if focused:
+                    self._dbg(f"menu focus restore: ok, try {attempt}")
+                    return
+                self._dbg(f"menu focus restore: failed, try {attempt}")
+            self._dbg("menu focus restore: giving up")
+        except Exception as exc:
+            self._dbg(f"menu focus restore: {exc}")
 
     def _kick_launcher_focus(self) -> None:
         """Отобрать foreground у игры для окна лаунчера (Insert/F10)."""
@@ -5635,9 +5801,14 @@ class MinimapBackend:
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
                 if action == "big_map":
-                    # открыть — только в игре; закрыть по M можно всегда
+                    # открыть можно в игре, из лаунчера или при видимом
+                    # оверлее (карта/HUD) даже без процесса игры; закрыть
+                    # по M можно всегда
                     allowed = (self._big_mode or self._game_foreground()
-                               or self._game_process_running())
+                               or self._game_process_running()
+                               or self._launcher_visible
+                               or self._map_visible
+                               or self._hud_visible)
                 if allowed:
                     try:
                         actions[action]()
@@ -5655,6 +5826,10 @@ class MinimapBackend:
         if self._quitting:
             return
         self._quitting = True
+        # фокус после меню больше не восстанавливаем: приложение выходит
+        self._big_prev_hwnd = 0
+        self._focus_restore_gen = int(
+            getattr(self, "_focus_restore_gen", 0) or 0) + 1
         self._live_stop.set()
         # редактор и режим правки закрываются вместе с приложением
         self._editor_open = False
@@ -5684,6 +5859,9 @@ class MinimapBackend:
     def _shutdown(self) -> None:
         already = self._quitting
         self._quitting = True
+        self._big_prev_hwnd = 0
+        self._focus_restore_gen = int(
+            getattr(self, "_focus_restore_gen", 0) or 0) + 1
         try:
             self._live_stop.set()
         except Exception:
