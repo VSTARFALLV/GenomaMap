@@ -445,7 +445,8 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-CONFIG_VERSION = 7
+# v8: добавлена секция heatmap (тепловая карта, включена по умолчанию).
+CONFIG_VERSION = 8
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -459,7 +460,7 @@ KF_DEFAULT_WIDTH = 320
 KF_MIN_DURATION = 3.0
 KF_MAX_DURATION = 60.0
 KF_MIN_MAX = 1
-KF_MAX_MAX = 8
+KF_MAX_MAX = 20
 KF_SCOPES = ("all", "friends", "me")
 KF_STYLES = ("panel", "clean")
 KF_MODES = ("time", "count")
@@ -473,6 +474,18 @@ COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 GENOMA_BASE_ONLINE = "https://genoma-evrima.online"
 GENOMA_BASE_LEGACY = "https://www.genoma-evrima.ru"
+
+# Тепловая карта (/api/map/heatmap): TTL ответа ~600 с, но координаты игроков
+# меняются быстро, поэтому обновляем чаще — раз в ~45 с. Если сервер прислал
+# nextInSec, уважаем его в разумных пределах (30..120 с), чтобы не долбить API.
+HEATMAP_REFRESH_SECONDS = 45.0
+HEATMAP_RETRY_SECONDS = 30.0
+HEATMAP_MIN_REFRESH_SECONDS = 30.0
+HEATMAP_MAX_REFRESH_SECONDS = 120.0
+# Короткие тексты для оверлея: без чисел/кодов/деталей сети.
+HEATMAP_ERROR_AUTH = "Нужно войти в Steam"
+HEATMAP_ERROR_NET = "Сервер не ответил"
+HEATMAP_ERROR_UNAVAILABLE = "Тепловая карта недоступна"
 
 
 def normalize_genoma_base(value: object) -> str:
@@ -527,6 +540,10 @@ DEFAULTS: dict = {
         "base_url": GENOMA_BASE_LEGACY,
         "interval": 3.0,
     },
+    # тепловая карта активности игроков (рисуется только в меню/большой карте)
+    "heatmap": {
+        "enabled": True,
+    },
     "zoom": 1.0,
     "follow": True,
     "ui": {
@@ -559,7 +576,7 @@ DEFAULTS: dict = {
         "scope": "all",          # all | friends | me
         "mode": "time",          # time — по таймеру; count — только вытеснение
         "duration": 8.0,         # сколько секунд висит одна запись (3..30)
-        "max": 5,                # максимум записей в окне (1..8)
+        "max": 5,                # максимум записей в окне (1..20)
     },
     # акцентные цвета панелей (валидируются как #rrggbb)
     "colors": dict(DEFAULT_COLORS),
@@ -668,6 +685,14 @@ def _migrate_config(raw: dict) -> dict:
     if str(raw_live.get("ua") or "").strip():
         live["ua"] = str(raw_live["ua"]).strip()
     data["live"] = live
+
+    # --- тепловая карта (v8): включена по умолчанию, выбор сохраняем ---
+    raw_heat = raw.get("heatmap")
+    if not isinstance(raw_heat, dict):
+        raw_heat = {}
+    heat_enabled = raw_heat.get("enabled", True)
+    data["heatmap"] = {"enabled": True if heat_enabled is None
+                       else bool(heat_enabled)}
 
     # --- стоп роста: цель клиентская, Genoma умеет только pause on/off ---
     raw_growth = raw.get("growth_stop")
@@ -809,6 +834,11 @@ def _fallback_config(raw: object) -> dict:
                 data["calibration"] = calibration
             if str(raw.get("map") or ""):
                 data["map"] = str(raw["map"])
+            heat = raw.get("heatmap")
+            if isinstance(heat, dict):
+                enabled = heat.get("enabled", True)
+                data["heatmap"]["enabled"] = True if enabled is None \
+                    else bool(enabled)
             live = raw.get("live")
             if isinstance(live, dict):
                 if str(live.get("cookie") or ""):
@@ -1118,6 +1148,20 @@ class MinimapBackend:
         self._vitals_thread_running = False
         self._vitals_ok_at = 0.0        # monotonic последних валидных виталиев
         self._live_service_at = 0.0
+
+        # тепловая карта: фоновый fetch /api/map/heatmap (поток по требованию)
+        # RLock: воркер держит его во время render(), а _heatmap_state()
+        # перечитывает состояние в том же потоке (реентерабельно).
+        self._heat_lock = threading.RLock()
+        self._heat_cells: List[List[float]] = []
+        self._heat_available = False
+        self._heat_loading = False
+        self._heat_error = ""
+        self._heat_at = 0.0             # monotonic последнего завершённого запроса
+        self._heat_next_at = 0.0        # monotonic, когда можно опрашивать снова
+        self._heat_fetch_gen = 0
+        self._heat_logged_error: Optional[str] = None
+        self._heat_service_at = 0.0
 
         # killfeed: пул сырых убийств (новые сверху) + кэш скоупа
         self._kf_lock = threading.Lock()
@@ -3211,8 +3255,14 @@ class MinimapBackend:
         self.render()
 
     def _game_active(self) -> bool:
-        """Игра на переднем плане либо открыт лаунчер (для настройки на лету)."""
-        return bool(self._game_foreground() or self._launcher_visible)
+        """Игра на переднем плане либо открыт наш UI (лаунчер/меню/редактор).
+
+        big_map, GUI-редактор и F9-режим просмотра считаются активностью:
+        иначе при game_only и потере фокуса оверлеем карта/меню скрывались бы
+        сами (фокус уходит к окну меню/оверлея, а игра — уже не foreground).
+        """
+        return bool(self._game_foreground() or self._launcher_visible
+                    or self._big_mode or self._editor_open or self._edit_mode)
 
     # -- killfeed ----------------------------------------------------------- #
 
@@ -3411,7 +3461,10 @@ class MinimapBackend:
 
         ui.disable_minimap скрывает только обычную миникарту: меню (big_map) и
         редактор всегда видят карту, а HUD/килл-фид продолжают работать как
-        при включённой миникарте. После закрытия меню миникарта снова скрыта.
+        при включённой миникарте. F9-режим просмотра (edit) тоже держит карту
+        видимой, пока пользователь двигает/зумит её поверх игры: иначе при
+        game_only карта исчезала бы, как только фокус уходит к оверлею.
+        После закрытия меню миникарта снова скрыта.
         """
         previous = (self._map_visible, self._hud_visible)
         now = time.time()
@@ -3423,8 +3476,9 @@ class MinimapBackend:
             visible = True
             widgets_visible = True
             self._hide_at = None
-        elif self._big_mode:
-            # menu stays visible while it owns the screen (game_only included)
+        elif self._big_mode or self._edit_mode:
+            # меню и F9 view mode остаются видимыми, пока владеют экраном
+            # (game_only включён, фокус у оверлея — карта не прячется)
             visible = True
             widgets_visible = True
             self._hide_at = None
@@ -3497,6 +3551,9 @@ class MinimapBackend:
                 "parked_markers": self._parked_markers_state(),
                 "growth_stop": self._growth_stop_state(),
                 "markers": self._markers_state(),
+                # тепловая карта активности: {enabled, available, loading,
+                # error, cells:[[fx, fy, w], ...]} — рисует только оверлей меню
+                "heatmap": self._heatmap_state(),
                 "stats": self._stats_state(),
                 "show_stats": bool(self.ui.get("show_stats", True)),
                 "position": str(self.ui.get("position", "caption")),
@@ -3580,6 +3637,9 @@ class MinimapBackend:
             # и big_map=true, а после «Готово» меню останется висеть.
             if self._big_mode:
                 self._close_big_map_for_editor()
+            # редактор открывается с обычной карты: «Паркинг» из меню не
+            # должен оставаться активным (на случай, если меню уже закрыто)
+            self._reset_parked_on_menu_close()
             # редактор работает с обычной картой, без старого F9-режима правки
             self._edit_mode = False
             # редактор — источник истины по геометрии: защитная блокировка от
@@ -3636,6 +3696,9 @@ class MinimapBackend:
         self.cfg.data["x"] = int(x)
         self.cfg.data["y"] = int(y)
         self.cfg.save()
+        # Меню закрыто (открывается редактор) — «Паркинг» больше не активен,
+        # миникарта возвращается к обычному режиму с союзниками.
+        self._reset_parked_on_menu_close()
 
     def open_settings(self, splash: bool = False) -> None:
         """Показать лаунчер (Tk-лаунчера больше нет — его рисует Electron)."""
@@ -4007,6 +4070,9 @@ class MinimapBackend:
                 # кнопка «ВЫХОД [M]»: закрыть большую карту, если она открыта
                 if self._big_mode:
                     self.toggle_big_map()
+                else:
+                    # меню уже закрыто, но «Паркинг» мог остаться включённым
+                    self._reset_parked_on_menu_close()
             elif name == "toggle_follow":
                 self.toggle_follow()
             elif name == "zoom_in":
@@ -4108,6 +4174,10 @@ class MinimapBackend:
                     self._apply_colors()
                 else:
                     self._dbg(f"{name} ignored: {args.get('value')!r}")
+            elif name == "set_heatmap_enabled":
+                self.set_heatmap_enabled(bool(args.get("value")))
+            elif name == "refresh_heatmap":
+                self.refresh_heatmap()
             elif name == "set_hotkey":
                 key = str(args.get("key") or "")
                 if key:
@@ -4223,6 +4293,35 @@ class MinimapBackend:
         self.cfg.save()
         self.render()
         self._write_launcher_state()
+
+    def set_heatmap_enabled(self, value: bool) -> None:
+        """Включить/выключить тепловую карту (config.heatmap.enabled).
+
+        Включение сразу запускает fetch (если есть cookie), выключение — нет:
+        in-flight ответ отбрасывается, кэш и state очищаются, чтобы оверлей
+        не рисовал устаревшие пятна. Настройка сохраняется в config.json.
+        """
+        value = bool(value)
+        self._heatmap_cfg()["enabled"] = value
+        self.cfg.save()
+        self._dbg(f"heatmap: {'on' if value else 'off'}")
+        if value:
+            self._service_heatmap(force=True)
+        else:
+            self._reset_heatmap_state()
+        self.render()
+        self._write_launcher_state()
+
+    def refresh_heatmap(self) -> None:
+        """Принудительно обновить тепловую карту (команда refresh_heatmap)."""
+        if not self._heatmap_cfg().get("enabled"):
+            return
+        with self._heat_lock:
+            if self._heat_loading:
+                return  # текущий запрос сам обновит state
+            self._heat_next_at = 0.0
+        self._service_heatmap(force=True)
+        self.render()
 
     def _start_map(self) -> None:
         self.map_started = True
@@ -4471,6 +4570,9 @@ class MinimapBackend:
                 self.cfg.data["x"] = x
                 self.cfg.data["y"] = y
                 self.cfg.save()
+                # Закрытие меню сбрасывает «Паркинг»: иначе миникарта осталась
+                # бы без союзников и с белыми метками сохранённых дино.
+                self._reset_parked_on_menu_close()
             self._update_visibility()
             self.render()
             self._write_launcher_state()
@@ -4480,6 +4582,16 @@ class MinimapBackend:
                 self._kick_big_map_focus()
         except Exception as exc:
             self._dbg(f"big map fail: {exc}")
+
+    def _reset_parked_on_menu_close(self) -> None:
+        """Вернуть обычный режим миникарты при закрытии меню/большой карты.
+
+        Вызывается только из путей закрытия меню (toggle_big_map closing,
+        close_big_map, _close_big_map_for_editor). set_parked_mode(False) не
+        открывает меню обратно и не трогает _big_mode — рекурсии нет.
+        """
+        if getattr(self, "_parked_mode", False):
+            self.set_parked_mode(False)
 
     def _kick_big_map_focus(self) -> None:
         """Запустить фоновую попытку сделать окно большой карты foreground."""
@@ -4591,6 +4703,9 @@ class MinimapBackend:
         generation = self._live_gen
         self._spawn_live_threads(live, generation)
         self._start_killfeed()
+        # тепловая карта не зависит от map_started/меню: тянем сразу, как
+        # только есть cookie (при включённой настройке)
+        self._service_heatmap(force=True)
 
     def _spawn_live_threads(self, live: dict, generation: int) -> None:
         """Запустить недостающие live/vitals-потоки (флаги против дублей)."""
@@ -4626,6 +4741,9 @@ class MinimapBackend:
             self._live_stop.set()
         except Exception:
             pass
+        # другой cookie/сервер: старые cells тепловой карты невалидны, а
+        # in-flight ответ должен быть отброшен
+        self._reset_heatmap_state()
         # новый cookie может быть другим аккаунтом: сбрасываем кэш скоупа
         self._kf_thread_running = False
         with self._kf_lock:
@@ -4693,6 +4811,20 @@ class MinimapBackend:
         finally:
             self._vitals_thread_running = False
 
+    # Опрос /api/map/players: 1.2–1.5 с. Настройка live.interval (по умолчанию
+    # 3.0 с) больше не растягивает опрос карты: фронтенд интерполирует позиции
+    # между тиками, поэтому бэкенд отдаёт свежие координаты не реже ~1.5 с.
+    # Остальные циклы не меняются (виталии 2 с, сервер 6 с, киллфид 1.5 с).
+    LIVE_PLAYERS_MIN_SECONDS = 1.2
+    LIVE_PLAYERS_MAX_SECONDS = 1.5
+
+    @classmethod
+    def _live_poll_interval(cls, live: dict) -> float:
+        """Интервал опроса игроков: max(1.2, min(configured, 1.5))."""
+        configured = _as_float(live.get("interval"), 3.0)
+        return max(cls.LIVE_PLAYERS_MIN_SECONDS,
+                   min(configured, cls.LIVE_PLAYERS_MAX_SECONDS))
+
     def _live_loop(self, live: dict, generation: int = 0) -> None:
         stop = self._live_stop
         base = str(live.get("base_url")
@@ -4703,7 +4835,7 @@ class MinimapBackend:
             "Referer": base + "/map.html",
             "Cookie": str(live.get("cookie") or ""),
         }
-        interval = max(1.2, _as_float(live.get("interval"), 2.0) or 2.0)
+        interval = self._live_poll_interval(live)
         authed = False
         last_me_check = 0.0
         try:
@@ -4757,6 +4889,252 @@ class MinimapBackend:
         with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw.strip() else {}
+
+    # -- тепловая карта: опрос /api/map/heatmap ----------------------------- #
+
+    def _heatmap_cfg(self) -> dict:
+        """Настройки тепловой карты (config v8): enabled, по умолчанию True."""
+        cfg = self.cfg.data.get("heatmap")
+        if not isinstance(cfg, dict):
+            cfg = {}
+            self.cfg.data["heatmap"] = cfg
+        value = cfg.get("enabled", True)
+        cfg["enabled"] = True if value is None else bool(value)
+        return cfg
+
+    def _live_cookie(self) -> str:
+        """Cookie Genoma из live-секции (без него API отвечает 401)."""
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            return ""
+        return str(live.get("cookie") or "").strip()
+
+    def _heatmap_state(self) -> dict:
+        """Секция map.heatmap для overlay_state.json.
+
+        enabled — пользовательская настройка; cells отдаём только когда данные
+        реально доступны (available), иначе [] — оверлей не рисует устаревшее.
+        error — короткая строка по-русски без чисел/кодов.
+        """
+        enabled = bool(self._heatmap_cfg().get("enabled"))
+        with self._heat_lock:
+            available = bool(self._heat_available)
+            loading = bool(self._heat_loading)
+            error = str(self._heat_error or "")
+            cells = [list(cell) for cell in self._heat_cells] if available else []
+        if not enabled:
+            return {"enabled": False, "available": False, "loading": False,
+                    "error": "", "cells": []}
+        if not available and not loading and not error \
+                and not self._live_cookie():
+            # до первого тика/запроса без входа сразу показываем причину
+            error = HEATMAP_ERROR_AUTH
+        return {
+            "enabled": True,
+            "available": available,
+            "loading": loading,
+            "error": "" if available else error,
+            "cells": cells if available else [],
+        }
+
+    @staticmethod
+    def _heat_num(value: object) -> Optional[float]:
+        """Конечное число из int/float/строки; bool/NaN/inf/мусор -> None."""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            number = float(value)
+        else:
+            text = str(value).strip().replace(",", ".")
+            if not text:
+                return None
+            try:
+                number = float(text)
+            except (TypeError, ValueError):
+                return None
+        if not math.isfinite(number):
+            return None
+        return number
+
+    def _heatmap_cells(self, payload: dict) -> List[List[float]]:
+        """cells [{x,y,n}] (мировые координаты) -> [[fx,fy,w], ...].
+
+        fx/fy — доли карты через _world_to_frac (та же калибровка, что у
+        игроков), клампятся в 0..1; w = n/peak в 0..1 (если peak<=0 —
+        максимум n в ответе). Ячейки с неизвестными/битыми координатами
+        пропускаются. Формат компактный: [fx, fy, w].
+        """
+        raw_cells = payload.get("cells")
+        if not isinstance(raw_cells, list):
+            return []
+        peak = self._heat_num(payload.get("peak"))
+        parsed: List[Tuple[float, float, float]] = []
+        max_n = 0.0
+        for item in raw_cells:
+            if not isinstance(item, dict):
+                continue
+            wx = self._heat_num(item.get("x"))
+            wy = self._heat_num(item.get("y"))
+            weight_n = self._heat_num(item.get("n"))
+            if wx is None or wy is None or weight_n is None:
+                continue
+            frac = self._world_to_frac(wx, wy)
+            if not frac or len(frac) != 2:
+                continue
+            fx, fy = float(frac[0]), float(frac[1])
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                continue
+            fx = min(max(fx, 0.0), 1.0)
+            fy = min(max(fy, 0.0), 1.0)
+            weight_n = max(weight_n, 0.0)
+            parsed.append((fx, fy, weight_n))
+            if weight_n > max_n:
+                max_n = weight_n
+        if not parsed:
+            return []
+        denom = peak if (peak is not None and peak > 0.0) else max_n
+        out: List[List[float]] = []
+        for fx, fy, weight_n in parsed:
+            weight = (weight_n / denom) if denom > 0.0 else 0.0
+            weight = min(max(weight, 0.0), 1.0)
+            out.append([round(fx, 5), round(fy, 5), round(weight, 5)])
+        return out
+
+    @staticmethod
+    def _heatmap_refresh_delay(payload: object) -> float:
+        """Пауза до следующего опроса: ~45 с; nextInSec сервера — в 30..120 с."""
+        delay = HEATMAP_REFRESH_SECONDS
+        if isinstance(payload, dict):
+            nxt = MinimapBackend._heat_num(payload.get("nextInSec"))
+            if nxt is not None:
+                delay = min(max(nxt, HEATMAP_MIN_REFRESH_SECONDS),
+                            HEATMAP_MAX_REFRESH_SECONDS)
+        return delay
+
+    def _reset_heatmap_state(self) -> None:
+        """Сбросить кэш/state тепловой карты и отбросить in-flight запрос."""
+        with self._heat_lock:
+            self._heat_fetch_gen += 1
+            self._heat_loading = False
+            self._heat_available = False
+            self._heat_error = ""
+            self._heat_cells = []
+            self._heat_next_at = 0.0
+            self._heat_logged_error = None
+
+    def _service_heatmap(self, force: bool = False) -> None:
+        """Запустить фоновую загрузку /api/map/heatmap, если пора.
+
+        Только при heatmap.enabled и наличии cookie; при выключенной карте
+        или без входа сеть не дёргаем. Повторный запрос — не чаще, чем раз в
+        _heat_next_at (обычно ~45 с после ответа), force=True — сразу
+        (включение тумблера, refresh_heatmap, старт/смена cookie).
+        """
+        if self._quitting:
+            return
+        if not self._heatmap_cfg().get("enabled"):
+            return
+        if not self._live_cookie():
+            # Без cookie сервер всё равно ответит 401 — показываем причину
+            # сразу и не тратим запросы; in-flight ответ отбрасываем.
+            with self._heat_lock:
+                self._heat_fetch_gen += 1
+                self._heat_loading = False
+                self._heat_available = False
+                self._heat_cells = []
+                self._heat_error = HEATMAP_ERROR_AUTH
+                self._heat_next_at = 0.0
+            return
+        now = time.monotonic()
+        with self._heat_lock:
+            if self._heat_loading:
+                return
+            if not force and now < self._heat_next_at:
+                return
+            self._heat_loading = True
+            self._heat_fetch_gen += 1
+            generation = self._heat_fetch_gen
+        live = self.cfg.data.get("live")
+        try:
+            threading.Thread(target=self._heatmap_worker,
+                             args=(dict(live or {}), generation),
+                             name="heatmap-fetch", daemon=True).start()
+        except Exception as exc:
+            # Поток не стартовал — снимаем loading, чтобы тик попробовал снова.
+            with self._heat_lock:
+                if generation == self._heat_fetch_gen:
+                    self._heat_loading = False
+                    self._heat_available = False
+                    self._heat_error = HEATMAP_ERROR_NET
+                    self._heat_next_at = time.monotonic() + HEATMAP_RETRY_SECONDS
+            self._dbg(f"heatmap: thread start failed: {exc}")
+
+    def _heatmap_worker(self, live: dict, generation: int) -> None:
+        """GET /api/map/heatmap -> нормализованные cells или короткая ошибка."""
+        base = str(live.get("base_url")
+                   or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        cells: Optional[List[List[float]]] = None
+        error = ""
+        delay = HEATMAP_REFRESH_SECONDS
+        payload: object = None
+        try:
+            payload = self._http_json(base + "/api/map/heatmap", headers)
+        except urllib.error.HTTPError as exc:
+            error = HEATMAP_ERROR_AUTH if exc.code in (401, 403) \
+                else HEATMAP_ERROR_UNAVAILABLE
+        except Exception:
+            error = HEATMAP_ERROR_NET
+        if not error:
+            if not isinstance(payload, dict) or payload.get("ok") is False \
+                    or payload.get("enabled") is False:
+                error = HEATMAP_ERROR_UNAVAILABLE
+            else:
+                try:
+                    cells = self._heatmap_cells(payload)
+                    delay = self._heatmap_refresh_delay(payload)
+                except Exception:
+                    cells = None
+                    error = HEATMAP_ERROR_UNAVAILABLE
+        finished = time.monotonic()
+        log_line = ""
+        with self._heat_lock:
+            if generation != self._heat_fetch_gen:
+                return  # устаревший ответ (выключили/сменили cookie/сервер)
+            if not self._heatmap_cfg().get("enabled"):
+                self._heat_loading = False
+                self._heat_available = False
+                self._heat_error = ""
+                self._heat_next_at = 0.0
+                return
+            self._heat_at = finished
+            if cells is not None:
+                self._heat_cells = cells
+                self._heat_available = True
+                self._heat_error = ""
+                self._heat_next_at = finished + delay
+                if self._heat_logged_error is not None:
+                    # пишем в лог только восстановление после ошибки
+                    self._heat_logged_error = None
+                    log_line = f"heatmap: ok, cells={len(cells)}"
+            else:
+                self._heat_available = False
+                self._heat_error = error or HEATMAP_ERROR_UNAVAILABLE
+                self._heat_next_at = finished + HEATMAP_RETRY_SECONDS
+                if self._heat_logged_error != self._heat_error:
+                    # без спама: одна строка на смену текста ошибки
+                    self._heat_logged_error = self._heat_error
+                    log_line = f"heatmap: error {self._heat_error}"
+            # loading снимаем до render, но всё ещё под RLock: overlay_state
+            # пишется с уже актуальным loading=False, а основной поток/тесты
+            # не видят loading=False, пока запись не завершена.
+            self._heat_loading = False
+            try:
+                self.render()
+            except Exception:
+                pass
+        if log_line:
+            self._dbg(log_line)
 
     # -- killfeed: опрос API ------------------------------------------------ #
 
@@ -5187,6 +5565,9 @@ class MinimapBackend:
             if now - self._live_service_at > 1.0:
                 self._live_service_at = now
                 self._service_live()
+            if now - self._heat_service_at > 1.0:
+                self._heat_service_at = now
+                self._service_heatmap()
             if now - self._parked_service_at > 1.0:
                 self._parked_service_at = now
                 self._service_parked()
