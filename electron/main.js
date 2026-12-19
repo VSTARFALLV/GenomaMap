@@ -3102,11 +3102,17 @@ function assistMapWindowForeground(target) {
     '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
     '  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);',
     '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+    '  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);',
     '  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
     '}',
     '"@',
     '$target = [IntPtr][long]' + hwnd + ';',
     'if (-not [GenomaFocus]::IsWindow($target) -or -not [GenomaFocus]::IsWindowVisible($target)) { exit 2 }',
+    // The window may have left F9 edit mode / the menu while this helper was
+    // starting (PowerShell compile takes a moment): never steal the foreground
+    // for a normal click-through window that now has WS_EX_NOACTIVATE set.
+    '$ex = [GenomaFocus]::GetWindowLongPtr($target, -20).ToInt64();',
+    'if (($ex -band 0x08000000) -ne 0) { exit 3 }',
     '$fg = [GenomaFocus]::GetForegroundWindow();',
     'if ($fg.ToInt64() -eq $target.ToInt64()) { exit 0 }',
     '[uint32]$fgPid = 0;',
