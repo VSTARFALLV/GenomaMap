@@ -122,6 +122,19 @@ const OVERLAY_TELEPORT_TITLE = 'GenomaMap Overlay Teleport';
 const TELEPORT_WIDTH = 360;
 const TELEPORT_HEIGHT = 132;
 const TELEPORT_MARGIN = 24;
+const TELEPORT_MIN_WIDTH = 240;
+const TELEPORT_MAX_WIDTH = 640;
+const TELEPORT_MIN_HEIGHT = 88;
+const TELEPORT_MAX_HEIGHT = 260;
+// GUI editor: hint size fallback until the map renderer reports the measured
+// hint rect (overlay:hint-size), and the teleport preview placeholder request.
+const OVERLAY_DEFAULT_HINT_WIDTH = 220;
+const OVERLAY_DEFAULT_HINT_HEIGHT = 24;
+const TELEPORT_PREVIEW_ID = '__editor_preview__';
+const TELEPORT_PREVIEW_NAME = 'Liytik';
+const TELEPORT_PREVIEW_TTL_MS = 600000;
+const STYLE_SAVE_DEBOUNCE_MS = 90;
+const DEFAULT_ACCENT_COLOR = '#a855f7';
 const DEFAULT_PANEL_COLORS = {
   hud: '#a855f7',
   map_stats: '#a855f7',
@@ -226,6 +239,7 @@ const cmdPath = cli.cmd || path.join(BASE_DIR, 'launcher_cmd.json');
 const previewPath = cli.preview || path.join(BASE_DIR, 'launcher_preview.png');
 const overlayPath = cli.overlay || path.join(BASE_DIR, 'overlay_state.json');
 const geomPath = cli.geom || path.join(BASE_DIR, 'overlay_geom.json');
+const overlayStylePath = path.join(BASE_DIR, 'overlay_style.json');
 const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
 const splashPath = cli.splash || RENDERER_SPLASH;
 const logPath = cli.log || null;
@@ -377,6 +391,7 @@ let feedAnimTimer = 0;
 let geomTimer = null;
 let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
+let mapCaptionExtra = 0; // measured caption strip below the square map (caption mode, scales with map scale)
 let mapBigWas = false; // big-map window state (full work area, focused)
 
 // full-screen GUI editor (draggable/resizable panel boxes over the real windows)
@@ -384,6 +399,12 @@ let editorWin = null;
 let editorReady = false;
 let editorDestroying = false;
 let editorSuppressReopen = false; // user closed it: wait for an explicit edit_gui
+
+// main-owned overlay appearance (overlay_style.json) + runtime editor selection
+let styleSaveTimer = null;
+let selectedId = 'map'; // runtime only, never persisted
+let hintSize = { width: OVERLAY_DEFAULT_HINT_WIDTH, height: OVERLAY_DEFAULT_HINT_HEIGHT };
+let teleportPreviewStamp = 0; // keeps the editor preview request stable between polls
 
 // Python backend (packaged single-exe mode)
 let backendProc = null;
@@ -1628,13 +1649,350 @@ function normalizeTeleportRequest(raw) {
   };
 }
 
+// ---------------------------------------------------------------- style store
+// Main owns the appearance of every overlay element (scale, opacity, accent
+// colour, teleport geometry, hint anchor, editor snap, smart-mode attachments).
+// The file is merged over defaults on load (unknown fields ignored, every value
+// clamped) and written atomically to BASE_DIR/overlay_style.json.
+const STYLE_ELEMENT_IDS = ['map', 'hud', 'killfeed', 'teleport', 'hint'];
+const STYLE_SNAP_MODES = ['grid', 'smart', 'free'];
+const STYLE_SCOPE = {
+  scale: [50, 200],
+  opacity: [20, 100],
+  grid: [4, 64]
+};
+
+function styleRound(value, digits) {
+  const factor = Math.pow(10, digits === undefined ? 3 : digits);
+  return Math.round(Number(value) * factor) / factor;
+}
+
+// null / undefined / '' / booleans are "not a number" (Number(null) === 0 would
+// otherwise silently clamp to the lower bound); numeric strings are accepted.
+function styleFiniteNumber(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function styleBool(value, fallback) {
+  if (value === true || value === 1 || value === '1' || value === 'true') return true;
+  if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  return fallback;
+}
+
+// null when the value is not a recognisable boolean (patch validation).
+function styleBoolOrNull(value) {
+  if (value === true || value === 1 || value === '1' || value === 'true') return true;
+  if (value === false || value === 0 || value === '0' || value === 'false') return false;
+  return null;
+}
+
+function validStyleElementId(id) {
+  return typeof id === 'string' && STYLE_ELEMENT_IDS.indexOf(id) >= 0;
+}
+
+function defaultStyleElement(id) {
+  if (id === 'teleport') {
+    return {
+      enabled: true,
+      scale: 100,
+      opacity: 100,
+      color: null,
+      x: null,
+      y: null,
+      width: TELEPORT_WIDTH,
+      height: TELEPORT_HEIGHT,
+      attach: null
+    };
+  }
+  if (id === 'hint') {
+    return { enabled: true, scale: 100, opacity: 100, color: null, fx: 0.5, fy: 0.012, attach: null };
+  }
+  return { enabled: true, scale: 100, opacity: 100, color: null, attach: null };
+}
+
+function defaultOverlayStyle() {
+  const elements = {};
+  for (const id of STYLE_ELEMENT_IDS) elements[id] = defaultStyleElement(id);
+  return { snap_mode: 'free', grid_size: 16, elements };
+}
+
+// attach is null or {to: other element id, dx, dy} with the offsets stored as
+// given (the editor computes them; main only validates / persists them).
+function normalizeAttach(raw, element) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const to = typeof raw.to === 'string' ? raw.to : '';
+  if (!validStyleElementId(to) || to === element) return null;
+  const dx = styleFiniteNumber(raw.dx);
+  const dy = styleFiniteNumber(raw.dy);
+  if (dx === null || dy === null) return null;
+  return { to, dx, dy };
+}
+
+function normalizeStyleElement(id, raw) {
+  const def = defaultStyleElement(id);
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const scale = styleFiniteNumber(src.scale);
+  const opacity = styleFiniteNumber(src.opacity);
+  const out = {
+    enabled: src.enabled === undefined || src.enabled === null
+      ? def.enabled
+      : styleBool(src.enabled, def.enabled),
+    scale: scale === null
+      ? def.scale
+      : Math.round(clampNumber(scale, STYLE_SCOPE.scale[0], STYLE_SCOPE.scale[1])),
+    opacity: opacity === null
+      ? def.opacity
+      : Math.round(clampNumber(opacity, STYLE_SCOPE.opacity[0], STYLE_SCOPE.opacity[1])),
+    color: normalizeHexColor(src.color, null)
+  };
+  if (id === 'teleport') {
+    const x = styleFiniteNumber(src.x);
+    const y = styleFiniteNumber(src.y);
+    const width = styleFiniteNumber(src.width);
+    const height = styleFiniteNumber(src.height);
+    out.x = x === null ? null : Math.round(x);
+    out.y = y === null ? null : Math.round(y);
+    out.width = width === null
+      ? def.width
+      : Math.round(clampNumber(width, TELEPORT_MIN_WIDTH, TELEPORT_MAX_WIDTH));
+    out.height = height === null
+      ? def.height
+      : Math.round(clampNumber(height, TELEPORT_MIN_HEIGHT, TELEPORT_MAX_HEIGHT));
+  }
+  if (id === 'hint') {
+    const fx = styleFiniteNumber(src.fx);
+    const fy = styleFiniteNumber(src.fy);
+    out.fx = fx === null ? def.fx : styleRound(clampNumber(fx, 0, 1), 5);
+    out.fy = fy === null ? def.fy : styleRound(clampNumber(fy, 0, 1), 5);
+  }
+  out.attach = normalizeAttach(src.attach, id);
+  return out;
+}
+
+function normalizeOverlayStyle(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawElements = src.elements && typeof src.elements === 'object' && !Array.isArray(src.elements)
+    ? src.elements : {};
+  const grid = styleFiniteNumber(src.grid_size);
+  const out = {
+    snap_mode: STYLE_SNAP_MODES.indexOf(src.snap_mode) >= 0 ? src.snap_mode : 'free',
+    grid_size: grid === null
+      ? 16
+      : Math.round(clampNumber(grid, STYLE_SCOPE.grid[0], STYLE_SCOPE.grid[1])),
+    elements: {}
+  };
+  for (const id of STYLE_ELEMENT_IDS) out.elements[id] = normalizeStyleElement(id, rawElements[id]);
+  return out;
+}
+
+function loadOverlayStyle() {
+  try {
+    if (!fs.existsSync(overlayStylePath)) return defaultOverlayStyle();
+    const raw = fs.readFileSync(overlayStylePath, 'utf8').replace(/^\uFEFF/, '');
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return defaultOverlayStyle();
+    return normalizeOverlayStyle(data);
+  } catch (err) {
+    log('overlay style load failed, using defaults', err && err.message ? err.message : String(err));
+    return defaultOverlayStyle();
+  }
+}
+
+function writeOverlayStyleNow() {
+  if (styleSaveTimer) {
+    clearTimeout(styleSaveTimer);
+    styleSaveTimer = null;
+  }
+  try {
+    fs.mkdirSync(BASE_DIR, { recursive: true });
+    const json = JSON.stringify(overlayStyle, null, 2) + '\n';
+    const tmp = overlayStylePath + '.tmp';
+    fs.writeFileSync(tmp, json, 'utf8');
+    fs.renameSync(tmp, overlayStylePath);
+    log('overlay style written', {
+      path: overlayStylePath,
+      snap_mode: overlayStyle.snap_mode,
+      grid_size: overlayStyle.grid_size
+    });
+  } catch (err) {
+    log('overlay style write failed', err && err.message ? err.message : String(err));
+  }
+}
+
+// final drag commits / style buttons write immediately; intermediate drag
+// frames are coalesced so overlay_style.json is not rewritten on every move.
+function scheduleStylePersist(immediate) {
+  if (styleSaveTimer) {
+    clearTimeout(styleSaveTimer);
+    styleSaveTimer = null;
+  }
+  if (immediate === true) {
+    writeOverlayStyleNow();
+    return;
+  }
+  styleSaveTimer = setTimeout(() => {
+    styleSaveTimer = null;
+    writeOverlayStyleNow();
+  }, STYLE_SAVE_DEBOUNCE_MS);
+}
+
+function flushStylePersist() {
+  if (styleSaveTimer) writeOverlayStyleNow();
+}
+
+const overlayStyle = loadOverlayStyle();
+log('overlay style loaded', {
+  path: overlayStylePath,
+  snap_mode: overlayStyle.snap_mode,
+  grid_size: overlayStyle.grid_size
+});
+
+function styleElement(id) {
+  return overlayStyle.elements[id] || defaultStyleElement(id);
+}
+
+// Backend toggle flags exposed in overlay_state.json (map.minimap_disabled,
+// hud.enabled, killfeed.enabled). Missing flags mean "enabled" so an older host
+// keeps working. teleport/hint have no backend toggle.
+function backendElementEnabled(state, id) {
+  const source = state && typeof state === 'object' ? state : {};
+  if (id === 'map') {
+    const map = source.map && typeof source.map === 'object' ? source.map : {};
+    return map.minimap_disabled !== true;
+  }
+  if (id === 'hud') {
+    const hud = source.hud && typeof source.hud === 'object' ? source.hud : {};
+    return hud.enabled !== false;
+  }
+  if (id === 'killfeed') {
+    const feed = source.killfeed && typeof source.killfeed === 'object' ? source.killfeed : {};
+    return feed.enabled !== false;
+  }
+  return true;
+}
+
+// Effective enabled = style.enabled && backend enabled (teleport/hint: style only).
+function elementEffectiveEnabled(id, state) {
+  const style = styleElement(id);
+  if (id === 'map' || id === 'hud' || id === 'killfeed') {
+    return Boolean(style.enabled && backendElementEnabled(state, id));
+  }
+  return Boolean(style.enabled);
+}
+
+function defaultColorForElement(id, colors, state) {
+  const palette = colors || overlayColors(state || overlayState);
+  if (id === 'map') return palette.map_stats;
+  if (id === 'hud') return palette.hud;
+  if (id === 'killfeed') return palette.killfeed;
+  return DEFAULT_ACCENT_COLOR;
+}
+
+// Style colour is primary; null falls back to the backend-provided colour
+// (which itself falls back to the palette default).
+function effectiveElementColor(id, state, colors) {
+  const style = styleElement(id);
+  return style.color || defaultColorForElement(id, colors, state);
+}
+
+function elementAppearance(id, state, colors) {
+  const style = styleElement(id);
+  const editorOn = editorActiveOrRequested();
+  const enabled = elementEffectiveEnabled(id, state);
+  return {
+    scale: style.scale,
+    opacity: style.opacity,
+    color: effectiveElementColor(id, state, colors),
+    enabled,
+    editor_preview: editorOn,
+    editor_disabled: editorOn && !enabled
+  };
+}
+
+// Window opacity = style.opacity/100, multiplied by 0.55 while a disabled
+// element is shown dimmed for the editor preview.
+function effectiveElementOpacity(id, state, editorOn) {
+  const style = styleElement(id);
+  const isEditor = editorOn === undefined ? editorActiveOrRequested() : Boolean(editorOn);
+  const enabled = elementEffectiveEnabled(id, state);
+  const dim = isEditor && !enabled ? 0.55 : 1;
+  return styleRound(clampNumber(style.opacity, STYLE_SCOPE.opacity[0], STYLE_SCOPE.opacity[1]) / 100 * dim, 3);
+}
+
+function setWindowOpacity(target, opacity, key) {
+  if (!target || target.isDestroyed()) return;
+  const value = styleRound(clampNumber(opacity, 0, 1), 3);
+  try {
+    target.setOpacity(value);
+  } catch (err) {
+    log(`overlay ${key} setOpacity failed`, err && err.message ? err.message : String(err));
+  }
+}
+
+function applyOverlayOpacity(state, mapPayload) {
+  const source = state && typeof state === 'object' ? state : (overlayState || {});
+  const editorOn = editorActiveOrRequested();
+  const map = mapPayload || overlayMapPayload(source);
+  if (mapWin && !mapWin.isDestroyed()) {
+    // The big map is the launcher menu: style must not tint it. In the editor
+    // the map is always the normal minimap, so the style opacity applies.
+    const opacity = map.big_map ? 1 : (map.visible ? effectiveElementOpacity('map', source, editorOn) : 1);
+    setWindowOpacity(mapWin, opacity, 'map');
+  }
+  if (hudWin && !hudWin.isDestroyed()) {
+    const hud = overlayHudPayload(source);
+    setWindowOpacity(hudWin, hud.visible ? effectiveElementOpacity('hud', source, editorOn) : 1, 'hud');
+  }
+  if (feedWin && !feedWin.isDestroyed()) {
+    const feed = overlayKillfeedPayload(source);
+    setWindowOpacity(feedWin, feed.visible ? effectiveElementOpacity('killfeed', source, editorOn) : 1, 'killfeed');
+  }
+}
+
+// enabled toggles for map/hud/killfeed are mirrored to the Python host so its
+// visibility/minimap logic agrees with the style file. Colours are never
+// synced: the style colour is primary, null falls back to backend colours.
+function syncBackendEnabled(element, enabled) {
+  let payload = null;
+  if (element === 'map') payload = { cmd: 'set_disable_minimap', args: { value: enabled !== true } };
+  else if (element === 'hud') payload = { cmd: 'set_hud_enabled', args: { value: enabled === true } };
+  else if (element === 'killfeed') payload = { cmd: 'set_killfeed_enabled', args: { value: enabled === true } };
+  if (!payload) return;
+  try {
+    Promise.resolve(deliverCommand(payload)).then((result) => {
+      log('style enabled synced to backend', {
+        element,
+        enabled: enabled === true,
+        ok: Boolean(result && result.ok),
+        transport: result && result.transport
+      });
+    }).catch((err) => {
+      log('style enabled sync failed', element, err && err.message ? err.message : String(err));
+    });
+  } catch (err) {
+    log('style enabled sync failed', element, err && err.message ? err.message : String(err));
+  }
+}
+
 function overlayMapPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
   const colors = overlayColors(source);
+  const editorOn = editorActiveOrRequested();
+  const mapStyle = styleElement('map');
+  const hintStyle = styleElement('hint');
+  const effectiveEnabled = elementEffectiveEnabled('map', source);
+  const bigMap = !editorOn && map.big_map === true;
   const gameOnly = source.game_only === true;
   const gameActive = source.game_active !== false;
-  const visible = map.visible !== false && (!gameOnly || gameActive);
+  // Editor preview always shows the normal map, even with game_only on, the
+  // minimap disabled in the backend or the style element switched off. Normal
+  // mode: style.enabled only hides the normal minimap; the big map/menu stays.
+  const baseVisible = map.visible !== false && (!gameOnly || gameActive);
+  const visible = editorOn ? true : (baseVisible && (effectiveEnabled || bigMap));
+  const statsColor = mapStyle.color || colors.map_stats;
   const size = Math.round(clampNumber(numberOr(map.size, mapGeom.size), OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
   const caption = Math.round(clampNumber(numberOr(map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80));
   const markers = Array.isArray(map.markers) ? map.markers : [];
@@ -1655,13 +2013,32 @@ function overlayMapPayload(state) {
     top: clampNumber(numberOr(map.top, 0), 0, 1),
     zoom: clampNumber(numberOr(map.zoom, 1), 1, 20),
     edit: map.edit === true,
-    big_map: map.big_map === true,
+    big_map: bigMap,
     markers: markers.slice(0, 200).map(normalizeMarker),
     stats: stats.slice(0, 8).map(normalizeStat),
     show_stats: map.show_stats !== false,
     position: map.position === 'panel' ? 'panel' : 'caption',
     style: map.style === 'numbers' ? 'numbers' : 'bars',
-    stats_color: colors.map_stats,
+    stats_color: statsColor,
+    editor_preview: editorOn,
+    appearance: {
+      scale: mapStyle.scale,
+      opacity: mapStyle.opacity,
+      color: statsColor,
+      enabled: effectiveEnabled,
+      editor_preview: editorOn,
+      editor_disabled: editorOn && !effectiveEnabled
+    },
+    hint: {
+      enabled: hintStyle.enabled,
+      fx: hintStyle.fx,
+      fy: hintStyle.fy,
+      scale: hintStyle.scale,
+      opacity: hintStyle.opacity,
+      color: hintStyle.color || DEFAULT_ACCENT_COLOR,
+      editor_preview: editorOn,
+      editor_disabled: editorOn && !hintStyle.enabled
+    },
     follow: map.follow === true,
     hotkeys: mapHotkeysPayload(source),
     selected: normalizeSelected(map.selected),
@@ -1680,6 +2057,10 @@ function overlayHudPayload(state) {
   const hud = source.hud && typeof source.hud === 'object' ? source.hud : {};
   const map = source.map && typeof source.map === 'object' ? source.map : {};
   const colors = overlayColors(source);
+  const editorOn = editorActiveOrRequested();
+  const hudStyle = styleElement('hud');
+  const effectiveEnabled = elementEffectiveEnabled('hud', source);
+  const effectiveColor = hudStyle.color || colors.hud;
   const rawValues = hud.values && typeof hud.values === 'object' ? hud.values : {};
   const rawStats = hud.stats && typeof hud.stats === 'object' ? hud.stats : {};
   const values = {};
@@ -1705,8 +2086,12 @@ function overlayHudPayload(state) {
   const width = Math.round(clampNumber(numberOr(hud.width, hudGeom.width), OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH));
   const gameOnly = source.game_only === true;
   const gameActive = source.game_active !== false;
+  const baseVisible = hud.visible !== false && (!gameOnly || gameActive);
+  // Editor preview forces HUD visible even when the style or backend toggle is
+  // off (the window is then dimmed by main/renderer); normal mode respects both.
+  const visible = editorOn ? true : (baseVisible && effectiveEnabled);
   return {
-    visible: hud.visible !== false && (!gameOnly || gameActive),
+    visible,
     x: intOr(hud.x, hudGeom.x),
     y: intOr(hud.y, hudGeom.y),
     width,
@@ -1719,7 +2104,17 @@ function overlayHudPayload(state) {
     edit: map.edit === true,
     game_only: gameOnly,
     game_active: gameActive,
-    color: colors.hud
+    color: effectiveColor,
+    editor_open: editorOn,
+    editor_preview: editorOn,
+    appearance: {
+      scale: hudStyle.scale,
+      opacity: hudStyle.opacity,
+      color: effectiveColor,
+      enabled: effectiveEnabled,
+      editor_preview: editorOn,
+      editor_disabled: editorOn && !effectiveEnabled
+    }
   };
 }
 
@@ -1764,6 +2159,10 @@ function overlayKillfeedPayload(state) {
   const source = state && typeof state === 'object' ? state : {};
   const feed = source.killfeed && typeof source.killfeed === 'object' ? source.killfeed : {};
   const colors = overlayColors(source);
+  const editorOn = editorActiveOrRequested();
+  const feedStyle = styleElement('killfeed');
+  const effectiveEnabled = elementEffectiveEnabled('killfeed', source);
+  const effectiveColor = feedStyle.color || colors.killfeed;
   const rawEntries = Array.isArray(feed.entries) ? feed.entries : [];
   const entries = rawEntries.slice(0, 12).map(normalizeKillfeedEntry);
   const style = String(feed.style) === 'clean' ? 'clean' : 'panel';
@@ -1774,11 +2173,14 @@ function overlayKillfeedPayload(state) {
   ));
   const gameOnly = source.game_only === true;
   const gameActive = source.game_active !== false;
+  const baseVisible = feed.visible !== false
+    && (entries.length > 0 || style === 'panel')
+    && (!gameOnly || gameActive);
+  // Editor preview always shows the kill feed (placeholder with zero kills);
+  // normal mode additionally honours style.killfeed.enabled + backend flag.
+  const visible = editorOn ? true : (baseVisible && effectiveEnabled);
   return {
-    visible: (editorRequestedOpen() && !editorSuppressReopen)
-      || (feed.visible !== false
-        && (entries.length > 0 || style === 'panel')
-        && (!gameOnly || gameActive)),
+    visible,
     x: intOr(feed.x, feedGeom.x),
     y: intOr(feed.y, feedGeom.y),
     width,
@@ -1788,8 +2190,17 @@ function overlayKillfeedPayload(state) {
     show_growth: feed.show_growth === true,
     max: Math.round(clampNumber(numberOr(feed.max, 5), 1, 8)),
     entries,
-    color: colors.killfeed,
-    editor_open: editorRequestedOpen() && !editorSuppressReopen
+    color: effectiveColor,
+    editor_open: editorOn,
+    editor_preview: editorOn,
+    appearance: {
+      scale: feedStyle.scale,
+      opacity: feedStyle.opacity,
+      color: effectiveColor,
+      enabled: effectiveEnabled,
+      editor_preview: editorOn,
+      editor_disabled: editorOn && !effectiveEnabled
+    }
   };
 }
 
@@ -1812,7 +2223,13 @@ function killfeedWindowHeight(feed) {
 }
 
 // Height of the area below the square map: the compact caption strip (24 px)
-// or the measured 2x2 stats panel. The map window is always square + this.
+// at 100% scale, or the measured 2x2 stats panel. Both are measured by the map
+// renderer (overlay:map-extra) because the stats text/bars scale with the map's
+// appearance.scale (caption strip: 12 px at 50%, 24 at 100%, 36 at 150%, 48 at
+// 200%; panel: 36..140). The two stores are kept separately so switching
+// between caption and panel never reuses the other mode's stale measurement;
+// until the caption strip is measured it falls back to the state caption (24).
+// The map window is always square + this extra area.
 function mapExtraTarget(map) {
   const caption = clampNumber(numberOr(map && map.caption, OVERLAY_DEFAULT_CAPTION), 0, 80);
   if (!map || map.show_stats === false
@@ -1822,10 +2239,15 @@ function mapExtraTarget(map) {
   if (map && map.position === 'panel') {
     return Math.round(clampNumber(mapPanelExtra, 40, 320));
   }
-  return Math.round(caption);
+  const measured = numberOr(mapCaptionExtra, 0);
+  return Math.round(clampNumber(measured > 0 ? measured : caption, 0, 320));
 }
 
 function mapBigActive() {
+  // While the editor is open it always edits the normal minimap window: a
+  // stale big-map flag from the host must not keep the full-screen menu or
+  // hide the HUD/kill-feed previews.
+  if (editorActiveOrRequested()) return false;
   return Boolean(overlayState && overlayState.map && overlayState.map.big_map === true);
 }
 
@@ -1919,6 +2341,7 @@ function createMapWindow(map) {
       } catch (err) {
         /* ignore */
       }
+      raiseTeleportWindow();
     }
     sendOverlayState();
     log('overlay map ready');
@@ -1950,6 +2373,11 @@ function createMapWindow(map) {
   };
   target.on('move', trackBounds);
   target.on('resize', trackBounds);
+  // The big map grabs focus / moves to the top of the topmost band whenever it
+  // opens or is focused; keep an incoming teleport card above it.
+  target.on('focus', () => {
+    if (overlayState && overlayState.map && overlayState.map.big_map === true) raiseTeleportWindow();
+  });
   target.on('closed', () => {
     if (mapWin !== target) return;
     mapWin = null;
@@ -2183,33 +2611,96 @@ function createKillfeedWindow(feed) {
 // Incoming teleport request (root overlay_state.teleport_request). The card is
 // created lazily, stays non-focusable and only becomes clickable while a
 // request is on screen (otherwise it is click-through, even when hidden).
+// Geometry is style-owned: width/height and x/y from style.elements.teleport,
+// auto bottom-right of the work area when x/y are null, always clamped to it.
 function teleportWindowBounds() {
   const area = editorWorkArea();
+  const style = styleElement('teleport');
+  const width = Math.round(clampNumber(style.width, TELEPORT_MIN_WIDTH, TELEPORT_MAX_WIDTH));
+  const height = Math.round(clampNumber(style.height, TELEPORT_MIN_HEIGHT, TELEPORT_MAX_HEIGHT));
+  const defaultX = area.x + area.width - width - TELEPORT_MARGIN;
+  const defaultY = area.y + area.height - height - TELEPORT_MARGIN;
+  const rawX = style.x === null || style.x === undefined ? defaultX : Math.round(Number(style.x));
+  const rawY = style.y === null || style.y === undefined ? defaultY : Math.round(Number(style.y));
+  const x = Math.round(clampNumber(rawX, area.x, Math.max(area.x, area.x + area.width - width)));
+  const y = Math.round(clampNumber(rawY, area.y, Math.max(area.y, area.y + area.height - height)));
+  return { x, y, width, height };
+}
+
+// Accept hotkey label: root overlay_state.teleport_hotkey (task-44), then the
+// launcher state bind, then the factory default "Y".
+function teleportHotkey(state) {
+  const source = state && typeof state === 'object' ? state : {};
+  const fromOverlay = typeof source.teleport_hotkey === 'string' ? source.teleport_hotkey.trim() : '';
+  if (fromOverlay) return fromOverlay.slice(0, 24);
+  const launcherHotkeys = lastState && lastState.hotkeys && typeof lastState.hotkeys === 'object'
+    ? lastState.hotkeys : {};
+  const fromLauncher = typeof launcherHotkeys.accept_teleport === 'string'
+    ? launcherHotkeys.accept_teleport.trim() : '';
+  if (fromLauncher) return fromLauncher.slice(0, 24);
+  return 'Y';
+}
+
+// Editor preview placeholder request: rendered as a live-looking card so its
+// appearance/geometry can be edited; the renderer never responds to this id.
+function editorPreviewTeleportRequest() {
+  const now = Date.now();
+  if (!teleportPreviewStamp || now - teleportPreviewStamp > 300000) teleportPreviewStamp = now;
   return {
-    x: area.x + area.width - TELEPORT_WIDTH - TELEPORT_MARGIN,
-    y: area.y + area.height - TELEPORT_HEIGHT - TELEPORT_MARGIN,
-    width: TELEPORT_WIDTH,
-    height: TELEPORT_HEIGHT
+    id: TELEPORT_PREVIEW_ID,
+    name: TELEPORT_PREVIEW_NAME,
+    createdAt: teleportPreviewStamp,
+    ttlMs: TELEPORT_PREVIEW_TTL_MS,
+    expiresAt: teleportPreviewStamp + TELEPORT_PREVIEW_TTL_MS
   };
 }
 
 function teleportPayload(state) {
-  const request = normalizeTeleportRequest(state && state.teleport_request);
-  if (!request) return { request: null };
+  const source = state && typeof state === 'object' ? state : {};
+  const editorOn = editorActiveOrRequested();
+  const style = styleElement('teleport');
+  const real = normalizeTeleportRequest(source.teleport_request);
+  const enabled = Boolean(style.enabled);
+  let request = null;
+  if (editorOn) {
+    // Editor: always a card to look at — the real pending request if any,
+    // otherwise the preview placeholder (even when the element is disabled).
+    request = real || editorPreviewTeleportRequest();
+  } else if (real && enabled) {
+    // Normal mode: only a real pending request, and only while enabled.
+    request = real;
+  }
+  const base = {
+    request,
+    preview: editorOn,
+    hotkey: teleportHotkey(source),
+    appearance: {
+      scale: style.scale,
+      opacity: style.opacity,
+      color: style.color || DEFAULT_ACCENT_COLOR,
+      enabled,
+      editor_preview: editorOn,
+      editor_disabled: editorOn && !enabled
+    }
+  };
+  if (!request) return base;
   // Raw request fields at the top level plus a `request` alias: overlay-ui's
   // teleport.js accepts either shape.
-  return Object.assign({ request }, request);
+  return Object.assign({}, request, base);
 }
 
 function sendTeleportPayload(force) {
   if (!teleportReady || !teleportWin || teleportWin.isDestroyed()) return;
   const payload = teleportPayload(overlayState);
-  const request = payload.request;
-  const key = request ? `${request.id}|${request.expiresAt}|${request.name}` : 'none';
+  // The key covers appearance, preview flag and hotkey too, so style edits in
+  // the editor push a fresh payload even though the request id is unchanged.
+  const key = stableStringify(payload);
   if (!force && key === teleportSentKey) return;
   teleportSentKey = key;
   overlaySend(teleportWin, 'teleport:state', payload);
-  log('overlay teleport payload', request ? { id: request.id, name: request.name } : 'none');
+  log('overlay teleport payload', payload.request
+    ? { id: payload.request.id, name: payload.request.name, preview: payload.preview }
+    : 'none');
 }
 
 function createTeleportWindow() {
@@ -2315,43 +2806,118 @@ function hideTeleportWindow() {
       target.setIgnoreMouseEvents(true, { forward: true });
       teleportIgnoreMouse = true;
     }
+    // Never leave a stale style opacity on a hidden window.
+    setWindowOpacity(target, 1, 'teleport');
   } catch (err) {
     log('overlay teleport hide failed', err && err.message ? err.message : String(err));
   }
 }
 
+// The GUI editor window must stay above every overlay preview (including the
+// teleport card). It is shown/focused on open; this re-raises it without
+// stealing focus when the card or the big map bumps the topmost band.
+function raiseEditorWindow() {
+  const target = editorWin;
+  if (!target || target.isDestroyed() || !target.isVisible()) return;
+  try {
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.moveTop();
+  } catch (err) {
+    log('editor raise failed', err && err.message ? err.message : String(err));
+  }
+}
+
+// Keeps an incoming teleport card above the full-screen big map/menu: the big
+// map takes focus and moves to the top of the topmost band whenever it opens or
+// is focused, which would otherwise bury the card. In the editor the card is a
+// preview and the editor itself stays on top.
+function raiseTeleportWindow() {
+  const target = teleportWin;
+  if (!target || target.isDestroyed() || !teleportReady) return;
+  if (editorActiveOrRequested()) {
+    try {
+      if (!target.isVisible() && teleportPayload(overlayState || {}).request) target.showInactive();
+    } catch (err) {
+      /* ignore */
+    }
+    raiseEditorWindow();
+    return;
+  }
+  const payload = teleportPayload(overlayState || {});
+  if (!payload.request || !payload.appearance.enabled) return;
+  try {
+    if (!target.isVisible()) {
+      target.showInactive();
+      log('overlay teleport shown', {
+        raised: true,
+        preview: false,
+        id: payload.request.id,
+        name: payload.request.name
+      });
+    }
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.moveTop();
+  } catch (err) {
+    log('overlay teleport raise failed', err && err.message ? err.message : String(err));
+  }
+}
+
 function applyTeleportState(state) {
-  const request = normalizeTeleportRequest(state && state.teleport_request);
-  const editorOpen = Boolean(editorWin && !editorWin.isDestroyed());
-  // The big map intentionally does not hide the notification: a teleport
-  // request must stay actionable. Only the GUI editor owns the screen.
-  if (!request || editorOpen) {
+  const source = state && typeof state === 'object' ? state : {};
+  const editorOn = editorActiveOrRequested();
+  const style = styleElement('teleport');
+  const real = normalizeTeleportRequest(source.teleport_request);
+  // Shown in the editor as a (possibly dimmed) preview regardless of the real
+  // request or the enabled toggle; in normal mode only for a real pending
+  // request while the element is enabled. Never hidden by the big map.
+  const wantShow = editorOn || Boolean(real && style.enabled);
+  if (!wantShow) {
     hideTeleportWindow();
-    if (!request) sendTeleportPayload(false);
+    sendTeleportPayload(false);
     return;
   }
   if (!teleportWin || teleportWin.isDestroyed()) createTeleportWindow();
   const target = teleportWin;
   if (!target || target.isDestroyed() || !teleportReady) return;
-  if (teleportShownId !== request.id) {
-    try {
-      target.setBounds(teleportWindowBounds());
-    } catch (err) {
-      log('overlay teleport bounds failed', err && err.message ? err.message : String(err));
+  const want = teleportWindowBounds();
+  try {
+    const bounds = target.getBounds();
+    if (bounds.x !== want.x || bounds.y !== want.y
+      || bounds.width !== want.width || bounds.height !== want.height) {
+      target.setBounds(want);
     }
-    teleportShownId = request.id;
+  } catch (err) {
+    log('overlay teleport bounds failed', err && err.message ? err.message : String(err));
   }
   try {
+    if (target.isMinimized()) target.restore();
+    target.setAlwaysOnTop(true, 'screen-saver');
     if (!target.isVisible()) {
       target.showInactive();
-      log('overlay teleport shown', { id: request.id, name: request.name });
+      log('overlay teleport shown', {
+        preview: editorOn,
+        id: real ? real.id : TELEPORT_PREVIEW_ID,
+        name: real ? real.name : TELEPORT_PREVIEW_NAME
+      });
     }
-    target.setAlwaysOnTop(true, 'screen-saver');
-    target.moveTop();
-    if (teleportIgnoreMouse !== false) {
-      target.setIgnoreMouseEvents(false);
-      teleportIgnoreMouse = false;
-      log('overlay teleport click-through=false');
+    setWindowOpacity(target, effectiveElementOpacity('teleport', source, editorOn), 'teleport');
+    if (editorOn) {
+      // Editor preview: the card sits behind the editor (which owns the screen
+      // and the holes) and stays click-through; disabled previews are dimmed by
+      // the opacity above plus the renderer's editor-disabled class.
+      if (teleportIgnoreMouse !== true) {
+        target.setIgnoreMouseEvents(true, { forward: true });
+        teleportIgnoreMouse = true;
+      }
+      raiseEditorWindow();
+    } else {
+      // Above the big map/menu and any other overlay.
+      target.moveTop();
+      if (teleportIgnoreMouse !== false) {
+        target.setIgnoreMouseEvents(false);
+        teleportIgnoreMouse = false;
+        log('overlay teleport click-through=false');
+      }
     }
   } catch (err) {
     log('overlay teleport show failed', err && err.message ? err.message : String(err));
@@ -2374,13 +2940,17 @@ function setOverlayWindowVisible(target, visible, key) {
           target.show();
           target.moveTop();
           target.focus();
+          raiseTeleportWindow();
         } else {
           target.showInactive();
         }
         log(`overlay ${key} shown`);
+        if (key === 'hud' || key === 'killfeed') raiseTeleportWindow();
       }
     } else if (target.isVisible()) {
       target.hide();
+      // Hidden windows never keep a style opacity; the next show re-applies it.
+      setWindowOpacity(target, 1, key);
       log(`overlay ${key} hidden`);
     }
     sendEditorState();
@@ -2422,6 +2992,9 @@ function applyMapBounds(map) {
     } catch (err) {
       /* ignore focus errors */
     }
+    // The big map is above the HUD/kill feed while open; an incoming teleport
+    // card stays actionable above the menu.
+    raiseTeleportWindow();
   } else {
     if (mapBigWas) {
       mapBigWas = false;
@@ -2678,9 +3251,12 @@ function hideLauncherFromUser() {
 }
 
 function applyOverlayState(state) {
-  overlayState = state;
-  const map = overlayMapPayload(state);
-  const hud = overlayHudPayload(state);
+  overlayState = state && typeof state === 'object' ? state : {};
+  // editorActiveOrRequested() = host asked for the editor AND the user has not
+  // just closed it: payloads force every element visible while it is true.
+  const editorOn = editorActiveOrRequested();
+  const map = overlayMapPayload(overlayState);
+  const hud = overlayHudPayload(overlayState);
 
   if (map.visible) {
     if (!mapWin || mapWin.isDestroyed()) createMapWindow(map);
@@ -2705,20 +3281,25 @@ function applyOverlayState(state) {
     setOverlayWindowVisible(hudWin, false, 'hud');
   }
 
-    syncKillfeedVisibility();
+  syncKillfeedVisibility();
 
-    // The big map owns the screen: secondary overlay windows would otherwise
-    // sit above its backdrop and steal the look. Hide them while it is open;
-    // the state-driven pass below restores them on exit.
-    if (map.big_map) {
-      if (hudWin && !hudWin.isDestroyed()) setOverlayWindowVisible(hudWin, false, 'hud');
-      if (feedWin && !feedWin.isDestroyed()) setOverlayWindowVisible(feedWin, false, 'killfeed');
-    }
+  // The big map owns the screen: secondary overlay windows would otherwise
+  // sit above its backdrop and steal the look. Hide them while it is open;
+  // the state-driven pass below restores them on exit. In the editor the big
+  // map is forced off (normal minimap + all previews stay visible).
+  if (map.big_map) {
+    if (hudWin && !hudWin.isDestroyed()) setOverlayWindowVisible(hudWin, false, 'hud');
+    if (feedWin && !feedWin.isDestroyed()) setOverlayWindowVisible(feedWin, false, 'killfeed');
+  }
 
   applyOverlayMouse();
   applyOverlayLauncher(state.launcher_visible !== false);
   applyEditorState();
-  applyTeleportState(state);
+  // Teleport: shown for a real request while enabled (also above the big map),
+  // and always shown as a (possibly dimmed) preview while the editor is open.
+  applyTeleportState(overlayState);
+  // Style opacity (+ 0.55 dim for disabled elements in the editor preview).
+  applyOverlayOpacity(overlayState, map);
   sendOverlayState();
   scheduleGeomWrite();
 }
@@ -2742,67 +3323,223 @@ function editorRequestedOpen() {
   return Boolean(overlayState && overlayState.editor && overlayState.editor.open === true);
 }
 
+// Normal (non-big) map rect: the live window when it is sane, else the last
+// known normal geometry. Never the full-screen big-map bounds.
+function editorMapRect() {
+  if (mapWin && !mapWin.isDestroyed() && !mapBigActive() && !mapBigWas) {
+    try {
+      const rect = mapWin.getBounds();
+      if (rect && rect.width >= OVERLAY_MIN_SIZE && rect.width <= OVERLAY_MAX_SIZE && rect.height >= rect.width) {
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      }
+    } catch (err) {
+      /* fall through to the stored geometry */
+    }
+  }
+  const size = Math.round(clampNumber(numberOr(mapGeom.size, 360), OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
+  const caption = Math.max(0, Math.round(numberOr(mapGeom.caption, OVERLAY_DEFAULT_CAPTION)));
+  return {
+    x: Math.round(numberOr(mapGeom.x, 0)),
+    y: Math.round(numberOr(mapGeom.y, 0)),
+    width: size,
+    height: size + caption
+  };
+}
+
+// Hint rect from its fractional anchor on the square map plate and the size
+// measured by the map renderer (overlay:hint-size; fallback 220x24).
+function editorHintRect(mapRect) {
+  const map = mapRect || editorMapRect();
+  const hint = styleElement('hint');
+  const width = Math.max(1, Math.round(numberOr(hintSize.width, OVERLAY_DEFAULT_HINT_WIDTH)));
+  const height = Math.max(1, Math.round(numberOr(hintSize.height, OVERLAY_DEFAULT_HINT_HEIGHT)));
+  const size = map.width || 360;
+  return {
+    x: Math.round(map.x + hint.fx * size - width / 2),
+    y: Math.round(map.y + hint.fy * size),
+    width,
+    height
+  };
+}
+
+function windowRectOr(win, fallback) {
+  if (win && !win.isDestroyed()) {
+    try {
+      const rect = win.getBounds();
+      if (rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
+        && rect.width > 0 && rect.height > 0) {
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      }
+    } catch (err) {
+      /* use fallback */
+    }
+  }
+  return fallback;
+}
+
+// Panel appearance for the editor: enabled/disabled are the same effective
+// values the renderers receive; colour is always an effective #rrggbb and
+// customColor tells the editor whether it comes from the style file.
+function editorPanelAppearance(id) {
+  const state = overlayState || {};
+  const style = styleElement(id);
+  const colors = overlayColors(state);
+  const defaultColor = defaultColorForElement(id, colors, state);
+  const enabled = elementEffectiveEnabled(id, state);
+  return {
+    enabled,
+    disabled: !enabled,
+    scale: style.scale,
+    opacity: style.opacity,
+    color: style.color || defaultColor,
+    customColor: Boolean(style.color),
+    defaultColor
+  };
+}
+
+function editorPanelAttach(id) {
+  const attach = styleElement(id).attach;
+  return attach ? { to: attach.to, dx: attach.dx, dy: attach.dy } : null;
+}
+
 function editorPayload() {
   const area = editorWorkArea();
   const origin = editorWin && !editorWin.isDestroyed()
     ? editorWin.getBounds()
     : { x: area.x, y: area.y };
+  const state = overlayState || {};
+  const mapRect = editorMapRect();
+  const hudFallback = {
+    x: Math.round(numberOr(hudGeom.x, area.x)),
+    y: Math.round(numberOr(hudGeom.y, area.y)),
+    width: Math.round(clampNumber(numberOr(hudGeom.width, 240), OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH)),
+    height: Math.max(40, Math.round(numberOr(hudGeom.height, 120)))
+  };
+  const hudRect = windowRectOr(hudWin, hudFallback);
+  const feedPayload = overlayKillfeedPayload(state);
+  const feedFallback = {
+    x: Math.round(numberOr(feedGeom.x, area.x)),
+    y: Math.round(numberOr(feedGeom.y, area.y)),
+    width: Math.round(clampNumber(numberOr(feedPayload.width, feedGeom.width), OVERLAY_MIN_FEED_WIDTH, OVERLAY_MAX_FEED_WIDTH)),
+    height: killfeedWindowHeight(feedPayload)
+  };
+  const feedRect = windowRectOr(feedWin, feedFallback);
+  // Teleport geometry is style-owned; teleportWindowBounds() is the same rect
+  // the real card window gets (including work-area clamping).
+  const teleportRect = teleportWindowBounds();
+  const hintRect = editorHintRect(mapRect);
+  const allHandles = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
   const panels = [];
-  if (mapWin && !mapWin.isDestroyed() && mapWin.isVisible()) {
-    const rect = mapWin.getBounds();
-    panels.push({
-      id: 'map',
-      label: 'КАРТА',
-      square: true,
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-      minWidth: OVERLAY_MIN_SIZE,
-      maxWidth: OVERLAY_MAX_SIZE,
-      caption: Math.max(0, rect.height - rect.width),
-      handles: ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'],
-      badge: rect.width + ' px'
-    });
-  }
-  if (hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) {
-    const rect = hudWin.getBounds();
-    panels.push({
-      id: 'hud',
-      label: 'HUD',
-      square: false,
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-      minWidth: OVERLAY_MIN_HUD_WIDTH,
-      maxWidth: OVERLAY_MAX_HUD_WIDTH,
-      caption: 0,
-      handles: ['w', 'e', 'n', 's'],
-      badge: rect.width + ' px'
-    });
-  }
-  if (feedWin && !feedWin.isDestroyed() && feedWin.isVisible()) {
-    const rect = feedWin.getBounds();
-    panels.push({
-      id: 'killfeed',
-      label: 'КИЛЛ-ФИД',
-      square: false,
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-      minWidth: OVERLAY_MIN_FEED_WIDTH,
-      maxWidth: OVERLAY_MAX_FEED_WIDTH,
-      caption: 0,
-      handles: ['w', 'e'],
-      badge: rect.width + ' px'
-    });
-  }
+  // Always all five panels while the editor is active — regardless of
+  // visibility, enabled toggles, backend flags or whether the window already
+  // exists (geometry falls back to the stored/derived rect).
+  panels.push({
+    id: 'map',
+    label: 'КАРТА',
+    square: true,
+    x: mapRect.x,
+    y: mapRect.y,
+    width: mapRect.width,
+    height: mapRect.height,
+    minWidth: OVERLAY_MIN_SIZE,
+    maxWidth: OVERLAY_MAX_SIZE,
+    minHeight: OVERLAY_MIN_SIZE,
+    maxHeight: OVERLAY_MAX_SIZE,
+    caption: Math.max(0, mapRect.height - mapRect.width),
+    handles: allHandles.slice(),
+    movable: true,
+    resizable: true,
+    badge: mapRect.width + ' px',
+    appearance: editorPanelAppearance('map'),
+    attach: editorPanelAttach('map')
+  });
+  panels.push({
+    id: 'hud',
+    label: 'HUD',
+    square: false,
+    x: hudRect.x,
+    y: hudRect.y,
+    width: hudRect.width,
+    height: hudRect.height,
+    minWidth: OVERLAY_MIN_HUD_WIDTH,
+    maxWidth: OVERLAY_MAX_HUD_WIDTH,
+    minHeight: hudRect.height, // height is auto (measured content), not draggable
+    maxHeight: hudRect.height,
+    caption: 0,
+    handles: ['w', 'e'],
+    movable: true,
+    resizable: true,
+    badge: hudRect.width + ' px',
+    appearance: editorPanelAppearance('hud'),
+    attach: editorPanelAttach('hud')
+  });
+  panels.push({
+    id: 'killfeed',
+    label: 'КИЛЛ-ФИД',
+    square: false,
+    x: feedRect.x,
+    y: feedRect.y,
+    width: feedRect.width,
+    height: feedRect.height,
+    minWidth: OVERLAY_MIN_FEED_WIDTH,
+    maxWidth: OVERLAY_MAX_FEED_WIDTH,
+    minHeight: feedRect.height, // height is auto (measured content)
+    maxHeight: feedRect.height,
+    caption: 0,
+    handles: ['w', 'e'],
+    movable: true,
+    resizable: true,
+    badge: feedRect.width + ' px',
+    appearance: editorPanelAppearance('killfeed'),
+    attach: editorPanelAttach('killfeed')
+  });
+  panels.push({
+    id: 'teleport',
+    label: 'УВЕДОМЛЕНИЕ О ТЕЛЕПОРТЕ',
+    square: false,
+    x: teleportRect.x,
+    y: teleportRect.y,
+    width: teleportRect.width,
+    height: teleportRect.height,
+    minWidth: TELEPORT_MIN_WIDTH,
+    maxWidth: TELEPORT_MAX_WIDTH,
+    minHeight: TELEPORT_MIN_HEIGHT,
+    maxHeight: TELEPORT_MAX_HEIGHT,
+    caption: 0,
+    handles: allHandles.slice(),
+    movable: true,
+    resizable: true,
+    badge: teleportRect.width + '×' + teleportRect.height,
+    appearance: editorPanelAppearance('teleport'),
+    attach: editorPanelAttach('teleport')
+  });
+  panels.push({
+    id: 'hint',
+    label: 'ПОДСКАЗКА МЕНЮ',
+    square: false,
+    x: hintRect.x,
+    y: hintRect.y,
+    width: hintRect.width,
+    height: hintRect.height,
+    minWidth: hintRect.width,
+    maxWidth: hintRect.width,
+    minHeight: hintRect.height,
+    maxHeight: hintRect.height,
+    caption: 0,
+    handles: [], // move only, resized via the «Размер» scale control
+    movable: true,
+    resizable: false,
+    badge: hintRect.width + '×' + hintRect.height,
+    appearance: editorPanelAppearance('hint'),
+    attach: editorPanelAttach('hint')
+  });
   return {
     open: true,
     origin: { x: origin.x, y: origin.y },
     workArea: { x: area.x, y: area.y, width: area.width, height: area.height },
+    snap_mode: overlayStyle.snap_mode,
+    grid_size: overlayStyle.grid_size,
+    selected: validStyleElementId(selectedId) ? selectedId : 'map',
     panels
   };
 }
@@ -2863,9 +3600,13 @@ function createEditorWindow() {
       target.show();
       target.focus();
       app.focus({ steal: true });
+      // The editor is the topmost window: above every live overlay preview
+      // (including the dimmed teleport card) and above the big map's band.
+      raiseEditorWindow();
     } catch (err) {
       try {
         target.showInactive();
+        raiseEditorWindow();
       } catch (showErr) {
         /* ignore */
       }
@@ -2944,9 +3685,16 @@ function requestEditorClose() {
   log('editor close requested by user');
   destroyEditorWindow();
   deliverCommand({ cmd: 'set_editor_open', args: { value: false } }).catch(() => {});
-  applyOverlayMouse();
-  applyOverlayLauncher(!overlayState || overlayState.launcher_visible !== false);
-  syncKillfeedVisibility();
+  // Restore the normal overlay immediately: payloads lose editor_preview, the
+  // style opacity/dim is dropped, the teleport preview hides and the launcher
+  // may come back as soon as the host reports it visible.
+  if (overlayState) {
+    applyOverlayState(overlayState);
+  } else {
+    applyOverlayMouse();
+    applyOverlayLauncher(true);
+    syncKillfeedVisibility();
+  }
 }
 
 function applyEditorState() {
@@ -2970,11 +3718,13 @@ function applyEditorState() {
     try {
       editorWin.show();
       editorWin.focus();
+      raiseEditorWindow();
     } catch (err) {
       /* ignore */
     }
     sendEditorState();
   } else {
+    raiseEditorWindow();
     sendEditorState();
   }
   // The editor owns input while it is open; the launcher would only be in the way.
@@ -2986,15 +3736,59 @@ function applyEditorState() {
   }
 }
 
+// Applies one editor:set-bounds call. Map/HUD/kill-feed windows keep writing
+// their geometry to overlay_geom.json for the backend; teleport/hint geometry
+// lives in overlay_style.json (teleport x/y/width/height; hint fx/fy derived
+// from its absolute rect). `attach`/`detach` patches are persisted for every
+// panel (the editor itself cascades attached children in smart mode).
 function applyEditorPanelBounds(panel, raw) {
+  if (!validStyleElementId(panel)) return null;
+  const data = raw && typeof raw === 'object' ? raw : {};
   const area = editorWorkArea();
-  const caption = mapGeom.caption || OVERLAY_DEFAULT_CAPTION;
+  const numOr = (value, fallback) => {
+    const n = styleFiniteNumber(value);
+    return n === null ? fallback : Math.round(n);
+  };
+  let styleChanged = false;
+  let attachChanged = false;
+
+  const applyAttach = () => {
+    const el = styleElement(panel);
+    let next;
+    let patched = false;
+    if (data.detach === true) {
+      next = null;
+      patched = true;
+    } else if (Object.prototype.hasOwnProperty.call(data, 'attach')) {
+      if (data.attach === null) {
+        next = null;
+        patched = true;
+      } else {
+        const normalized = normalizeAttach(data.attach, panel);
+        if (normalized) {
+          next = normalized;
+          patched = true;
+        }
+      }
+    }
+    if (!patched) return;
+    if (stableStringify(el.attach) !== stableStringify(next)) {
+      el.attach = next;
+      attachChanged = true;
+    }
+  };
+
   if (panel === 'map') {
     if (!mapWin || mapWin.isDestroyed()) return null;
-    const size = Math.round(clampNumber(raw.width, OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
+    const caption = Math.max(0, Math.round(numberOr(mapGeom.caption, OVERLAY_DEFAULT_CAPTION)));
+    const size = Math.round(clampNumber(numOr(data.width, mapGeom.size), OVERLAY_MIN_SIZE, OVERLAY_MAX_SIZE));
     const height = size + caption;
-    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - size)));
-    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    const x = Math.round(clampNumber(
+      numOr(data.x, mapGeom.x), area.x, Math.max(area.x, area.x + area.width - size)
+    ));
+    const y = Math.round(clampNumber(
+      numOr(data.y, mapGeom.y), area.y, Math.max(area.y, area.y + area.height - height)
+    ));
     try {
       mapWin.setBounds({ x, y, width: size, height });
     } catch (err) {
@@ -3002,14 +3796,21 @@ function applyEditorPanelBounds(panel, raw) {
       return null;
     }
     mapGeom = { x, y, size, caption };
-    return { x, y, width: size, height };
+    applyAttach();
+    return { x, y, width: size, height, styleChanged: attachChanged };
   }
   if (panel === 'hud') {
     if (!hudWin || hudWin.isDestroyed()) return null;
-    const width = Math.round(clampNumber(raw.width, OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH));
-    const height = Math.max(40, hudGeom.height || 120);
-    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - width)));
-    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    const height = Math.max(40, Math.round(numberOr(hudGeom.height, 120)));
+    const width = Math.round(clampNumber(
+      numOr(data.width, hudGeom.width), OVERLAY_MIN_HUD_WIDTH, OVERLAY_MAX_HUD_WIDTH
+    ));
+    const x = Math.round(clampNumber(
+      numOr(data.x, hudGeom.x), area.x, Math.max(area.x, area.x + area.width - width)
+    ));
+    const y = Math.round(clampNumber(
+      numOr(data.y, hudGeom.y), area.y, Math.max(area.y, area.y + area.height - height)
+    ));
     try {
       hudWin.setBounds({ x, y, width, height });
     } catch (err) {
@@ -3017,14 +3818,21 @@ function applyEditorPanelBounds(panel, raw) {
       return null;
     }
     hudGeom = { x, y, width, height };
-    return { x, y, width, height };
+    applyAttach();
+    return { x, y, width, height, styleChanged: attachChanged };
   }
   if (panel === 'killfeed') {
     if (!feedWin || feedWin.isDestroyed()) return null;
-    const width = Math.round(clampNumber(raw.width, OVERLAY_MIN_FEED_WIDTH, OVERLAY_MAX_FEED_WIDTH));
-    const height = Math.max(24, feedHeight || feedGeom.height || OVERLAY_FEED_DEFAULT_HEIGHT);
-    const x = Math.round(clampNumber(raw.x, area.x, Math.max(area.x, area.x + area.width - width)));
-    const y = Math.round(clampNumber(raw.y, area.y, Math.max(area.y, area.y + area.height - height)));
+    const height = Math.max(24, Math.round(numberOr(feedHeight || feedGeom.height, OVERLAY_FEED_DEFAULT_HEIGHT)));
+    const width = Math.round(clampNumber(
+      numOr(data.width, feedGeom.width), OVERLAY_MIN_FEED_WIDTH, OVERLAY_MAX_FEED_WIDTH
+    ));
+    const x = Math.round(clampNumber(
+      numOr(data.x, feedGeom.x), area.x, Math.max(area.x, area.x + area.width - width)
+    ));
+    const y = Math.round(clampNumber(
+      numOr(data.y, feedGeom.y), area.y, Math.max(area.y, area.y + area.height - height)
+    ));
     try {
       feedWin.setBounds({ x, y, width, height });
     } catch (err) {
@@ -3032,7 +3840,57 @@ function applyEditorPanelBounds(panel, raw) {
       return null;
     }
     feedGeom = { x, y, width, height };
-    return { x, y, width, height };
+    applyAttach();
+    return { x, y, width, height, styleChanged: attachChanged };
+  }
+  if (panel === 'teleport') {
+    const style = styleElement('teleport');
+    const current = teleportWindowBounds();
+    const width = Math.round(clampNumber(
+      numOr(data.width, current.width), TELEPORT_MIN_WIDTH, TELEPORT_MAX_WIDTH
+    ));
+    const height = Math.round(clampNumber(
+      numOr(data.height, current.height), TELEPORT_MIN_HEIGHT, TELEPORT_MAX_HEIGHT
+    ));
+    const x = Math.round(clampNumber(
+      numOr(data.x, current.x), area.x, Math.max(area.x, area.x + area.width - width)
+    ));
+    const y = Math.round(clampNumber(
+      numOr(data.y, current.y), area.y, Math.max(area.y, area.y + area.height - height)
+    ));
+    if (style.x !== x || style.y !== y || style.width !== width || style.height !== height) styleChanged = true;
+    style.x = x;
+    style.y = y;
+    style.width = width;
+    style.height = height;
+    if (teleportWin && !teleportWin.isDestroyed()) {
+      try {
+        teleportWin.setBounds({ x, y, width, height });
+      } catch (err) {
+        log('editor teleport setBounds failed', err && err.message ? err.message : String(err));
+      }
+    }
+    applyAttach();
+    return { x, y, width, height, styleChanged: styleChanged || attachChanged };
+  }
+  if (panel === 'hint') {
+    const hint = styleElement('hint');
+    const mapRect = editorMapRect();
+    const current = editorHintRect(mapRect);
+    const rx = numOr(data.x, current.x);
+    const ry = numOr(data.y, current.y);
+    const size = Math.max(1, mapRect.width);
+    // Inverse of editorHintRect: x is the centre (-w/2), y is the top edge.
+    const fx = styleRound(clampNumber((rx + current.width / 2 - mapRect.x) / size, 0, 1), 5);
+    const fy = styleRound(clampNumber((ry - mapRect.y) / size, 0, 1), 5);
+    if (hint.fx !== fx || hint.fy !== fy) {
+      hint.fx = fx;
+      hint.fy = fy;
+      styleChanged = true;
+    }
+    applyAttach();
+    const rect = editorHintRect(mapRect);
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, styleChanged: styleChanged || attachChanged };
   }
   return null;
 }
@@ -3042,15 +3900,100 @@ function editorSenderOk(event) {
     && event && event.sender === editorWin.webContents);
 }
 
+// editor:set-style patch validation. Only enabled/scale/opacity/color (and
+// fx/fy for the hint) are accepted; unknown keys and invalid values are
+// ignored so a buggy renderer can never corrupt the style file.
+function applyStylePatch(element, rawPatch) {
+  const el = styleElement(element);
+  const patch = rawPatch && typeof rawPatch === 'object' && !Array.isArray(rawPatch) ? rawPatch : {};
+  let changed = false;
+  let enabledChanged = false;
+  let enabledRequested = false;
+  if (Object.prototype.hasOwnProperty.call(patch, 'enabled')) {
+    const next = styleBoolOrNull(patch.enabled);
+    if (next !== null) {
+      enabledRequested = true;
+      if (next !== el.enabled) {
+        el.enabled = next;
+        changed = true;
+        enabledChanged = true;
+      }
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'scale')) {
+    const n = styleFiniteNumber(patch.scale);
+    if (n !== null) {
+      const next = Math.round(clampNumber(n, STYLE_SCOPE.scale[0], STYLE_SCOPE.scale[1]));
+      if (next !== el.scale) {
+        el.scale = next;
+        changed = true;
+      }
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'opacity')) {
+    const n = styleFiniteNumber(patch.opacity);
+    if (n !== null) {
+      const next = Math.round(clampNumber(n, STYLE_SCOPE.opacity[0], STYLE_SCOPE.opacity[1]));
+      if (next !== el.opacity) {
+        el.opacity = next;
+        changed = true;
+      }
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'color')) {
+    if (patch.color === null) {
+      if (el.color !== null) {
+        el.color = null;
+        changed = true;
+      }
+    } else if (typeof patch.color === 'string') {
+      const next = normalizeHexColor(patch.color, null);
+      if (next && next !== el.color) {
+        el.color = next;
+        changed = true;
+      }
+    }
+  }
+  if (element === 'hint') {
+    for (const key of ['fx', 'fy']) {
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      const n = styleFiniteNumber(patch[key]);
+      if (n === null) continue;
+      const next = styleRound(clampNumber(n, 0, 1), 5);
+      if (next !== el[key]) {
+        el[key] = next;
+        changed = true;
+      }
+    }
+  }
+  return { changed, enabledChanged, enabledRequested };
+}
+
 ipcMain.on('editor:set-bounds', (event, raw) => {
   if (!editorSenderOk(event)) return;
   const data = raw && typeof raw === 'object' ? raw : {};
-  const applied = applyEditorPanelBounds(String(data.panel || ''), data);
+  const panel = String(data.panel || '');
+  const applied = applyEditorPanelBounds(panel, data);
   if (!applied) return;
   overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
-  scheduleGeomWrite();
-  sendEditorState();
-  if (data.final === true) log('editor commit', { panel: data.panel, bounds: applied });
+  if (applied.styleChanged) scheduleStylePersist(data.final === true);
+  if (panel === 'teleport' || panel === 'hint') {
+    // style-owned geometry / anchors: push the live previews (teleport window
+    // bounds, hint position in the map payload, opacities) and the editor state.
+    applyOverlayState(overlayState || {});
+  } else {
+    // map/HUD/kill-feed keep using overlay_geom.json for the backend.
+    scheduleGeomWrite();
+    sendOverlayState();
+    sendEditorState();
+  }
+  if (data.final === true) {
+    log('editor commit', {
+      panel,
+      bounds: { x: applied.x, y: applied.y, width: applied.width, height: applied.height },
+      styleChanged: Boolean(applied.styleChanged)
+    });
+  }
 });
 
 ipcMain.on('editor:close', (event) => {
@@ -3061,6 +4004,98 @@ ipcMain.on('editor:close', (event) => {
 ipcMain.on('editor:request-state', (event) => {
   if (!editorSenderOk(event)) return;
   sendEditorState();
+});
+
+// editor:set-style {element, patch} -> validate, persist atomically, sync the
+// enabled toggle to the backend for map/hud/killfeed, then re-apply the overlay
+// (payloads + window opacities + editor state). Colours never go to the host.
+ipcMain.on('editor:set-style', (event, raw) => {
+  if (!editorSenderOk(event)) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const element = typeof raw === 'string' ? raw : String(data.element || data.id || '');
+  if (!validStyleElementId(element)) return;
+  const patch = data.patch && typeof data.patch === 'object' && !Array.isArray(data.patch) ? data.patch : {};
+  const result = applyStylePatch(element, patch);
+  // Any valid `enabled` patch is mirrored to the backend for map/hud/killfeed,
+  // even when style.enabled already had that value: the effective toggle can
+  // still be off because the backend flag (disable_minimap / hud.enabled /
+  // killfeed.enabled) is off, and pressing «Показывать» must switch it back on.
+  if (result.enabledRequested && (element === 'map' || element === 'hud' || element === 'killfeed')) {
+    syncBackendEnabled(element, styleElement(element).enabled === true);
+  }
+  if (!result.changed) {
+    sendEditorState();
+    return;
+  }
+  writeOverlayStyleNow();
+  const current = styleElement(element);
+  log('editor style', {
+    element,
+    enabled: current.enabled,
+    scale: current.scale,
+    opacity: current.opacity,
+    color: current.color,
+    enabledChanged: result.enabledChanged,
+    enabledRequested: result.enabledRequested
+  });
+  applyOverlayState(overlayState || {});
+});
+
+// editor:set-snap {mode, grid_size}: persisted editor snapping mode / grid step.
+ipcMain.on('editor:set-snap', (event, raw) => {
+  if (!editorSenderOk(event)) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  let changed = false;
+  if (typeof data.mode === 'string' && STYLE_SNAP_MODES.indexOf(data.mode) >= 0
+    && overlayStyle.snap_mode !== data.mode) {
+    overlayStyle.snap_mode = data.mode;
+    changed = true;
+  }
+  const rawGrid = data.grid_size !== undefined ? data.grid_size : data.gridSize;
+  const grid = styleFiniteNumber(rawGrid);
+  if (grid !== null) {
+    const next = Math.round(clampNumber(grid, STYLE_SCOPE.grid[0], STYLE_SCOPE.grid[1]));
+    if (next !== overlayStyle.grid_size) {
+      overlayStyle.grid_size = next;
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeOverlayStyleNow();
+    log('editor snap', { snap_mode: overlayStyle.snap_mode, grid_size: overlayStyle.grid_size });
+  }
+  sendEditorState();
+});
+
+// editor:select {id}: runtime-only selection echoed back in editor:state.
+ipcMain.on('editor:select', (event, raw) => {
+  if (!editorSenderOk(event)) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const id = typeof raw === 'string' ? raw : String(data.id !== undefined ? data.id : '');
+  if (!validStyleElementId(id)) return;
+  if (selectedId !== id) {
+    selectedId = id;
+    log('editor select', { id });
+  }
+  sendEditorState();
+});
+
+// editor:reset-element {element}: appearance/enabled/attach back to factory
+// defaults (teleport geometry -> auto bottom-right 360x132; hint anchor ->
+// 0.5/0.012). Map/HUD/kill-feed position is kept; the backend toggle is
+// re-enabled for those three.
+ipcMain.on('editor:reset-element', (event, raw) => {
+  if (!editorSenderOk(event)) return;
+  const data = raw && typeof raw === 'object' ? raw : {};
+  const element = typeof raw === 'string' ? raw : String(data.element || data.id || '');
+  if (!validStyleElementId(element)) return;
+  overlayStyle.elements[element] = defaultStyleElement(element);
+  writeOverlayStyleNow();
+  if (element === 'map' || element === 'hud' || element === 'killfeed') {
+    syncBackendEnabled(element, true);
+  }
+  log('editor reset element', { element });
+  applyOverlayState(overlayState || {});
 });
 
 // -------------------------------------------------------------- geometry file
@@ -3223,15 +4258,41 @@ ipcMain.on('overlay:hud-height', (event, rawHeight) => {
 ipcMain.on('overlay:map-extra', (event, rawHeight) => {
   if (!mapWin || mapWin.isDestroyed() || event.sender !== mapWin.webContents) return;
   const extra = Math.round(clampNumber(rawHeight, 0, 320));
-  if (Math.abs(extra - mapPanelExtra) < 1) return;
-  mapPanelExtra = extra;
   const map = overlayMapPayload(overlayState);
-  if (map.position !== 'panel') return; // caption mode is fixed at `caption`
-  applyMapBounds(map);
-  overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
-  scheduleGeomWrite();
-  sendEditorState();
-  log('overlay map stats area', { extra });
+  if (map.big_map) return; // full-screen menu: no stats area below the plate to measure
+  // Both modes are measured by the map renderer: the stats block below the
+  // square plate is either the compact caption strip (scaled: 12/24/36/48 px)
+  // or the 2x2 stats panel (36..140 px). Store per mode so caption<->panel
+  // switches keep a valid height until the next measurement arrives.
+  const panelMode = map.position === 'panel';
+  const previous = panelMode ? mapPanelExtra : mapCaptionExtra;
+  const unchanged = Math.abs(extra - previous) < 1;
+  if (panelMode) mapPanelExtra = extra;
+  else mapCaptionExtra = extra;
+  // Measured extra is authoritative: resize the window height directly around
+  // its current bounds (like overlay:hud-height) instead of going through
+  // applyMapBounds(), which must not snap x/y/width back to a possibly stale
+  // state mid-drag and is skipped while overlayGeomLockUntil is active. Even
+  // when the stored measurement is unchanged the current height is checked, so
+  // returning from panel mode to caption mode with the same scale still fixes
+  // the window height. The host ignores the caption in overlay_geom.json (it
+  // always sends its own 24 px CAPTION_H), so persisting the measured strip is
+  // feedback-safe.
+  const bounds = mapWin.getBounds();
+  const wantedHeight = Math.max(40, Math.round(bounds.width + mapExtraTarget(map)));
+  if (unchanged && Math.abs(bounds.height - wantedHeight) < 1) return;
+  if (Math.abs(bounds.height - wantedHeight) >= 1) {
+    try {
+      mapWin.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: wantedHeight });
+      mapGeom = { x: bounds.x, y: bounds.y, size: bounds.width, caption: wantedHeight - bounds.width };
+      scheduleGeomWrite();
+      sendEditorState();
+    } catch (err) {
+      log('overlay map stats resize failed', err && err.message ? err.message : String(err));
+      return;
+    }
+  }
+  log('overlay map stats area', { mode: panelMode ? 'panel' : 'caption', extra, height: wantedHeight });
 });
 
 ipcMain.on('overlay:killfeed-size', (event, raw) => {
@@ -3267,6 +4328,31 @@ ipcMain.on('overlay:killfeed-size', (event, raw) => {
   overlayGeomLockUntil = Date.now() + OVERLAY_GEOM_LOCK_MS;
   scheduleGeomWrite();
   setOverlayWindowVisible(feedWin, true, 'killfeed');
+  sendEditorState();
+});
+
+// Measured hint rect (CSS px inside the square map plate) reported by the map
+// renderer. The editor uses it for the hint panel box and to convert a dragged
+// absolute rect back into fx/fy anchors stored in overlay_style.json.
+ipcMain.on('overlay:hint-size', (event, raw) => {
+  if (!mapWin || mapWin.isDestroyed() || event.sender !== mapWin.webContents) return;
+  let width = NaN;
+  let height = NaN;
+  if (Array.isArray(raw)) {
+    width = Number(raw[0]);
+    height = Number(raw[1]);
+  } else if (raw && typeof raw === 'object') {
+    width = Number(raw.width);
+    height = Number(raw.height);
+  }
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  const next = {
+    width: Math.round(clampNumber(width, 20, 1200)),
+    height: Math.round(clampNumber(height, 10, 400))
+  };
+  if (next.width === hintSize.width && next.height === hintSize.height) return;
+  hintSize = next;
+  log('overlay hint size', hintSize);
   sendEditorState();
 });
 
@@ -3547,6 +4633,7 @@ function hardExit() {
 function quitApp() {
   if (shuttingDown) return;
   shuttingDown = true;
+  flushStylePersist();
   stopWatchers();
   stopOverlayWatcher();
   if (steamLoginCancel) steamLoginCancel();
@@ -3564,6 +4651,7 @@ function quitApp() {
 function requestClose() {
   if (shuttingDown) return;
   shuttingDown = true;
+  flushStylePersist();
   stopWatchers();
   stopOverlayWatcher();
   if (steamLoginCancel) steamLoginCancel();
@@ -3823,8 +4911,11 @@ ipcMain.handle('genoma:send', async (_event, cmd, args) => {
     || (name === 'set_editor_open' && args && args.value !== false && args.value !== 0)) {
     editorSuppressReopen = false;
     // The host state may still say open=true (stale) or may only flip on the
-    // next poll; honour the explicit request right away.
-    applyEditorState();
+    // next poll; honour the explicit request right away: re-apply the whole
+    // overlay so the editor previews (map/HUD/kill-feed/teleport/hint) are
+    // forced visible in the same pass that creates the editor window.
+    if (overlayState) applyOverlayState(overlayState);
+    else applyEditorState();
   }
   return deliverCommand({ cmd: name, args: normalizeArgs(args) });
 });
@@ -4156,6 +5247,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', () => {
+    flushStylePersist();
     stopWatchers();
     stopOverlayWatcher();
     if (steamLoginCancel) steamLoginCancel();

@@ -21,13 +21,20 @@
  *   overlay.onState(cb)  -> unsubscribe()  overlay map/HUD payloads from main
  *   overlay.setHudHeight(px)  content height of the HUD panel (window follows)
  *   overlay.setMapExtra(px)   measured stats area below the square map
+ *   overlay.setHintSize(w, h) measured hint rect inside the square map plate
  *   overlay.onTeleport(cb)    -> unsubscribe()  incoming teleport request or null
  *   overlay.respondTeleport(id, accept) -> Promise  accept/decline a request
  *
  * Full-screen GUI editor (electron/overlay/editor.*) uses window.genoma.editor:
- *   editor.onState(cb)       -> unsubscribe()  editor payload (panels, origin, work area)
+ *   editor.onState(cb)       -> unsubscribe()  editor payload (all 5 panels with
+ *                                               appearance/attach, work area, snap)
  *   editor.requestState()    -> ask main to push the current editor payload
- *   editor.setBounds(panel, rect) -> move/resize the real map/HUD window live
+ *   editor.setBounds(panel, rect) -> move/resize a live element; rect may carry
+ *                                   attach:{to,dx,dy}|null or detach:true
+ *   editor.setStyle(element, patch) -> enabled/scale/opacity/color (+fx/fy hint)
+ *   editor.select(id)        -> runtime-only selected panel id
+ *   editor.setSnap(mode, gridSize) -> persist snapping mode + grid step
+ *   editor.resetElement(element) -> reset one element to defaults
  *   editor.close()           -> ask the host to close the editor (set_editor_open false)
  */
 
@@ -147,6 +154,13 @@ contextBridge.exposeInMainWorld('genoma', {
         height: Number(height) || 0,
         entries: Number(entries) || 0
       });
+    },
+
+    setHintSize(width, height) {
+      ipcRenderer.send('overlay:hint-size', {
+        width: Number(width) || 0,
+        height: Number(height) || 0
+      });
     }
   },
 
@@ -163,6 +177,29 @@ contextBridge.exposeInMainWorld('genoma', {
       const payload = Object.assign({}, rect && typeof rect === 'object' ? rect : {});
       payload.panel = typeof panel === 'string' ? panel : '';
       ipcRenderer.send('editor:set-bounds', payload);
+    },
+
+    setStyle(element, patch) {
+      ipcRenderer.send('editor:set-style', {
+        element: typeof element === 'string' ? element : '',
+        patch: patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}
+      });
+    },
+
+    select(id) {
+      ipcRenderer.send('editor:select', { id: typeof id === 'string' ? id : '' });
+    },
+
+    setSnap(mode, gridSize) {
+      const payload = { mode: typeof mode === 'string' ? mode : '' };
+      if (gridSize !== undefined && gridSize !== null) payload.grid_size = Number(gridSize);
+      ipcRenderer.send('editor:set-snap', payload);
+    },
+
+    resetElement(element) {
+      ipcRenderer.send('editor:reset-element', {
+        element: typeof element === 'string' ? element : ''
+      });
     },
 
     close() {
