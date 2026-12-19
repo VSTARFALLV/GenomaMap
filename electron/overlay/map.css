@@ -95,6 +95,7 @@ body.editor-disabled .stats-slot {
   max-height: none;
   object-fit: fill;
   transform-origin: 0 0;
+  will-change: transform;
   image-rendering: auto;
   pointer-events: none;
   -webkit-user-drag: none;
@@ -118,6 +119,7 @@ body.editor-disabled .stats-slot {
   max-width: none;
   max-height: none;
   transform-origin: 0 0;
+  will-change: transform;
   pointer-events: none;
   -webkit-user-drag: none;
   opacity: 0;
@@ -293,12 +295,15 @@ body.editor-disabled .stats-slot {
 
 .marker {
   position: absolute;
+  left: 0;
+  top: 0;
   width: var(--ms, 8px);
   height: var(--ms, 8px);
   border-radius: 50%;
   background: var(--mc, #8ef07a);
   box-shadow: 0 0 calc(8px * var(--ui-scale, 1)) var(--mc, #8ef07a);
-  transform: translate(-50%, -50%);
+  transform: translate3d(0px, 0px, 0) translate(-50%, -50%);
+  will-change: transform;
   pointer-events: auto;
   transition: box-shadow 0.12s ease;
 }
@@ -1295,10 +1300,19 @@ body.big-map-active .map-root {
   z-index: 5;
 }
 
+/* During a drag the marker/label layers are moved as a whole on the GPU. */
+.map-view.panning .markers,
+.map-view.panning .marker-labels {
+  will-change: transform;
+}
+
 .mlabel {
   position: absolute;
+  left: 0;
+  top: 0;
   pointer-events: auto;
-  transform: translate(-50%, -100%);
+  transform: translate3d(0px, 0px, 0) translate(-50%, -100%);
+  will-change: transform;
   max-width: calc(220px * var(--ui-scale, 1));
   padding: calc(4px * var(--ui-scale, 1)) calc(7px * var(--ui-scale, 1)) calc(5px * var(--ui-scale, 1));
   border-radius: calc(8px * var(--ui-scale, 1));

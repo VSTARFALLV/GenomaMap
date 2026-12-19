@@ -261,11 +261,18 @@
   let heatPending = null;
   let lastHeatButtonKey = '';
   let imgStyleKey = '';
+  let imgSizeKey = '';
   let heatRawCanvas = null;
   let heatBrightness = loadHeatBrightness();
 
   // view-mode interaction state
-  const pan = { active: false, startX: 0, startY: 0, left: 0, top: 0 };
+  const pan = {
+    active: false, startX: 0, startY: 0, left: 0, top: 0, zoom: 1,
+    pendingX: null, pendingY: null
+  };
+  let panFrame = 0;
+  let viewRenderFrame = 0;
+  let wheelSendTimer = 0;
   let viewLockUntil = 0;
   let sentView = null;
   let sendFrame = 0;
@@ -587,15 +594,23 @@
       imgStyleKey = key;
       const dx = -left * scaled;
       const dy = -top * scaled;
-      el.img.style.width = scaled + 'px';
-      el.img.style.height = scaled + 'px';
-      el.img.style.transform = `translate(${dx}px, ${dy}px)`;
+      const sizeKey = scaled.toFixed(2);
+      if (sizeKey !== imgSizeKey) {
+        imgSizeKey = sizeKey;
+        el.img.style.width = scaled + 'px';
+        el.img.style.height = scaled + 'px';
+        if (el.heatmap) {
+          el.heatmap.style.width = scaled + 'px';
+          el.heatmap.style.height = scaled + 'px';
+        }
+      }
+      // translate3d keeps the map bitmap and heat layer on the compositor, so
+      // dragging the view does not repaint them in software.
+      el.img.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
       // The heat-map canvas is a direct sibling of the map image and uses the
       // exact same geometry, so pan/zoom transforms it without any redraw.
       if (el.heatmap) {
-        el.heatmap.style.width = scaled + 'px';
-        el.heatmap.style.height = scaled + 'px';
-        el.heatmap.style.transform = `translate(${dx}px, ${dy}px)`;
+        el.heatmap.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
       }
     }
     return { size, zoom, left, top };
@@ -865,6 +880,13 @@
     const dt = animLastTs ? clamp((now - animLastTs) / 1000, 0.001, 0.05) : 1 / 60;
     animLastTs = now;
     if (!animAllowed()) {
+      animLastTs = 0;
+      return;
+    }
+    // While the user drags the map, the whole marker/label layer is translated
+    // by the pan rAF on the compositor; per-marker easing pauses so it cannot
+    // fight the drag. It resumes from the latest targets on release.
+    if (pan.active) {
       animLastTs = 0;
       return;
     }
@@ -1192,8 +1214,8 @@
       if (node._x !== x || node._y !== y) {
         node._x = x;
         node._y = y;
-        node.style.left = x + 'px';
-        node.style.top = y + 'px';
+        // transform (not left/top) so animated dots stay on the compositor.
+        node.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
       }
       // A visible minimap tooltip stays glued to its animated marker.
       if (tooltipFor === key) {
@@ -2617,18 +2639,6 @@
       below = true;
       top = y + 16 * ui;
     }
-    const setTransform = () => {
-      const value = below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)';
-      if (record.transform !== value) {
-        record.transform = value;
-        node.style.transform = value;
-      }
-    };
-    setTransform();
-    if (record.left !== left) {
-      record.left = left;
-      node.style.left = left + 'px';
-    }
     const rect = {
       left: left - width / 2,
       right: left + width / 2,
@@ -2649,14 +2659,18 @@
       if (rect.top < 2) {
         below = true;
         top = y + 16 * ui + attempt * (height + 4 * ui);
-        setTransform();
         rect.top = top;
         rect.bottom = top + height;
       }
     }
-    if (record.top !== top) {
+    // One composited transform per label instead of left/top (layout) writes:
+    // animated labels and whole-map panning stay on the GPU.
+    const value = `translate3d(${left}px, ${top}px, 0) ${below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)'}`;
+    if (record.transform !== value) {
+      record.transform = value;
+      record.left = left;
       record.top = top;
-      node.style.top = top + 'px';
+      node.style.transform = value;
     }
     placed.push(rect);
   }
@@ -2906,23 +2920,84 @@
 
   function renderMapOnly() {
     const view = viewTransform();
+    // During a drag the bitmap/heat layer move via viewTransform(), while the
+    // marker/label layers are shifted as a whole on the compositor (see
+    // applyPanFrame); touching every child here would only cause layout work
+    // and fight the drag. A full repaint happens on mouse release.
+    if (pan.active) return;
     paintMarkers(view);
     layoutLabels(view);
   }
 
   /* ------------------------------------------------- view-mode pan and zoom */
 
+  function applyPanFrame() {
+    panFrame = 0;
+    if (!pan.active || pan.pendingX === null || pan.pendingY === null) return;
+    const size = viewSize();
+    const zoom = pan.zoom || state.zoom;
+    const next = clampView(
+      pan.left - (pan.pendingX - pan.startX) / (zoom * size),
+      pan.top - (pan.pendingY - pan.startY) / (zoom * size),
+      zoom
+    );
+    state.zoom = zoom;
+    state.left = next.left;
+    state.top = next.top;
+    liveView.left = next.left;
+    liveView.top = next.top;
+    liveView.zoom = zoom;
+    manualViewUntil = Date.now() + VIEW_LOCK_MS + 150;
+    // Bitmap + heat map: update transform only (GPU compositor).
+    viewTransform();
+    // Markers + labels: one translate3d per layer instead of repositioning
+    // every node / rebuilding the label layout on each pointer event.
+    const dx = (pan.left - next.left) * zoom * size;
+    const dy = (pan.top - next.top) * zoom * size;
+    const shift = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+    if (el.markers) el.markers.style.transform = shift;
+    if (el.labels) el.labels.style.transform = shift;
+  }
+
+  function scheduleViewRender() {
+    if (viewRenderFrame) return;
+    viewRenderFrame = requestAnimationFrame(() => {
+      viewRenderFrame = 0;
+      if (!pan.active) renderMapOnly();
+    });
+  }
+
+  function scheduleWheelSend() {
+    if (wheelSendTimer) clearTimeout(wheelSendTimer);
+    wheelSendTimer = setTimeout(() => {
+      wheelSendTimer = 0;
+      flushViewSend();
+    }, 160);
+  }
+
   function onPanDown(event) {
     if (!(state.edit || state.big_map) || event.button !== 0) return;
     if (event.target && event.target.closest
       && event.target.closest('.marker, .mlabel')) return;
     event.preventDefault();
+    if (pan.active) return;
+    // Freeze the marker/label children at the currently painted view first:
+    // the drag then only moves their parent layers.
+    hideTooltip();
+    const baseView = viewTransform();
+    paintMarkers(baseView);
+    layoutLabels(baseView);
+    el.markers.style.transform = '';
+    el.labels.style.transform = '';
     pan.active = true;
     pan.startX = event.clientX;
     pan.startY = event.clientY;
     // Start from what is on screen right now (the follow camera may be mid-ease).
     pan.left = liveView.left;
     pan.top = liveView.top;
+    pan.zoom = liveView.zoom;
+    pan.pendingX = null;
+    pan.pendingY = null;
     el.view.classList.add('panning');
     window.addEventListener('mousemove', onPanMove);
     window.addEventListener('mouseup', onPanUp);
@@ -2930,35 +3005,39 @@
 
   function onPanMove(event) {
     if (!pan.active) return;
-    const size = viewSize();
-    const zoom = state.zoom;
-    const span = 1 / zoom;
-    const next = clampView(
-      pan.left - (event.clientX - pan.startX) / (zoom * size),
-      pan.top - (event.clientY - pan.startY) / (zoom * size),
-      zoom
-    );
-    state.left = next.left;
-    state.top = next.top;
-    liveView.left = next.left;
-    liveView.top = next.top;
-    liveView.zoom = next.zoom;
-    manualViewUntil = Date.now() + VIEW_LOCK_MS + 150;
-    renderMapOnly();
-    queueViewSend();
+    // High-polling mice can fire 500+ mousemove events/s: remember only the
+    // latest position and do the actual work once per animation frame.
+    pan.pendingX = event.clientX;
+    pan.pendingY = event.clientY;
+    if (!panFrame) panFrame = requestAnimationFrame(applyPanFrame);
   }
 
-  function onPanUp() {
+  function onPanUp(event) {
     if (!pan.active) return;
+    if (event && typeof event.clientX === 'number' && typeof event.clientY === 'number') {
+      pan.pendingX = event.clientX;
+      pan.pendingY = event.clientY;
+    }
+    if (panFrame) {
+      cancelAnimationFrame(panFrame);
+      panFrame = 0;
+    }
+    applyPanFrame();
     pan.active = false;
     el.view.classList.remove('panning');
     window.removeEventListener('mousemove', onPanMove);
     window.removeEventListener('mouseup', onPanUp);
+    el.markers.style.transform = '';
+    el.labels.style.transform = '';
+    // Full label reconciliation once, then sync the view to the backend once.
+    renderMapOnly();
+    ensureAnimLoop();
     flushViewSend();
   }
 
   function onWheel(event) {
     if (!(state.edit || state.big_map)) return;
+    if (pan.active) return;
     event.preventDefault();
     const direction = event.deltaY < 0 ? 1 : -1;
     const factor = direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
@@ -2985,8 +3064,10 @@
     liveView.left = next.left;
     liveView.top = next.top;
     manualViewUntil = Date.now() + VIEW_LOCK_MS + 150;
-    renderMapOnly();
-    queueViewSend();
+    // Paint at most once per frame and tell the backend after the wheel burst
+    // settles; the frontend never waits for the round-trip.
+    scheduleViewRender();
+    scheduleWheelSend();
   }
 
   /* ------------------------------------------------------------------ render */
@@ -3048,9 +3129,10 @@
   function apply(payload) {
     const next = normalize(payload);
     const now = Date.now();
-    if (viewLockUntil > now && sentView && !sameView(viewOf(next), sentView)) {
-      // The host has not applied our view yet: keep the local view instead of
-      // snapping back to a stale echo.
+    const localInteraction = pan.active || Date.now() < manualViewUntil;
+    if (localInteraction || (viewLockUntil > now && sentView && !sameView(viewOf(next), sentView))) {
+      // While dragging/wheeling (and until the host confirms our view), keep
+      // the local view: the backend echo must never pull the map back.
       next.left = state.left;
       next.top = state.top;
       next.zoom = state.zoom;
