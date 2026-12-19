@@ -233,6 +233,36 @@
     const source = raw && typeof raw === 'object' ? raw : {};
     const stats = Array.isArray(source.stats) ? source.stats : [];
     const hotkeys = source.hotkeys && typeof source.hotkeys === 'object' ? source.hotkeys : {};
+    const rawAppearance = source.appearance && typeof source.appearance === 'object' ? source.appearance : {};
+    const rawHint = source.hint && typeof source.hint === 'object' ? source.hint : {};
+    const numberIn = (value, lo, hi, fallback) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? clamp(number, lo, hi) : fallback;
+    };
+    const editorPreview = source.editor_preview === true || rawAppearance.editor_preview === true;
+    const hintPreview = editorPreview || rawHint.editor_preview === true;
+    // Per-element appearance from the main process: scale 50..200%, effective
+    // #rrggbb accent (labels/stats for the map; hint has its own block below).
+    // Opacity is applied by main via window.setOpacity and never multiplied
+    // here; the renderer only adds the `editor-disabled` preview dim class.
+    const appearance = {
+      scale: numberIn(rawAppearance.scale, 50, 200, 100),
+      opacity: numberIn(rawAppearance.opacity, 20, 100, 100),
+      color: normalizePanelColor(rawAppearance.color) || null,
+      enabled: rawAppearance.enabled !== false,
+      editor_preview: editorPreview,
+      editor_disabled: editorPreview && rawAppearance.editor_disabled === true
+    };
+    const hint = {
+      enabled: rawHint.enabled !== false,
+      fx: numberIn(rawHint.fx, 0, 1, 0.5),
+      fy: numberIn(rawHint.fy, 0, 1, 0.012),
+      scale: numberIn(rawHint.scale, 50, 200, 100),
+      opacity: numberIn(rawHint.opacity, 20, 100, 100),
+      color: normalizePanelColor(rawHint.color) || '#a855f7',
+      editor_preview: hintPreview,
+      editor_disabled: hintPreview && rawHint.editor_disabled === true
+    };
     return {
       visible: source.visible !== false,
       base_url: typeof source.base_url === 'string' && source.base_url
@@ -252,6 +282,9 @@
       position: source.position === 'panel' ? 'panel' : 'caption',
       style: source.style === 'numbers' ? 'numbers' : 'bars',
       stats_color: normalizePanelColor(source.stats_color) || '#a855f7',
+      editor_preview: editorPreview,
+      appearance,
+      hint,
       follow: source.follow === true,
       hotkeys: {
         follow: typeof hotkeys.follow === 'string' && hotkeys.follow ? hotkeys.follow : 'F1',
@@ -483,9 +516,16 @@
     return 8 * Math.min(2, 1 + 0.2 * (Math.max(1, zoom) - 1));
   }
 
+  function uiScale() {
+    return state.appearance.scale / 100;
+  }
+
   function renderMarkers(view) {
     const alive = new Set();
-    const radius = markerSize(view.zoom);
+    const ui = uiScale();
+    // Marker dots grow/shrink with the element scale (big map labels use the
+    // same factor); the map image itself is not rescaled.
+    const radius = markerSize(view.zoom) * ui;
     const markers = activeMarkers();
     for (let index = 0; index < markers.length; index += 1) {
       const marker = markers[index] || {};
@@ -507,7 +547,7 @@
       const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
       node.style.setProperty('--mc', color);
       // --ms is inline, so the selected marker's bigger size is set here too.
-      node.style.setProperty('--ms', (marker.self ? radius + 3 : (selectedParked ? radius + 5 : radius)) + 'px');
+      node.style.setProperty('--ms', (marker.self ? radius + 3 * ui : (selectedParked ? radius + 5 * ui : radius)) + 'px');
       node.dataset.steamId = marker.steamId || '';
       node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
       node.dataset.kind = marker.kind || 'unknown';
@@ -764,8 +804,9 @@
     }
     el.infoMode.textContent = parkedMode ? 'СЛОТЫ' : (generalMode ? 'ОБЩЕЕ' : (ally ? 'СОЮЗНИК' : 'ВЫ'));
     el.infoMode.classList.toggle('ally', Boolean(ally) && mapMode);
-    // Hint over the map: only in the menu and only while allies are shown.
-    if (el.mapHint) el.mapHint.hidden = !(state.big_map && mapMode);
+    // Hint over the map: in the menu only while allies are shown; in the GUI
+    // editor it is always previewed so it can be positioned/styled.
+    syncHint();
     if (mapMode) el.allyHint.textContent = 'Нажмите на союзника для телепортации';
 
     // Own character block is ALWAYS rendered from map.self (own vitals, never
@@ -1545,7 +1586,9 @@
       if (pos.x < -10 || pos.y < -10 || pos.x > view.size + 10 || pos.y > view.size + 10) return;
       allies.push({ marker, x: pos.x, y: pos.y });
     });
-    const threshold = 82;
+    // Cluster radius follows the label scale so labels that grow with
+    // appearance.scale still cluster at the same on-screen distance.
+    const threshold = 82 * uiScale();
     const groups = [];
     for (const item of allies) {
       let group = groups.find((candidate) => {
@@ -1571,6 +1614,7 @@
     }
     const key = [
       Math.round(view.size), view.left.toFixed(4), view.top.toFixed(4), view.zoom.toFixed(3),
+      uiScale().toFixed(3),
       state.parked_mode === true ? parkedSelectedId : '',
       activeMarkers().map((marker) => `${marker.self ? 's' : (marker.parked ? 'p' : 'a')}:`
         + `${marker.steamId || ''}:${marker.id || ''}:${marker.name}:${marker.dino}:${marker.grow}:`
@@ -1649,11 +1693,12 @@
       node.addEventListener('mousedown', (event) => event.stopPropagation());
       el.labels.appendChild(node);
       const minY = Math.min(...group.items.map((item) => item.y));
-      placeLabel(node, group.cx, minY - 8, placed, size);
+      placeLabel(node, group.cx, minY - 8 * uiScale(), placed, size);
     }
   }
 
   function placeLabel(node, x, y, placed, size) {
+    const ui = uiScale();
     const width = node.offsetWidth || 120;
     const height = node.offsetHeight || 30;
     const half = Math.min(width / 2, size / 2 - 4);
@@ -1662,7 +1707,7 @@
     let below = false;
     if (top - height < 4) {
       below = true;
-      top = y + 16;
+      top = y + 16 * ui;
     }
     node.style.transform = below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)';
     node.style.left = left + 'px';
@@ -1680,13 +1725,13 @@
         || rect.bottom < other.top - 2
         || rect.top > other.bottom + 2));
       if (!hit) break;
-      const shift = hit.top - rect.bottom - 4;
+      const shift = hit.top - rect.bottom - 4 * ui;
       top += shift;
       rect.top = below ? top : top - height;
       rect.bottom = below ? top + height : top;
       if (rect.top < 2) {
         below = true;
-        top = y + 16 + attempt * (height + 4);
+        top = y + 16 * ui + attempt * (height + 4 * ui);
         node.style.transform = 'translate(-50%, 0)';
         node.style.top = top + 'px';
         rect.top = top;
@@ -1722,6 +1767,8 @@
       el.view.style.height = size + 'px';
       el.slot.style.width = size + 'px';
       renderMapOnly();
+      // The square just changed: re-measure the hint against the new plate.
+      scheduleHintMeasure();
     }
   }
 
@@ -1747,8 +1794,10 @@
       closeParkingModal();
       parkingOptimisticUntil = 0;
     }
-    fillInfoCard();
+    // Layout the big-map square BEFORE the hint measurement scheduled by
+    // fillInfoCard()/syncHint(), so the first setHintSize is already correct.
     scheduleBigLayout();
+    fillInfoCard();
   }
   function escapeHtml(text) {
     return String(text)
@@ -1819,6 +1868,78 @@
       extraTimer = 0;
       measureExtra();
     });
+  }
+
+  /* ---------------------------------------------------------------- hint */
+  // Small pill over the map. It lives inside `.map-view` (the square map
+  // plate), so fx/fy are fractions of the square map area — exactly the math
+  // main uses for the editor bounds (mapGeom.x + fx*size, mapGeom.y + fy*size).
+  // Shown: big map normal allies mode with hint.enabled; OR whenever the GUI
+  // editor previews it (even on the normal minimap / parked / map disabled).
+  let hintFrame = 0;
+  let hintSentKey = '';
+
+  function hintShouldShow() {
+    const hint = state.hint;
+    if (hint.editor_preview) return true;
+    if (state.big_map !== true) return false;
+    if (hint.enabled !== true) return false;
+    if (state.parked_mode === true) return false;
+    return activeTab === 'map';
+  }
+
+  function syncHint() {
+    const node = el.mapHint;
+    if (!node) return;
+    const hint = state.hint;
+    node.hidden = !hintShouldShow();
+    node.style.setProperty('--hint-fx', String(hint.fx));
+    node.style.setProperty('--hint-fy', String(hint.fy));
+    node.style.setProperty('--hint-scale', String(hint.scale / 100));
+    // Hint opacity is applied only to the hint pill (CSS opacity); the map
+    // window's own opacity is owned by main (window.setOpacity).
+    node.style.setProperty('--hint-opacity', String(hint.opacity / 100));
+    node.style.setProperty('--hint-accent', hint.color);
+    node.style.setProperty('--hint-border', hexToRgba(hint.color, 0.62));
+    node.style.setProperty('--hint-glow', hexToRgba(hint.color, 0.32));
+    node.style.setProperty('--hint-text', softColor(hint.color));
+    // Hint dim is independent from the map's own dim so an enabled hint stays
+    // bright over a disabled map preview (and vice versa).
+    node.classList.toggle('editor-disabled', hint.editor_disabled === true);
+    node.classList.toggle('editor-preview', hint.editor_preview === true);
+    scheduleHintMeasure();
+  }
+
+  function scheduleHintMeasure() {
+    if (hintFrame) return;
+    hintFrame = requestAnimationFrame(() => {
+      hintFrame = 0;
+      measureHint();
+    });
+  }
+
+  function measureHint() {
+    const node = el.mapHint;
+    if (!node || node.hidden) return;
+    // Before the big-map square gets its inline size the hint's max-width is
+    // meaningless (would report a bogus tiny width to main): wait for layout.
+    if (el.view.clientWidth <= 0 || el.view.clientHeight <= 0) return;
+    const rect = node.getBoundingClientRect();
+    const width = Math.ceil(rect.width);
+    const height = Math.ceil(rect.height);
+    if (!(width > 0 && height > 0)) return;
+    const key = width + 'x' + height;
+    // Outside the editor only report changes; in editor preview refresh every
+    // layout pass so the editor bounds are never stale.
+    if (key === hintSentKey && state.hint.editor_preview !== true) return;
+    hintSentKey = key;
+    if (api && typeof api.setHintSize === 'function') {
+      try {
+        api.setHintSize(width, height);
+      } catch (err) {
+        /* optional bridge: older preloads have no setHintSize */
+      }
+    }
   }
 
   /* -------------------------------------------------------------------- view */
@@ -1936,6 +2057,21 @@
     root.classList.toggle('panel-mode', state.position === 'panel');
     root.classList.toggle('view-mode', state.edit === true);
     root.classList.toggle('big-map', state.big_map === true);
+    // Per-element appearance: --ui-scale drives markers/labels/stats/hint
+    // sizes (menu chrome in big_map keeps its designed layout/theme).
+    // Opacity is owned by main (window.setOpacity) and not applied here.
+    const ui = uiScale();
+    root.style.setProperty('--ui-scale', String(ui));
+    const accent = state.appearance.color || '#a855f7';
+    root.style.setProperty('--map-accent', accent);
+    root.style.setProperty('--map-accent-hi', softColor(accent));
+    root.style.setProperty('--map-accent-border', hexToRgba(accent, 0.58));
+    root.style.setProperty('--map-accent-border-hi', hexToRgba(softColor(accent), 0.9));
+    root.style.setProperty('--map-accent-glow', hexToRgba(accent, 0.28));
+    root.style.setProperty('--map-accent-faint', hexToRgba(accent, 0.24));
+    // Disabled map preview: CSS-only dim on the map content (never the menu
+    // chrome and never the hint — the hint carries its own dim class).
+    document.body.classList.toggle('editor-disabled', state.appearance.editor_disabled === true);
     root.style.setProperty('--stats-accent', state.stats_color);
     root.style.setProperty('--stats-border', hexToRgba(state.stats_color, 0.55));
     root.style.setProperty('--stats-glow', hexToRgba(state.stats_color, 0.18));
@@ -2100,12 +2236,17 @@
     renderMapOnly();
     scheduleExtraMeasure();
     scheduleBigLayout();
+    scheduleHintMeasure();
   }).observe(el.view);
   new ResizeObserver(() => {
     scheduleExtraMeasure();
     scheduleBigLayout();
   }).observe(el.slot);
   new ResizeObserver(() => scheduleBigLayout()).observe(el.center);
+  if (el.mapHint) new ResizeObserver(() => scheduleHintMeasure()).observe(el.mapHint);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => scheduleHintMeasure()).catch(() => {});
+  }
   // Smooth client-side timer animation (card revert + teleport request TTL).
   setInterval(() => {
     if (state.big_map) smoothTick();

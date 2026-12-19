@@ -49,6 +49,11 @@
       : null;
   }
 
+  function clampNumber(value, lo, hi, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) ? clamp(number, lo, hi) : fallback;
+  }
+
   function hexToRgba(hex, alpha) {
     const value = normalizeColor(hex) || '#a855f7';
     const r = parseInt(value.slice(1, 3), 16);
@@ -74,6 +79,18 @@
       stats[key] = on;
       if (on) rows.push(key);
     }
+    const rawAppearance = source.appearance && typeof source.appearance === 'object'
+      ? source.appearance
+      : {};
+    const editorPreview = source.editor_preview === true || rawAppearance.editor_preview === true;
+    const appearance = {
+      scale: clampNumber(rawAppearance.scale, 50, 200, 100),
+      opacity: clampNumber(rawAppearance.opacity, 20, 100, 100),
+      color: normalizeColor(rawAppearance.color) || normalizeColor(source.color) || '#a855f7',
+      enabled: rawAppearance.enabled !== false,
+      editor_preview: editorPreview,
+      editor_disabled: editorPreview && rawAppearance.editor_disabled === true
+    };
     return {
       visible: source.visible !== false,
       style: String(source.style) === 'clean' ? 'clean' : 'panel',
@@ -82,7 +99,10 @@
       rows,
       launcher_visible: source.launcher_visible !== false,
       edit: source.edit === true,
-      color: normalizeColor(source.color) || '#a855f7'
+      editor_open: source.editor_open === true,
+      editor_preview: editorPreview,
+      appearance,
+      color: appearance.color
     };
   }
 
@@ -109,12 +129,19 @@
   }
 
   function render() {
+    const scale = state.appearance.scale / 100;
     root.classList.toggle('clean', state.style === 'clean');
     root.classList.toggle('panel', state.style !== 'clean');
+    root.style.setProperty('--ui-scale', String(scale));
+    // The accent is the effective color from the main process (appearance.color,
+    // legacy top-level color as a fallback).
     root.style.setProperty('--accent', state.color);
     root.style.setProperty('--accent-border', hexToRgba(state.color, 0.55));
     root.style.setProperty('--accent-glow', hexToRgba(state.color, 0.20));
     root.style.setProperty('--accent-track', hexToRgba(state.color, 0.16));
+    // Editor preview of a disabled element: CSS-only dim, no layout change.
+    // Window opacity is owned by the main process and never applied here.
+    document.body.classList.toggle('editor-disabled', state.appearance.editor_disabled === true);
     if (!state.rows.length) {
       rowsEl.innerHTML = '<div class="hud-empty">Нет выбранных статов</div>';
     } else {

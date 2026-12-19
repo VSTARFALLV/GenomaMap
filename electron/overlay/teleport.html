@@ -7,20 +7,22 @@
 </head>
 <body>
   <div id="tp-card" class="tp-card" hidden>
-    <div class="tp-head">
-      <span class="tp-mark"></span>
-      <span class="tp-title">ЗАПРОС ТЕЛЕПОРТА</span>
-      <span id="tp-timer" class="tp-timer">00:00</span>
+    <div id="tp-inner" class="tp-inner">
+      <div class="tp-head">
+        <span class="tp-mark"></span>
+        <span class="tp-title">ЗАПРОС ТЕЛЕПОРТА</span>
+        <span id="tp-timer" class="tp-timer">00:00</span>
+      </div>
+      <div class="tp-body">
+        <span id="tp-name" class="tp-name">—</span>
+        <span class="tp-text">хочет телепортироваться к вам</span>
+      </div>
+      <div class="tp-actions">
+        <button id="tp-decline" class="tp-btn ghost" type="button"><span class="tp-btn-label">Отклонить</span></button>
+        <button id="tp-accept" class="tp-btn primary" type="button"><span class="tp-btn-label">Принять</span><kbd id="tp-hotkey" class="tp-key">[Y]</kbd></button>
+      </div>
+      <div id="tp-status" class="tp-status"></div>
     </div>
-    <div class="tp-body">
-      <span id="tp-name" class="tp-name">—</span>
-      <span class="tp-text">хочет телепортироваться к вам</span>
-    </div>
-    <div class="tp-actions">
-      <button id="tp-decline" class="tp-btn ghost" type="button">Отклонить</button>
-      <button id="tp-accept" class="tp-btn primary" type="button">Принять</button>
-    </div>
-    <div id="tp-status" class="tp-status"></div>
   </div>
   <script src="teleport.js"></script>
 </body>

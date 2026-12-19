@@ -41,6 +41,30 @@ body {
   display: flex;
   flex-direction: column;
   --caption: 24px;
+  /* Per-element scale (appearance.scale / 100). Used only by map content:
+   * markers, labels, stats and the hint — never by the big-map menu chrome. */
+  --ui-scale: 1;
+  /* Accent for map labels/stats (overridden from appearance.color in map.js). */
+  --map-accent: #a855f7;
+  --map-accent-hi: #d282ff;
+  --map-accent-border: rgba(146, 102, 208, 0.55);
+  --map-accent-border-hi: rgba(210, 130, 255, 0.85);
+  --map-accent-glow: rgba(168, 85, 247, 0.25);
+  --map-accent-faint: rgba(146, 102, 208, 0.22);
+}
+
+/* Editor preview of a disabled map: CSS-only dim of the map content, no
+ * layout change. The hint is deliberately not in this list — it has its own
+ * `editor-disabled` class so its state is independent from the map's. The
+ * menu chrome (big_map cards/tabs) never gets this class. Window opacity is
+ * applied by the main process, never here. */
+body.editor-disabled .map-img,
+body.editor-disabled .markers,
+body.editor-disabled .marker-labels,
+body.editor-disabled .tooltip,
+body.editor-disabled .empty,
+body.editor-disabled .stats-slot {
+  filter: brightness(0.55) saturate(0.65);
 }
 
 /* ------------------------------------------------------------------ map plate */
@@ -95,7 +119,7 @@ body {
   height: var(--ms, 8px);
   border-radius: 50%;
   background: var(--mc, #8ef07a);
-  box-shadow: 0 0 8px var(--mc, #8ef07a);
+  box-shadow: 0 0 calc(8px * var(--ui-scale, 1)) var(--mc, #8ef07a);
   transform: translate(-50%, -50%);
   pointer-events: auto;
   transition: box-shadow 0.12s ease;
@@ -104,15 +128,15 @@ body {
 .marker.self {
   --ms: 11px;
   background: var(--cyan);
-  border: 2px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 0 14px rgba(64, 216, 240, 0.95);
+  border: calc(2px * var(--ui-scale, 1)) solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 calc(14px * var(--ui-scale, 1)) rgba(64, 216, 240, 0.95);
   pointer-events: none;
 }
 
 .marker.self::after {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: calc(-6px * var(--ui-scale, 1));
   border-radius: 50%;
   border: 1px solid rgba(64, 216, 240, 0.55);
   animation: selfpulse 2.1s ease-out infinite;
@@ -124,7 +148,7 @@ body {
 }
 
 .marker:hover {
-  box-shadow: 0 0 14px var(--mc, #8ef07a), 0 0 0 3px rgba(255, 255, 255, 0.18);
+  box-shadow: 0 0 calc(14px * var(--ui-scale, 1)) var(--mc, #8ef07a), 0 0 0 calc(3px * var(--ui-scale, 1)) rgba(255, 255, 255, 0.18);
 }
 
 /* ------------------------------------------------------------------ tooltip */
@@ -133,13 +157,13 @@ body {
   position: absolute;
   left: 0;
   top: 0;
-  max-width: 190px;
-  padding: 6px 8px 7px;
-  border-radius: 8px;
+  max-width: calc(190px * var(--ui-scale, 1));
+  padding: calc(6px * var(--ui-scale, 1)) calc(8px * var(--ui-scale, 1)) calc(7px * var(--ui-scale, 1));
+  border-radius: calc(8px * var(--ui-scale, 1));
   background: rgba(12, 9, 20, 0.97);
-  border: 1px solid rgba(120, 88, 170, 0.7);
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6);
-  font-size: 10px;
+  border: 1px solid var(--map-accent-border, rgba(120, 88, 170, 0.7));
+  box-shadow: 0 calc(8px * var(--ui-scale, 1)) calc(18px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.6);
+  font-size: calc(10px * var(--ui-scale, 1));
   line-height: 1.35;
   white-space: nowrap;
   opacity: 0;
@@ -162,7 +186,7 @@ body {
   letter-spacing: 0.06em;
   color: #40d8f0;
   text-transform: uppercase;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-scale, 1));
 }
 
 .tooltip .t-dino {
@@ -184,7 +208,7 @@ body {
   justify-content: center;
   border-radius: inherit;
   color: var(--dim);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-scale, 1));
   letter-spacing: 0.08em;
   text-transform: uppercase;
   background: radial-gradient(circle at 50% 45%, rgba(40, 26, 60, 0.9), rgba(10, 8, 16, 0.96));
@@ -224,7 +248,7 @@ body {
 .stats-slot {
   flex: 0 0 auto;
   position: relative;
-  margin-top: 6px;
+  margin-top: calc(6px * var(--ui-scale, 1));
 }
 
 /* Caption mode: the strip sits flush under the map (window height = size + 24). */
@@ -244,12 +268,12 @@ body {
 .stat-line {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: calc(6px * var(--ui-scale, 1));
   line-height: 1;
 }
 
 .stat-label {
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-scale, 1));
   font-weight: 600;
   color: #c8c0da;
   white-space: nowrap;
@@ -260,7 +284,7 @@ body {
 
 .stat-pct {
   margin-left: auto;
-  font-size: 9px;
+  font-size: calc(9px * var(--ui-scale, 1));
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -270,25 +294,25 @@ body {
 .stat-barline {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 2px;
+  gap: calc(5px * var(--ui-scale, 1));
+  margin-top: calc(2px * var(--ui-scale, 1));
 }
 
 /* The coloured dot sits exactly at the start of the bar. */
 .stat-dot {
-  flex: 0 0 6px;
-  width: 6px;
-  height: 6px;
+  flex: 0 0 calc(6px * var(--ui-scale, 1));
+  width: calc(6px * var(--ui-scale, 1));
+  height: calc(6px * var(--ui-scale, 1));
   border-radius: 50%;
   background: var(--sc);
-  box-shadow: 0 0 6px var(--sc);
+  box-shadow: 0 0 calc(6px * var(--ui-scale, 1)) var(--sc);
 }
 
 .stat-bar {
   position: relative;
   flex: 1 1 auto;
-  height: 4px;
-  border-radius: 2px;
+  height: calc(4px * var(--ui-scale, 1));
+  border-radius: calc(2px * var(--ui-scale, 1));
   background: rgba(44, 34, 57, 0.92);
   overflow: hidden;
 }
@@ -296,7 +320,7 @@ body {
 .stat-bar span {
   position: absolute;
   inset: 0 auto 0 0;
-  border-radius: 2px;
+  border-radius: calc(2px * var(--ui-scale, 1));
   background: linear-gradient(90deg, var(--sc-soft), var(--sc));
 }
 
@@ -305,7 +329,7 @@ body {
 }
 
 .numbers .stat-barline {
-  margin-top: 3px;
+  margin-top: calc(3px * var(--ui-scale, 1));
 }
 
 /* ------------------------------------------------------- stats: caption strip */
@@ -313,9 +337,11 @@ body {
 
 .stats-strip {
   display: none;
-  height: var(--caption);
-  padding: 1px 2px 0;
-  gap: 4px;
+  /* Caption strip height follows the element scale so two lines of scaled
+   * text never clip; measureExtra() reports this height to main. */
+  height: calc(var(--caption, 24px) * var(--ui-scale, 1));
+  padding: calc(1px * var(--ui-scale, 1)) calc(2px * var(--ui-scale, 1)) 0;
+  gap: calc(4px * var(--ui-scale, 1));
 }
 
 .caption-mode.show-stats .stats-strip {
@@ -325,27 +351,27 @@ body {
 .stats-strip .stat-item {
   flex: 1 1 0;
   height: 100%;
-  padding: 0 2px;
+  padding: 0 calc(2px * var(--ui-scale, 1));
 }
 
 .stats-strip .stat-label {
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-scale, 1));
   font-weight: 600;
   letter-spacing: 0.04em;
 }
 
 .stats-strip .stat-pct {
-  font-size: 8px;
+  font-size: calc(8px * var(--ui-scale, 1));
 }
 
 .stats-strip .stat-dot {
-  width: 5px;
-  height: 5px;
-  flex-basis: 5px;
+  width: calc(5px * var(--ui-scale, 1));
+  height: calc(5px * var(--ui-scale, 1));
+  flex-basis: calc(5px * var(--ui-scale, 1));
 }
 
 .stats-strip .stat-bar {
-  height: 3px;
+  height: calc(3px * var(--ui-scale, 1));
 }
 
 /* --------------------------------------------------------- stats: panel mode */
@@ -354,14 +380,14 @@ body {
 .stats-panel {
   display: none;
   grid-template-columns: 1fr 1fr;
-  gap: 7px 12px;
-  padding: 8px 10px 9px;
-  border-radius: 10px;
+  gap: calc(7px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1));
+  padding: calc(8px * var(--ui-scale, 1)) calc(10px * var(--ui-scale, 1)) calc(9px * var(--ui-scale, 1));
+  border-radius: calc(10px * var(--ui-scale, 1));
   background: linear-gradient(170deg, rgba(25, 19, 38, 0.94), rgba(11, 9, 17, 0.94));
-  border: 1px solid var(--stats-border, rgba(168, 85, 247, 0.45));
+  border: calc(1px * var(--ui-scale, 1)) solid var(--stats-border, rgba(168, 85, 247, 0.45));
   box-shadow:
-    0 0 14px var(--stats-glow, transparent),
-    0 8px 20px rgba(0, 0, 0, 0.45);
+    0 0 calc(14px * var(--ui-scale, 1)) var(--stats-glow, transparent),
+    0 calc(8px * var(--ui-scale, 1)) calc(20px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.45);
 }
 
 .panel-mode.show-stats .stats-panel {
@@ -369,28 +395,28 @@ body {
 }
 
 .stats-panel .stat-label {
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-scale, 1));
   font-weight: 500;
   color: var(--soft);
 }
 
 .stats-panel .stat-pct {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--ui-scale, 1));
 }
 
 .stats-panel .stat-dot {
-  width: 7px;
-  height: 7px;
-  flex-basis: 7px;
+  width: calc(7px * var(--ui-scale, 1));
+  height: calc(7px * var(--ui-scale, 1));
+  flex-basis: calc(7px * var(--ui-scale, 1));
 }
 
 .stats-panel .stat-bar {
-  height: 5px;
-  border-radius: 3px;
+  height: calc(5px * var(--ui-scale, 1));
+  border-radius: calc(3px * var(--ui-scale, 1));
 }
 
 .stats-panel .stat-bar span {
-  border-radius: 3px;
+  border-radius: calc(3px * var(--ui-scale, 1));
 }
 
 /* Caption mode never shows the panel plate; panel mode never shows the strip. */
@@ -1053,24 +1079,28 @@ body.big-map-active .map-root {
   position: absolute;
   pointer-events: auto;
   transform: translate(-50%, -100%);
-  max-width: 200px;
-  padding: 4px 7px 5px;
-  border-radius: 8px;
+  max-width: calc(200px * var(--ui-scale, 1));
+  padding: calc(4px * var(--ui-scale, 1)) calc(7px * var(--ui-scale, 1)) calc(5px * var(--ui-scale, 1));
+  border-radius: calc(8px * var(--ui-scale, 1));
   background: rgba(10, 8, 17, 0.93);
-  border: 1px solid rgba(146, 102, 208, 0.55);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--map-accent-border, rgba(146, 102, 208, 0.55));
+  box-shadow: 0 calc(6px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.55);
   cursor: pointer;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .mlabel:hover {
-  border-color: rgba(210, 130, 255, 0.85);
-  box-shadow: 0 0 14px rgba(168, 85, 247, 0.25), 0 6px 16px rgba(0, 0, 0, 0.55);
+  border-color: var(--map-accent-border-hi, rgba(210, 130, 255, 0.85));
+  box-shadow:
+    0 0 calc(14px * var(--ui-scale, 1)) var(--map-accent-glow, rgba(168, 85, 247, 0.25)),
+    0 calc(6px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.55);
 }
 
 .mlabel.self {
   border-color: rgba(64, 216, 240, 0.72);
-  box-shadow: 0 0 14px rgba(64, 216, 240, 0.22), 0 6px 16px rgba(0, 0, 0, 0.55);
+  box-shadow:
+    0 0 calc(14px * var(--ui-scale, 1)) rgba(64, 216, 240, 0.22),
+    0 calc(6px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.55);
   cursor: default;
 }
 
@@ -1081,7 +1111,7 @@ body.big-map-active .map-root {
 }
 
 .mlabel .ml-name {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--ui-scale, 1));
   font-weight: 600;
   color: #ffffff;
   line-height: 1.2;
@@ -1091,7 +1121,7 @@ body.big-map-active .map-root {
 }
 
 .mlabel .ml-dino {
-  font-size: 8.5px;
+  font-size: calc(8.5px * var(--ui-scale, 1));
   line-height: 1.25;
   color: #b9a8d6;
   overflow: hidden;
@@ -1100,16 +1130,16 @@ body.big-map-active .map-root {
 }
 
 .mlabel.multi {
-  padding: 3px 6px 4px;
-  max-width: 220px;
+  padding: calc(3px * var(--ui-scale, 1)) calc(6px * var(--ui-scale, 1)) calc(4px * var(--ui-scale, 1));
+  max-width: calc(220px * var(--ui-scale, 1));
 }
 
 .mlabel.multi .ml-row {
-  padding: 2px 0;
+  padding: calc(2px * var(--ui-scale, 1)) 0;
 }
 
 .mlabel.multi .ml-row + .ml-row {
-  border-top: 1px solid rgba(146, 102, 208, 0.22);
+  border-top: 1px solid var(--map-accent-faint, rgba(146, 102, 208, 0.22));
 }
 
 .mlabel.multi .ml-row:hover .ml-name {
@@ -2162,10 +2192,10 @@ body.big-map-active .save-dino {
 }
 
 .mlabel.multi.parked .ml-row.selected {
-  margin: 0 -4px;
-  padding-left: 4px;
-  padding-right: 4px;
-  border-radius: 6px;
+  margin: 0 calc(-4px * var(--ui-scale, 1));
+  padding-left: calc(4px * var(--ui-scale, 1));
+  padding-right: calc(4px * var(--ui-scale, 1));
+  border-radius: calc(6px * var(--ui-scale, 1));
   background: rgba(190, 130, 255, 0.22);
 }
 
@@ -2173,27 +2203,46 @@ body.big-map-active .save-dino {
   color: #ffffff;
 }
 
-/* Small hint over the map in the menu (allies mode). */
+/* Small hint over the map (menu allies mode + GUI editor preview).
+ * Position: fx/fy are fractions of the square map plate (.map-view), so
+ * left = fx*100% / top = fy*100% exactly matches main's editor bounds math
+ * (mapGeom.x + fx*size, mapGeom.y + fy*size); the default .5/.012 reproduces
+ * the original top-centre pill. Appearance comes from the hint payload:
+ * --hint-scale (50..200%), --hint-opacity (CSS opacity only for the hint),
+ * accent color -> border/text glow. Dimming for a disabled preview is a
+ * CSS-only filter, no layout change. */
 .map-hint {
+  --hint-fx: 0.5;
+  --hint-fy: 0.012;
+  --hint-scale: 1;
+  --hint-opacity: 1;
+  --hint-accent: #a855f7;
+  --hint-border: rgba(168, 85, 247, 0.62);
+  --hint-glow: rgba(168, 85, 247, 0.32);
+  --hint-text: #e4d6fb;
   position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: calc(var(--hint-fx) * 100%);
+  top: calc(var(--hint-fy) * 100%);
+  transform: translate(-50%, 0);
   z-index: 7;
-  max-width: calc(100% - 24px);
-  padding: 5px 12px 5px;
-  border-radius: 999px;
-  border: 1px solid rgba(146, 102, 208, 0.5);
+  max-width: calc(100% - 24px * var(--hint-scale, 1));
+  padding: calc(5px * var(--hint-scale, 1)) calc(12px * var(--hint-scale, 1));
+  border-radius: calc(999px * var(--hint-scale, 1));
+  border: calc(1px * var(--hint-scale, 1)) solid var(--hint-border);
   background: rgba(10, 8, 17, 0.82);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
-  color: #e4d6fb;
-  font-size: 10px;
+  box-shadow:
+    0 0 calc(14px * var(--hint-scale, 1)) var(--hint-glow),
+    0 calc(6px * var(--hint-scale, 1)) calc(16px * var(--hint-scale, 1)) rgba(0, 0, 0, 0.45);
+  color: var(--hint-text);
+  font-size: calc(10px * var(--hint-scale, 1));
   font-weight: 500;
   line-height: 1.3;
   letter-spacing: 0.02em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 0 calc(8px * var(--hint-scale, 1)) var(--hint-glow);
+  opacity: var(--hint-opacity, 1);
   pointer-events: none;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
@@ -2201,6 +2250,11 @@ body.big-map-active .save-dino {
 
 .map-hint[hidden] {
   display: none !important;
+}
+
+/* Editor preview when the hint itself is disabled: dim/darken, no layout change. */
+.map-hint.editor-disabled {
+  filter: brightness(0.55) saturate(0.65);
 }
 
 /* Info card: only vitals (HP/stamina/water/food); no battle stats. */

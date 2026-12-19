@@ -1,7 +1,29 @@
 /*
  * GenomaMap overlay — incoming teleport request card (bottom-right).
  * Purple/neon menu style; the window itself is transparent.
+ *
+ * The card plate fills the whole window (100% x 100%) because the window is
+ * user-resizable in the GUI editor. Every font/padding/icon/button metric is
+ * multiplied by --ui-scale (appearance.scale / 100). If the scaled content
+ * would be taller than the current window, teleport.js lowers the effective
+ * scale just enough to keep every control visible (no clipping) — enlarging
+ * the card window in the editor lets the full requested scale render.
+ *
+ * Accent color -> mark/title/borders/glow; accept stays green, decline red.
+ * Opacity is applied by the main process (window.setOpacity), never here.
  */
+
+:root {
+  --tp-accent: #a855f7;
+  --tp-accent-hi: #d282ff;
+  --tp-accent-title: #e9dcff;
+  --tp-accent-border: rgba(146, 102, 208, 0.65);
+  --tp-accent-glow: rgba(168, 85, 247, 0.22);
+  --tp-accent-faint: rgba(146, 102, 208, 0.35);
+  --tp-accent-timer: #cbb8ec;
+  /* Effective scale = requested appearance.scale * auto-fit (set by JS). */
+  --ui-scale: 1;
+}
 
 * {
   box-sizing: border-box;
@@ -24,13 +46,14 @@ body {
 .tp-card {
   position: relative;
   width: 100%;
-  padding: 10px 12px 9px;
-  border-radius: 12px;
+  height: 100%;
+  padding: calc(10px * var(--ui-scale, 1)) calc(12px * var(--ui-scale, 1)) calc(9px * var(--ui-scale, 1));
+  border-radius: calc(12px * var(--ui-scale, 1));
   background: linear-gradient(170deg, rgba(30, 20, 46, 0.98), rgba(11, 8, 17, 0.98));
-  border: 1px solid rgba(146, 102, 208, 0.65);
+  border: 1px solid var(--tp-accent-border, rgba(146, 102, 208, 0.65));
   box-shadow:
-    0 0 20px rgba(168, 85, 247, 0.22),
-    0 14px 34px rgba(0, 0, 0, 0.6),
+    0 0 calc(20px * var(--ui-scale, 1)) var(--tp-accent-glow, rgba(168, 85, 247, 0.22)),
+    0 calc(14px * var(--ui-scale, 1)) calc(34px * var(--ui-scale, 1)) rgba(0, 0, 0, 0.6),
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
   overflow: hidden;
 }
@@ -39,19 +62,32 @@ body {
   display: none !important;
 }
 
+/* Editor preview of a disabled element: dimmed, no layout change. */
+body.editor-disabled .tp-card {
+  filter: brightness(0.55) saturate(0.65);
+}
+
+.tp-inner {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .tp-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: calc(7px * var(--ui-scale, 1));
+  min-width: 0;
 }
 
 .tp-mark {
-  flex: 0 0 7px;
-  width: 7px;
-  height: 7px;
+  flex: 0 0 calc(7px * var(--ui-scale, 1));
+  width: calc(7px * var(--ui-scale, 1));
+  height: calc(7px * var(--ui-scale, 1));
   border-radius: 50%;
-  background: #d282ff;
-  box-shadow: 0 0 9px rgba(210, 130, 255, 0.9);
+  background: var(--tp-accent-hi, #d282ff);
+  box-shadow: 0 0 calc(9px * var(--ui-scale, 1)) var(--tp-accent, #a855f7);
   animation: tp-pulse 1.2s ease-in-out infinite;
 }
 
@@ -62,10 +98,13 @@ body {
 
 .tp-title {
   flex: 1 1 auto;
-  font-size: 9.5px;
+  min-width: 0;
+  font-size: calc(9.5px * var(--ui-scale, 1));
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: #e9dcff;
+  line-height: 1.25;
+  color: var(--tp-accent-title, #e9dcff);
+  text-shadow: 0 0 calc(10px * var(--ui-scale, 1)) var(--tp-accent-glow, transparent);
   text-transform: uppercase;
   white-space: nowrap;
   overflow: hidden;
@@ -74,14 +113,15 @@ body {
 
 .tp-timer {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale, 1));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #cbb8ec;
-  padding: 2px 6px;
-  border-radius: 6px;
+  line-height: 1.2;
+  color: var(--tp-accent-timer, #cbb8ec);
+  padding: calc(2px * var(--ui-scale, 1)) calc(6px * var(--ui-scale, 1));
+  border-radius: calc(6px * var(--ui-scale, 1));
   background: rgba(18, 13, 28, 0.9);
-  border: 1px solid rgba(146, 102, 208, 0.35);
+  border: 1px solid var(--tp-accent-faint, rgba(146, 102, 208, 0.35));
 }
 
 .tp-timer.urgent {
@@ -92,45 +132,69 @@ body {
 .tp-body {
   display: flex;
   align-items: baseline;
-  gap: 5px;
-  margin-top: 6px;
+  gap: calc(5px * var(--ui-scale, 1));
+  margin-top: calc(6px * var(--ui-scale, 1));
   min-width: 0;
 }
 
 .tp-name {
-  font-size: 14px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: calc(14px * var(--ui-scale, 1));
   font-weight: 600;
+  line-height: 1.2;
   color: #ffffff;
-  max-width: 190px;
+  max-width: min(100%, calc(190px * var(--ui-scale, 1)));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tp-text {
-  font-size: 10.5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  line-height: 1.25;
   color: #c4b6dc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* Wraps instead of vanishing when the window is narrow or the scale is high. */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tp-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-  margin-top: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: calc(7px * var(--ui-scale, 1));
+  margin-top: calc(8px * var(--ui-scale, 1));
+  min-width: 0;
 }
 
 .tp-btn {
-  height: 29px;
-  border-radius: 8px;
-  font: 600 10.5px "Segoe UI", sans-serif;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--ui-scale, 1));
+  min-width: 0;
+  height: calc(29px * var(--ui-scale, 1));
+  padding: 0 calc(7px * var(--ui-scale, 1));
+  border-radius: calc(8px * var(--ui-scale, 1));
+  font-family: "Segoe UI", sans-serif;
+  font-size: calc(10.5px * var(--ui-scale, 1));
+  font-weight: 600;
   letter-spacing: 0.03em;
+  line-height: 1.1;
   cursor: pointer;
-  border: 1px solid rgba(146, 102, 208, 0.55);
+  overflow: hidden;
+  border: 1px solid var(--tp-accent-faint, rgba(146, 102, 208, 0.55));
   background: rgba(24, 17, 36, 0.92);
   color: #d9cdf0;
+}
+
+.tp-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tp-btn:hover:not(:disabled) {
@@ -151,13 +215,32 @@ body {
   border-color: rgba(120, 240, 180, 0.65);
   background: linear-gradient(160deg, #2f9c6d, #196044);
   color: #ffffff;
-  box-shadow: 0 6px 16px rgba(40, 180, 120, 0.28);
+  box-shadow: 0 calc(6px * var(--ui-scale, 1)) calc(16px * var(--ui-scale, 1)) rgba(40, 180, 120, 0.28);
+}
+
+/* Accept hotkey pill, e.g. Принять [Y]. No pill on the decline button. */
+.tp-key {
+  flex: 0 0 auto;
+  display: inline-block;
+  padding: calc(1px * var(--ui-scale, 1)) calc(4px * var(--ui-scale, 1));
+  border-radius: calc(4px * var(--ui-scale, 1));
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  background: rgba(8, 24, 17, 0.42);
+  color: #ffffff;
+  font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+  font-size: calc(8.5px * var(--ui-scale, 1));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .tp-status {
-  margin-top: 4px;
-  min-height: 11px;
-  font-size: 9px;
+  margin-top: calc(4px * var(--ui-scale, 1));
+  min-height: calc(11px * var(--ui-scale, 1));
+  font-size: calc(9px * var(--ui-scale, 1));
+  line-height: 1.2;
   text-align: center;
   color: #a8e8bd;
 }

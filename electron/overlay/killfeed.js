@@ -66,6 +66,11 @@ let knownIds = new Set();
       : null;
   }
 
+  function clampNumber(value, lo, hi, fallback) {
+    const number = Number(value);
+    return Number.isFinite(number) ? clamp(number, lo, hi) : fallback;
+  }
+
   function hexToRgba(hex, alpha) {
     const value = normalizeColor(hex) || '#ff4d5e';
     const r = parseInt(value.slice(1, 3), 16);
@@ -103,6 +108,20 @@ let knownIds = new Set();
       };
     });
     if (entries.length > 12) entries.length = 12;
+    const rawAppearance = source.appearance && typeof source.appearance === 'object'
+      ? source.appearance
+      : {};
+    const editorPreview = source.editor_preview === true
+      || source.editor_open === true
+      || rawAppearance.editor_preview === true;
+    const appearance = {
+      scale: clampNumber(rawAppearance.scale, 50, 200, 100),
+      opacity: clampNumber(rawAppearance.opacity, 20, 100, 100),
+      color: normalizeColor(rawAppearance.color) || normalizeColor(source.color) || '#ff4d5e',
+      enabled: rawAppearance.enabled !== false,
+      editor_preview: editorPreview,
+      editor_disabled: editorPreview && rawAppearance.editor_disabled === true
+    };
     return {
       visible: source.visible !== false,
       style: String(source.style) === 'clean' ? 'clean' : 'panel',
@@ -110,8 +129,10 @@ let knownIds = new Set();
       show_dino: source.show_dino !== false,
       show_growth: source.show_growth === true,
       entries,
-      color: normalizeColor(source.color) || '#ff4d5e',
-      editor_open: source.editor_open === true
+      color: appearance.color,
+      editor_open: source.editor_open === true,
+      editor_preview: editorPreview,
+      appearance
     };
   }
 
@@ -178,15 +199,22 @@ function rowHtml(entry) {
   }
 
   function render() {
+    const scale = state.appearance.scale / 100;
     el.root.classList.toggle('clean', state.style === 'clean');
     el.root.classList.toggle('panel', state.style !== 'clean');
     el.root.classList.toggle('feed-empty-mode', state.entries.length === 0);
+    el.root.style.setProperty('--ui-scale', String(scale));
+    // Accent comes from the effective appearance.color (legacy top-level color
+    // is still accepted). Death rows stay red, self/friend keep their colors.
     el.root.style.setProperty('--accent', state.color);
     el.root.style.setProperty('--accent-soft', mixHex(state.color, '#ffffff', 0.35));
     el.root.style.setProperty('--accent-dim', mixHex(state.color, '#000000', 0.35));
     el.root.style.setProperty('--accent-border', hexToRgba(state.color, 0.55));
     el.root.style.setProperty('--accent-glow', hexToRgba(state.color, 0.22));
     el.root.style.setProperty('--accent-faint', hexToRgba(state.color, 0.12));
+    // Editor preview of a disabled element: CSS-only dim, no layout change.
+    // Window opacity is owned by the main process and never applied here.
+    document.body.classList.toggle('editor-disabled', state.appearance.editor_disabled === true);
     if (!state.entries.length) {
       const plaque = state.editor_open || state.style === 'panel';
       el.rows.innerHTML = plaque
