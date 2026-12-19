@@ -147,7 +147,7 @@
     out.killfeed.show_growth = !!out.killfeed.show_growth;
     out.killfeed.hide_suicides = !!out.killfeed.hide_suicides;
     out.killfeed.duration = Math.max(3, Math.min(60, Math.round(Number(out.killfeed.duration) || 8)));
-    out.killfeed.max = Math.max(1, Math.min(8, Math.round(Number(out.killfeed.max) || 5)));
+    out.killfeed.max = Math.max(1, Math.min(20, Math.round(Number(out.killfeed.max) || 5)));
     out.killfeed.width = Math.max(180, Math.min(640, Math.round(Number(out.killfeed.width) || 320)));
     out.hide_delay = Math.max(0, Math.min(5, Number(out.hide_delay) || 0));
     out.hud.width = Math.max(160, Math.min(520, Math.round(Number(out.hud.width) || 240)));
@@ -1198,7 +1198,7 @@
       return { cmd: "set_killfeed_duration", args: { value } };
     }
     if (kind === "killfeed_max") {
-      const value = Math.max(1, Math.min(8, Math.round(Number(input.value))));
+      const value = Math.max(1, Math.min(20, Math.round(Number(input.value))));
       setRange(input, value);
       $("#kf-max-value").textContent = String(value);
       pendingPatch("killfeed.max", value);
@@ -1252,7 +1252,7 @@
       fmt: (value) => value + " с", preview: true,
     },
     killfeed_max: {
-      path: "killfeed.max", cmd: "set_killfeed_max", min: 1, max: 8,
+      path: "killfeed.max", cmd: "set_killfeed_max", min: 1, max: 20,
       step: 1, slider: "#kf-max-range", text: "#kf-max-value",
       fmt: (value) => String(value), preview: true,
     },
