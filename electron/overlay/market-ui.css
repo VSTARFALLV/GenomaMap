@@ -260,19 +260,11 @@ body.big-map-active.market-tab-active .market-detail {
   margin: 0;
 }
 
-.market-toggles {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  min-width: 0;
-}
-
 .market-toggle {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   min-width: 0;
   height: 28px;
-  padding: 0 5px;
+  padding: 0 10px;
   border-radius: 7px;
   border: 1px solid rgba(146, 102, 208, 0.38);
   background: rgba(24, 17, 36, 0.85);
@@ -298,22 +290,19 @@ body.big-map-active.market-tab-active .market-detail {
   box-shadow: 0 0 10px rgba(255, 190, 90, 0.18);
 }
 
-#market-deals.on {
-  border-color: rgba(120, 240, 180, 0.72);
-  background: linear-gradient(160deg, rgba(28, 84, 58, 0.92), rgba(14, 38, 28, 0.94));
-  color: #c9ffe2;
-  box-shadow: 0 0 10px rgba(74, 222, 128, 0.16);
-}
-
 .market-result-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 24px;
+  gap: 6px;
+  min-height: 28px;
 }
 
 .market-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 9.5px;
   letter-spacing: 0.02em;
   color: #b9a8d6;
@@ -420,28 +409,6 @@ body.big-map-active.market-tab-active .market-detail {
   font-size: 7px;
   font-weight: 800;
   letter-spacing: 0.07em;
-}
-
-.mc-disc {
-  flex: none;
-  padding: 1px 4px;
-  border-radius: 4px;
-  font-size: 7.5px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.mc-disc.good {
-  border: 1px solid rgba(110, 235, 160, 0.45);
-  background: rgba(74, 222, 128, 0.16);
-  color: #b7f7cf;
-}
-
-.mc-disc.bad {
-  border: 1px solid rgba(255, 110, 130, 0.42);
-  background: rgba(255, 90, 110, 0.14);
-  color: #ffb3bc;
 }
 
 .mc-price {
@@ -762,42 +729,6 @@ body.big-map-active.market-tab-active .market-detail {
   letter-spacing: 0.04em;
   color: #c9b48a;
 }
-
-.md-disc-badge {
-  margin-left: auto;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(146, 102, 208, 0.35);
-  background: rgba(146, 102, 208, 0.12);
-  color: #d8c6f5;
-  font-size: 9px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.md-disc-badge.good {
-  border-color: rgba(110, 235, 160, 0.48);
-  background: rgba(74, 222, 128, 0.16);
-  color: #b7f7cf;
-}
-
-.md-disc-badge.bad {
-  border-color: rgba(255, 110, 130, 0.45);
-  background: rgba(255, 90, 110, 0.14);
-  color: #ffb3bc;
-}
-
-.md-discount {
-  flex: 0 0 auto;
-  margin-top: -3px;
-  font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: #b9a8d6;
-}
-
-.md-discount.good { color: #a8f5c6; }
-.md-discount.bad { color: #ff9aa4; }
 
 .md-block {
   display: flex;
@@ -1204,4 +1135,180 @@ body.big-map-active.market-tab-active .market-detail {
   .md-buy {
     height: 38px;
   }
+}
+
+/* ================= TASK-59: custom in-window dropdowns & new filters ================= */
+
+.market-grid3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+}
+
+.market-preset-hint {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px dashed rgba(255, 209, 102, 0.32);
+  background: rgba(255, 190, 80, 0.07);
+  color: #ffe0a0;
+  font-size: 8px;
+  letter-spacing: 0.02em;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.market-preset-hint[hidden] {
+  display: none !important;
+}
+
+/* Custom listbox: a real <button> + absolutely positioned popover inside the
+   window, so no native OS dropdown can disappear on polling/focus loss. */
+.mdd {
+  position: relative;
+  min-width: 0;
+}
+
+.mdd-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(146, 102, 208, 0.38);
+  background: rgba(12, 9, 20, 0.9);
+  color: #f0ecfa;
+  font: 400 10.5px "Segoe UI", sans-serif;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+
+.mdd-btn:hover {
+  border-color: rgba(210, 150, 255, 0.66);
+}
+
+.mdd-btn:focus-visible,
+.mdd.open .mdd-btn {
+  border-color: rgba(210, 150, 255, 0.88);
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.18);
+  background: rgba(28, 19, 44, 0.96);
+}
+
+.mdd-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mdd-caret {
+  flex: none;
+  width: 0;
+  height: 0;
+  margin-top: 1px;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-top: 4.5px solid #a99ac4;
+  transition: transform 0.12s ease, border-top-color 0.12s ease;
+}
+
+.mdd.open .mdd-caret {
+  transform: rotate(180deg);
+  border-top-color: #e9dcff;
+}
+
+.mdd-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 100%;
+  max-height: 228px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid rgba(160, 116, 226, 0.62);
+  background: linear-gradient(170deg, #241933 0%, #140e20 100%);
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.62),
+    0 0 16px rgba(168, 85, 247, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(168, 85, 247, 0.45) transparent;
+}
+
+.mdd-menu[hidden] {
+  display: none !important;
+}
+
+.mdd-menu::-webkit-scrollbar {
+  width: 5px;
+}
+
+.mdd-menu::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: rgba(168, 85, 247, 0.42);
+}
+
+.mdd-opt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 26px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #d8cbf0;
+  font: 400 10.5px "Segoe UI", sans-serif;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  outline: none;
+}
+
+.mdd-opt::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  font-size: 8px;
+  line-height: 1;
+  color: #e2b8ff;
+}
+
+.mdd-opt.selected::before {
+  content: "✓";
+}
+
+.mdd-opt:hover,
+.mdd-opt:focus {
+  background: rgba(120, 70, 190, 0.28);
+  color: #ffffff;
+}
+
+.mdd-opt.selected {
+  background: linear-gradient(160deg, rgba(96, 52, 150, 0.72), rgba(44, 26, 74, 0.82));
+  color: #ffffff;
+  font-weight: 600;
 }

@@ -21,13 +21,16 @@
     priceMin: '',
     priceMax: '',
     growthMin: 0,
-    mutMin: 0,
+    mutMin: 16,          // «16» — лоты со всеми 16 слотами мутаций (включая elder)
+    birthExact: '2',     // точное число перерождений (elderStacks)
     prime: false,
-    dealsOnly: false,
-    discountMin: 0,
-    sort: 'deal'
+    sort: 'price_asc'    // «Дешёвые сначала»
   };
-  const SORT_VALUES = ['deal', 'price_asc', 'price_desc', 'growth_desc', 'mut_desc', 'new', 'price_per_growth'];
+  const SORT_VALUES = ['price_asc', 'price_desc', 'growth_desc', 'mut_desc', 'birth_desc', 'new', 'price_per_growth'];
+  const DROPDOWN_NAMES = ['species', 'sort', 'growth', 'mutations', 'births'];
+  const MUTATION_VALUES = [0, 8, 16];
+  const BIRTH_VALUES = ['', '0', '1', '2', '3', '4', '5'];
+  const GROWTH_VALUES = [0, 50, 75, 90, 100];
   const VITALS = [
     ['health', 'Здоровье', '#ff6c84'],
     ['stamina', 'Стамина', '#60ea98'],
@@ -107,12 +110,9 @@
     let growPct = Number(raw.growPct);
     if (!Number.isFinite(growPct)) growPct = Math.round((grow <= 1 ? grow : grow / 100) * 100);
     growPct = Math.max(0, Math.round(growPct));
-    const marketPrice = numOrNull(raw.marketPrice) === null ? null : Math.round(Number(raw.marketPrice));
-    const refClaws = Number.isFinite(Number(raw.refClaws)) ? Math.round(Number(raw.refClaws)) : 0;
-    const refBase = marketPrice !== null && marketPrice > 0 ? marketPrice : (refClaws > 0 ? refClaws : 0);
-    let discountPct = numOrNull(raw.discountPct);
-    if (discountPct === null) discountPct = refBase > 0 ? Math.round(((refBase - price) / refBase) * 100) : 0;
-    else discountPct = Math.round(discountPct);
+    // Extra pricing hints from the backend (market price / reference / percent)
+    // are intentionally ignored: the list shows only the lot price and never
+    // sorts or badges by them.
     let mutations = [];
     if (Array.isArray(raw.mutations)) {
       mutations = raw.mutations.map((m) => String(m === null || m === undefined ? '' : m).trim()).filter(Boolean);
@@ -151,10 +151,6 @@
       isPrime: raw.isPrime === true || raw.isPrime === 1,
       price,
       currency: 'claws',
-      refClaws,
-      marketPrice,
-      refBase,
-      discountPct,
       elderStacks: Math.max(0, toInt(raw.elderStacks, 0)),
       mutationCount,
       mutations,
@@ -256,17 +252,12 @@
       refresh: document.getElementById('market-refresh'),
       status: document.getElementById('market-status'),
       search: document.getElementById('market-search'),
-      species: document.getElementById('market-species'),
-      sort: document.getElementById('market-sort'),
       priceMin: document.getElementById('market-price-min'),
       priceMax: document.getElementById('market-price-max'),
-      growth: document.getElementById('market-growth'),
-      mutations: document.getElementById('market-mutations'),
-      discount: document.getElementById('market-discount'),
       prime: document.getElementById('market-prime'),
-      deals: document.getElementById('market-deals'),
       reset: document.getElementById('market-reset'),
       count: document.getElementById('market-count'),
+      presetHint: document.getElementById('market-preset-hint'),
       list: document.getElementById('market-list'),
       detailBody: document.getElementById('market-detail-body'),
       detail: document.getElementById('market-detail'),
@@ -278,6 +269,17 @@
       mbCancel: document.getElementById('mb-cancel'),
       mbConfirm: document.getElementById('mb-confirm')
     };
+    // Custom in-window dropdowns (no native <select>): the DOM shells live in
+    // static map.html markup and are never rebuilt by renderAll/polling.
+    const dd = {};
+    for (const name of DROPDOWN_NAMES) {
+      dd[name] = {
+        root: document.querySelector('.mdd[data-mdd="' + name + '"]'),
+        btn: document.getElementById('mdd-' + name + '-btn'),
+        val: document.getElementById('mdd-' + name + '-val'),
+        menu: document.getElementById('mdd-' + name + '-menu')
+      };
+    }
 
     let active = false;
     let data = null;
@@ -306,6 +308,8 @@
     let lastSpeciesSig = '';
     let lastCountText = '';
     let lastRefreshing = null;
+    let openDropdown = '';
+    let lastPresetHintKey = '';
 
     /* ---------------------------------------------------------- normalizing */
 
@@ -318,7 +322,8 @@
       const maxP = numOrNull(filters.priceMax);
       const growthMin = Number(filters.growthMin) || 0;
       const mutMin = Number(filters.mutMin) || 0;
-      const discMin = Number(filters.discountMin) || 0;
+      const birthRaw = filters.birthExact === null || filters.birthExact === undefined ? '' : String(filters.birthExact);
+      const birthExact = birthRaw === '' ? null : Number(birthRaw);
       const list = data.listings.filter((l) => {
         if (q) {
           const hay = `${l.dino} ${l.dinoClass} ${l.sellerName} ${l.sellerSteamId} ${l.mutations.join(' ')}`.toLowerCase();
@@ -328,10 +333,12 @@
         if (minP !== null && l.price < minP) return false;
         if (maxP !== null && l.price > maxP) return false;
         if (growthMin > 0 && l.growPct < growthMin) return false;
+        // «16» means exactly 16 mutation slots (all active + parent + elder);
+        // «8+» means at least 8. Backend counts elder slots (max 16).
         if (mutMin > 0 && l.mutationCount < mutMin) return false;
         if (filters.prime && !l.isPrime) return false;
-        if (filters.dealsOnly && !(l.discountPct > 0)) return false;
-        if (discMin > 0 && l.discountPct < discMin) return false;
+        // Rebirths: exact match of elderStacks (0..5), or any when empty.
+        if (birthExact !== null && l.elderStacks !== birthExact) return false;
         return true;
       });
       const idCmp = (a, b) => {
@@ -341,15 +348,15 @@
         return a.idKey < b.idKey ? -1 : (a.idKey > b.idKey ? 1 : 0);
       };
       const cmp = {
-        deal: (a, b) => (b.discountPct - a.discountPct) || (a.price - b.price) || idCmp(a, b),
-        price_asc: (a, b) => (a.price - b.price) || (b.discountPct - a.discountPct) || idCmp(a, b),
-        price_desc: (a, b) => (b.price - a.price) || (b.discountPct - a.discountPct) || idCmp(a, b),
+        price_asc: (a, b) => (a.price - b.price) || (b.mutationCount - a.mutationCount) || (b.growPct - a.growPct) || idCmp(a, b),
+        price_desc: (a, b) => (b.price - a.price) || (b.mutationCount - a.mutationCount) || (b.growPct - a.growPct) || idCmp(a, b),
         growth_desc: (a, b) => (b.growPct - a.growPct) || (a.price - b.price) || idCmp(a, b),
         mut_desc: (a, b) => (b.mutationCount - a.mutationCount) || (b.growPct - a.growPct) || (a.price - b.price) || idCmp(a, b),
+        birth_desc: (a, b) => (b.elderStacks - a.elderStacks) || (b.mutationCount - a.mutationCount) || (a.price - b.price) || idCmp(a, b),
         new: (a, b) => (b.createdAt - a.createdAt) || (idCmp(b, a)),
         price_per_growth: (a, b) => ((a.price / (a.growPct || 1)) - (b.price / (b.growPct || 1))) || (a.price - b.price) || idCmp(a, b)
       };
-      list.sort(cmp[filters.sort] || cmp.deal);
+      list.sort(cmp[filters.sort] || cmp.price_asc);
       filteredCache = list;
       filteredCacheKey = key;
       return list;
@@ -406,7 +413,7 @@
         d.updatedAt, d.count, d.ok ? '1' : '0', d.loading ? '1' : '0', d.error,
         d.balance.claws, d.eligibility.allowed ? '1' : '0',
         d.buying.state, d.buying.id, d.buying.message, d.buying.ts,
-        d.listings.map((l) => [l.idKey, l.price, l.growPct, l.elderStacks, l.isPrime ? 1 : 0, l.discountPct, l.dino, l.loc ? l.loc.fx + ',' + l.loc.fy : '', l.sellerName].join(':')).join('|')
+        d.listings.map((l) => [l.idKey, l.price, l.growPct, l.elderStacks, l.mutationCount, l.isPrime ? 1 : 0, l.dino, l.loc ? l.loc.fx + ',' + l.loc.fy : '', l.sellerName].join(':')).join('|')
       ].join('~');
     }
 
@@ -588,37 +595,129 @@
       els.count.textContent = text;
     }
 
+    /* ---------------------------------------------- custom dropdown helpers */
+    // Every market select is an in-window listbox: button + absolutely
+    // positioned popover. No native OS popup can vanish on focus loss/polling.
+
+    function ddOptions(name) {
+      const d = dd[name];
+      return d && d.menu ? Array.from(d.menu.querySelectorAll('.mdd-opt')) : [];
+    }
+
+    function ddLabel(name, value) {
+      const wanted = value === null || value === undefined ? '' : String(value);
+      const hit = ddOptions(name).find((o) => (o.dataset.value === undefined ? '' : o.dataset.value) === wanted);
+      return hit ? hit.textContent : '';
+    }
+
+    function dropdownValueOf(name) {
+      if (name === 'species') return filters.species;
+      if (name === 'sort') return filters.sort;
+      if (name === 'growth') return String(filters.growthMin);
+      if (name === 'mutations') return String(filters.mutMin);
+      if (name === 'births') return String(filters.birthExact);
+      return '';
+    }
+
+    // Updates only the button label / selected option marks — never recreates
+    // the dropdown shell and never closes an open menu (safe on every poll).
+    function syncDropdownLabel(name) {
+      const d = dd[name];
+      if (!d) return;
+      const value = dropdownValueOf(name);
+      const label = ddLabel(name, value);
+      if (d.val && label && d.val.textContent !== label) d.val.textContent = label;
+      ddOptions(name).forEach((o) => {
+        const on = (o.dataset.value === undefined ? '' : o.dataset.value) === String(value);
+        o.classList.toggle('selected', on);
+        const flag = on ? 'true' : 'false';
+        if (o.getAttribute('aria-selected') !== flag) o.setAttribute('aria-selected', flag);
+      });
+    }
+
+    function syncAllDropdowns() {
+      DROPDOWN_NAMES.forEach(syncDropdownLabel);
+    }
+
+    function closeDropdown(refocus) {
+      const name = openDropdown;
+      if (!name) return;
+      openDropdown = '';
+      const d = dd[name];
+      if (!d) return;
+      if (d.root) d.root.classList.remove('open');
+      if (d.menu) d.menu.hidden = true;
+      if (d.btn) {
+        d.btn.setAttribute('aria-expanded', 'false');
+        if (refocus) {
+          try { d.btn.focus(); } catch (err) { /* ignore */ }
+        }
+      }
+    }
+
+    function openDropdownFor(name) {
+      const d = dd[name];
+      if (!d || !d.root || !d.btn || !d.menu) return;
+      if (openDropdown && openDropdown !== name) closeDropdown(false);
+      openDropdown = name;
+      d.root.classList.add('open');
+      d.menu.hidden = false;
+      d.btn.setAttribute('aria-expanded', 'true');
+      try { d.btn.focus(); } catch (err) { /* ignore */ }
+    }
+
+    function toggleDropdown(name) {
+      if (openDropdown === name) closeDropdown(false);
+      else openDropdownFor(name);
+    }
+
+    function applyDropdownValue(name, rawValue) {
+      const value = rawValue === undefined || rawValue === null ? '' : String(rawValue);
+      if (name === 'species') filters.species = value;
+      else if (name === 'sort') filters.sort = SORT_VALUES.includes(value) ? value : DEFAULT_FILTERS.sort;
+      else if (name === 'growth') {
+        const n = Number(value);
+        filters.growthMin = GROWTH_VALUES.includes(n) ? n : 0;
+      } else if (name === 'mutations') {
+        const n = Number(value);
+        filters.mutMin = MUTATION_VALUES.includes(n) ? n : 16;
+      } else if (name === 'births') {
+        filters.birthExact = BIRTH_VALUES.includes(value) ? value : '2';
+      } else {
+        return;
+      }
+      closeDropdown(false);
+      syncAllDropdowns();
+      filtersChanged();
+    }
+
     /* ---------------------------------------------------------- species UI */
 
     function syncSpecies() {
-      if (!els.species) return;
+      const d = dd.species;
+      if (!d || !d.menu) return;
       const species = data && Array.isArray(data.species) ? data.species : [];
       const sig = JSON.stringify(species.map((s) => [s.cls, s.name, s.count]));
       if (sig !== lastSpeciesSig) {
         lastSpeciesSig = sig;
         const current = filters.species;
-        els.species.innerHTML = '<option value="">Все виды</option>' + species.map((s) => {
-          const label = `${s.name}${s.count ? ' (' + s.count + ')' : ''}`;
-          return `<option value="${esc(s.cls)}">${esc(label)}</option>`;
-        }).join('');
-        if (current && species.some((s) => s.cls === current)) els.species.value = current;
-        else {
-          els.species.value = '';
-          if (filters.species) {
-            filters.species = '';
-            filteredCache = null;
-          }
+        // Only the option buttons inside the species menu are refreshed. The
+        // dropdown shell/button stays in place; if the menu is open it stays
+        // open (open state lives on .mdd.open + hidden flag, not in innerHTML).
+        d.menu.innerHTML = '<button type="button" class="mdd-opt" role="option" data-value="" aria-selected="' + (current ? 'false' : 'true') + '">Все виды</button>'
+          + species.map((s) => {
+            const label = `${s.name}${s.count ? ' (' + s.count + ')' : ''}`;
+            return `<button type="button" class="mdd-opt" role="option" data-value="${esc(s.cls)}" aria-selected="${s.cls === current ? 'true' : 'false'}">${esc(label)}</button>`;
+          }).join('');
+        if (current && !species.some((s) => s.cls === current)) {
+          filters.species = '';
+          filteredCache = null;
         }
       }
+      syncDropdownLabel('species');
     }
 
     /* -------------------------------------------------------------- listing */
-
-    function discountBadgeText(l) {
-      if (l.discountPct > 0) return `-${l.discountPct}%`;
-      if (l.discountPct < 0) return `+${Math.abs(l.discountPct)}%`;
-      return '';
-    }
 
     function listingAgeShort(l) {
       const now = Date.now();
@@ -653,7 +752,7 @@
       const errorOnly = Boolean(data && data.error && !has);
       const sig = JSON.stringify([
         data ? data.error || '' : '', loadingOnly, errorOnly, data ? data.ok === true : false,
-        shown.map((l) => [l.idKey, l.dino, l.growPct, l.isPrime, l.price, l.discountPct, l.elderStacks, l.mutationCount, l.sellerName, l.createdAt, l.expiresAt, l.loc ? 1 : 0]),
+        shown.map((l) => [l.idKey, l.dino, l.growPct, l.isPrime, l.price, l.elderStacks, l.mutationCount, l.mutations, l.sellerName, l.createdAt, l.expiresAt, l.loc ? 1 : 0]),
         selectedId, shown.length, filtered.length, limit, loadingOnly
       ]);
       if (!options.force && sig === lastListSig) return;
@@ -670,16 +769,13 @@
         list.innerHTML = '<div class="market-empty"><div class="market-empty-icon" aria-hidden="true">◇</div><div class="market-empty-title">Ничего не найдено — измените фильтры</div><button class="market-retry" type="button" data-market-reset>Сбросить фильтры</button></div>';
       } else {
         const cards = shown.map((l) => {
-          const badge = discountBadgeText(l);
-          const badgeCls = l.discountPct > 0 ? 'good' : (l.discountPct < 0 ? 'bad' : '');
           const age = listingAgeShort(l);
           const isSel = l.idKey === selectedId;
-          return `<button type="button" class="market-card${isSel ? ' selected' : ''}${l.discountPct > 0 ? ' deal' : ''}" data-market-id="${esc(l.idKey)}" aria-pressed="${isSel ? 'true' : 'false'}">
+          return `<button type="button" class="market-card${isSel ? ' selected' : ''}" data-market-id="${esc(l.idKey)}" aria-pressed="${isSel ? 'true' : 'false'}">
               <span class="mc-row mc-row1">
                 <span class="mc-name">${esc(l.dino)}</span>
                 ${l.isPrime ? '<span class="mc-prime">PRIME</span>' : ''}
                 ${l.isWindow ? '<span class="mc-window">ОКНО</span>' : ''}
-                ${badge ? `<span class="mc-disc ${badgeCls}">${esc(badge)}</span>` : ''}
                 <span class="mc-price">${esc(fmtPrice(l.price))}<small> claws</small></span>
               </span>
               <span class="mc-row mc-row2">
@@ -754,7 +850,7 @@
       const balance = data ? data.balance.claws : 0;
       const elig = data ? data.eligibility : { allowed: true };
       const sig = JSON.stringify([
-        listing ? [listing.idKey, listing.price, listing.growPct, listing.isPrime, listing.elderStacks, listing.mutationCount, listing.mutations, listing.vitals, listing.sellerName, listing.discountPct, listing.marketPrice, listing.refClaws, listing.loc, listing.createdAt, listing.expiresAt, listing.durationDays, listing.dino] : null,
+        listing ? [listing.idKey, listing.price, listing.growPct, listing.isPrime, listing.elderStacks, listing.mutationCount, listing.mutations, listing.vitals, listing.sellerName, listing.loc, listing.createdAt, listing.expiresAt, listing.durationDays, listing.dino] : null,
         buying, balance, elig, data ? data.error || '' : '', selectedId
       ]);
       if (sig === lastDetailSig) return;
@@ -766,14 +862,6 @@
       }
       const l = listing;
       const bs = buyStateFor(l);
-      const badge = discountBadgeText(l);
-      let discountText = '';
-      let discountCls = '';
-      if (l.refBase > 0) {
-        if (l.discountPct > 0) { discountText = `Ниже рынка на ${l.discountPct}% · рынок ${fmtPrice(l.refBase)}`; discountCls = 'good'; }
-        else if (l.discountPct < 0) { discountText = `Дороже рынка на ${Math.abs(l.discountPct)}% · рынок ${fmtPrice(l.refBase)}`; discountCls = 'bad'; }
-        else { discountText = `По цене рынка · рынок ${fmtPrice(l.refBase)}`; discountCls = ''; }
-      }
       const muts = l.mutations.length
         ? l.mutations.map((m) => `<span class="md-mut">${esc(m)}</span>`).join('')
         : '<span class="md-muts-empty">Нет мутаций</span>';
@@ -784,7 +872,6 @@
         ? '<span class="md-spinner" aria-hidden="true"></span><span>Покупка…</span>'
         : `<span>Купить за ${esc(fmtPrice(l.price))} claws</span>`;
       const result = buyResultHtml(l);
-      const discLine = discountText ? `<div class="md-discount ${discountCls}">${esc(discountText)}</div>` : '';
       body.innerHTML = `<div class="md-head">
             <div class="md-name-row">
               <span class="md-name">${esc(l.dino)}</span>
@@ -798,9 +885,7 @@
           </div>
           <div class="md-price-row">
             <span class="md-price">${esc(fmtPrice(l.price))}</span><span class="md-cur">claws</span>
-            ${badge ? `<span class="md-disc-badge ${l.discountPct > 0 ? 'good' : (l.discountPct < 0 ? 'bad' : '')}">${esc(badge)}</span>` : ''}
           </div>
-          ${discLine}
           <div class="md-block md-seller"><span class="md-k">Продавец</span><span class="md-v">${esc(l.sellerName)}</span></div>
           <div class="md-block">
             <div class="md-block-title"><span>Мутации</span><span class="md-block-count">${l.mutationCount}</span></div>
@@ -916,22 +1001,45 @@
     }
 
     function resetFilters() {
+      closeDropdown(false);
       Object.assign(filters, DEFAULT_FILTERS);
       syncFilterInputs();
       filtersChanged();
     }
 
     function syncFilterInputs() {
-      if (els.search) els.search.value = filters.search;
-      if (els.species) els.species.value = filters.species;
-      if (els.sort) els.sort.value = filters.sort;
-      if (els.priceMin) els.priceMin.value = filters.priceMin;
-      if (els.priceMax) els.priceMax.value = filters.priceMax;
-      if (els.growth) els.growth.value = String(filters.growthMin);
-      if (els.mutations) els.mutations.value = String(filters.mutMin);
-      if (els.discount) els.discount.value = String(filters.discountMin);
-      if (els.prime) { els.prime.classList.toggle('on', filters.prime); els.prime.setAttribute('aria-pressed', filters.prime ? 'true' : 'false'); }
-      if (els.deals) { els.deals.classList.toggle('on', filters.dealsOnly); els.deals.setAttribute('aria-pressed', filters.dealsOnly ? 'true' : 'false'); }
+      if (els.search && els.search.value !== filters.search) els.search.value = filters.search;
+      if (els.priceMin && els.priceMin.value !== String(filters.priceMin)) els.priceMin.value = filters.priceMin;
+      if (els.priceMax && els.priceMax.value !== String(filters.priceMax)) els.priceMax.value = filters.priceMax;
+      if (els.prime) {
+        els.prime.classList.toggle('on', filters.prime);
+        els.prime.setAttribute('aria-pressed', filters.prime ? 'true' : 'false');
+      }
+      syncAllDropdowns();
+    }
+
+    function isDefaultFilters() {
+      return filters.search === ''
+        && filters.species === ''
+        && String(filters.priceMin) === ''
+        && String(filters.priceMax) === ''
+        && Number(filters.growthMin) === 0
+        && Number(filters.mutMin) === 16
+        && String(filters.birthExact) === '2'
+        && filters.prime === false
+        && filters.sort === 'price_asc';
+    }
+
+    // Small hint explaining the built-in default preset (16 мутаций · 2
+    // перерождения · дешёвые сначала); visible only while those defaults hold.
+    function updatePresetHint() {
+      const el = els.presetHint;
+      if (!el) return;
+      const show = isDefaultFilters();
+      const key = show ? '1' : '0';
+      if (key === lastPresetHintKey) return;
+      lastPresetHintKey = key;
+      el.hidden = !show;
     }
 
     function manualRefresh() {
@@ -952,8 +1060,10 @@
 
     function renderAll() {
       syncSpecies();
+      syncAllDropdowns();
       renderHeader();
       renderStatus();
+      updatePresetHint();
       renderList({ preserveScroll: true });
       renderDetail();
       if (els.block && !els.block.hidden) {
@@ -969,18 +1079,6 @@
         filtersChanged();
       });
     }
-    if (els.species) {
-      els.species.addEventListener('change', () => {
-        filters.species = els.species.value || '';
-        filtersChanged();
-      });
-    }
-    if (els.sort) {
-      els.sort.addEventListener('change', () => {
-        filters.sort = SORT_VALUES.includes(els.sort.value) ? els.sort.value : 'deal';
-        filtersChanged();
-      });
-    }
     const onPrice = () => {
       filters.priceMin = els.priceMin ? els.priceMin.value : '';
       filters.priceMax = els.priceMax ? els.priceMax.value : '';
@@ -988,24 +1086,6 @@
     };
     if (els.priceMin) els.priceMin.addEventListener('input', onPrice);
     if (els.priceMax) els.priceMax.addEventListener('input', onPrice);
-    if (els.growth) {
-      els.growth.addEventListener('change', () => {
-        filters.growthMin = Number(els.growth.value) || 0;
-        filtersChanged();
-      });
-    }
-    if (els.mutations) {
-      els.mutations.addEventListener('change', () => {
-        filters.mutMin = Number(els.mutations.value) || 0;
-        filtersChanged();
-      });
-    }
-    if (els.discount) {
-      els.discount.addEventListener('change', () => {
-        filters.discountMin = Number(els.discount.value) || 0;
-        filtersChanged();
-      });
-    }
     if (els.prime) {
       els.prime.addEventListener('click', () => {
         filters.prime = !filters.prime;
@@ -1014,14 +1094,64 @@
         filtersChanged();
       });
     }
-    if (els.deals) {
-      els.deals.addEventListener('click', () => {
-        filters.dealsOnly = !filters.dealsOnly;
-        els.deals.classList.toggle('on', filters.dealsOnly);
-        els.deals.setAttribute('aria-pressed', filters.dealsOnly ? 'true' : 'false');
-        filtersChanged();
+    DROPDOWN_NAMES.forEach((name) => {
+      const d = dd[name];
+      if (!d || !d.root) return;
+      d.root.addEventListener('click', (event) => {
+        const t = event.target;
+        if (!t || !t.closest) return;
+        const btn = t.closest('.mdd-btn');
+        if (btn && btn === d.btn) { toggleDropdown(name); return; }
+        const opt = t.closest('.mdd-opt');
+        if (opt && d.menu && d.menu.contains(opt)) { applyDropdownValue(name, opt.dataset.value); return; }
       });
-    }
+    });
+    // Click anywhere outside a dropdown closes the open popover (capture so it
+    // runs before list/card click handlers).
+    document.addEventListener('pointerdown', (event) => {
+      if (!openDropdown) return;
+      const t = event.target;
+      if (t && t.closest && t.closest('.mdd')) return;
+      closeDropdown(false);
+    }, true);
+    // Keyboard while a dropdown is open: Escape closes it and returns focus to
+    // its button; ArrowUp/Down move through the options. Capture phase keeps
+    // this Escape away from hotkey/modal handlers.
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && openDropdown) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeDropdown(true);
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const t = event.target;
+        if (!openDropdown && t && t.closest && t.classList && t.classList.contains('mdd-btn')) {
+          const host = t.closest('.mdd');
+          const name = host && host.dataset ? host.dataset.mdd : '';
+          if (name && dd[name]) {
+            event.preventDefault();
+            openDropdownFor(name);
+            const opts = ddOptions(name);
+            const sel = opts.findIndex((o) => o.classList.contains('selected'));
+            const target = opts[sel >= 0 ? sel : 0];
+            if (target) { try { target.focus(); } catch (err) { /* ignore */ } }
+          }
+          return;
+        }
+        if (!openDropdown) return;
+        const opts = ddOptions(openDropdown);
+        if (!opts.length) return;
+        event.preventDefault();
+        let idx = opts.findIndex((o) => o === document.activeElement);
+        if (idx < 0) {
+          const sel = opts.findIndex((o) => o.classList.contains('selected'));
+          idx = sel >= 0 ? sel : (event.key === 'ArrowDown' ? -1 : opts.length);
+        }
+        idx = (idx + (event.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+        try { opts[idx].focus(); } catch (err) { /* ignore */ }
+      }
+    }, true);
     if (els.reset) {
       els.reset.addEventListener('click', () => resetFilters());
     }
@@ -1092,6 +1222,7 @@
 
     function onDeactivate() {
       active = false;
+      closeDropdown(false);
       stopPolling();
       refreshPendingUntil = 0;
       if (refreshUiTimer) { clearTimeout(refreshUiTimer); refreshUiTimer = 0; }
@@ -1130,6 +1261,9 @@
       getSelectedId,
       debug: () => ({
         active,
+        openDropdown,
+        presetDefault: isDefaultFilters(),
+        dropdownLabels: DROPDOWN_NAMES.reduce((acc, n) => { acc[n] = dd[n] && dd[n].val ? dd[n].val.textContent : ''; return acc; }, {}),
         filters: Object.assign({}, filters),
         selectedId,
         limit,

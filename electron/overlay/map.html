@@ -26,6 +26,21 @@
         <span id="info-mode" class="info-mode">ВЫ</span>
       </div>
 
+      <button id="save-dino" class="save-dino" type="button" hidden>Сохранить динозавра</button>
+
+      <div id="parking" class="parking" hidden>
+        <div class="parking-head">
+          <span class="parking-dot"></span>
+          <span class="parking-title" id="parking-title">Подготовка…</span>
+          <span class="parking-seconds" id="parking-seconds"></span>
+        </div>
+        <div class="parking-text" id="parking-text"></div>
+        <div class="parking-actions">
+          <button id="parking-cancel" class="parking-btn" type="button">Отменить</button>
+          <button id="parking-repeat" class="parking-btn" type="button" hidden>Повторить</button>
+        </div>
+      </div>
+
       <div id="parked-block" class="parked-block" hidden>
         <div class="parked-head">
           <span class="ally-flag">СПИСОК</span>
@@ -112,6 +127,10 @@
           <span id="account-skins-count" class="acct-section-count"></span>
         </div>
         <div id="account-skins" class="account-skins"></div>
+        <div id="skin-save" class="skin-save">
+          <div id="skin-status" class="skin-status" aria-live="polite"></div>
+          <button id="skin-confirm" class="skin-confirm" type="button" disabled>Подтвердить выбор</button>
+        </div>
       </div>
 
       <div id="market-block" class="market-block" hidden>
@@ -123,20 +142,30 @@
           <div id="market-status" class="market-status" hidden></div>
           <input id="market-search" class="market-input market-search" type="search" placeholder="Поиск: дино, продавец, мутация" autocomplete="off" spellcheck="false" aria-label="Поиск по рынку">
           <div class="market-grid2">
-            <label class="market-field"><span class="market-label">Вид</span>
-              <select id="market-species" class="market-select" aria-label="Вид динозавра"><option value="">Все виды</option></select>
-            </label>
-            <label class="market-field"><span class="market-label">Сортировка</span>
-              <select id="market-sort" class="market-select" aria-label="Сортировка">
-                <option value="deal">Выгодные сначала</option>
-                <option value="price_asc">Цена: по возрастанию</option>
-                <option value="price_desc">Цена: по убыванию</option>
-                <option value="growth_desc">Рост: по убыванию</option>
-                <option value="mut_desc">Мутаций: больше</option>
-                <option value="new">Новые сначала</option>
-                <option value="price_per_growth">Цена за 1% роста</option>
-              </select>
-            </label>
+            <div class="market-field">
+              <span class="market-label" id="mdd-lbl-species">Вид</span>
+              <div class="mdd" data-mdd="species">
+                <button id="mdd-species-btn" class="mdd-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mdd-lbl-species mdd-species-btn"><span class="mdd-val" id="mdd-species-val">Все виды</span><span class="mdd-caret" aria-hidden="true"></span></button>
+                <div id="mdd-species-menu" class="mdd-menu" role="listbox" aria-labelledby="mdd-lbl-species" hidden>
+                  <button type="button" class="mdd-opt" role="option" data-value="" aria-selected="true">Все виды</button>
+                </div>
+              </div>
+            </div>
+            <div class="market-field">
+              <span class="market-label" id="mdd-lbl-sort">Сортировка</span>
+              <div class="mdd" data-mdd="sort">
+                <button id="mdd-sort-btn" class="mdd-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mdd-lbl-sort mdd-sort-btn"><span class="mdd-val" id="mdd-sort-val">Дешёвые сначала</span><span class="mdd-caret" aria-hidden="true"></span></button>
+                <div id="mdd-sort-menu" class="mdd-menu" role="listbox" aria-labelledby="mdd-lbl-sort" hidden>
+                  <button type="button" class="mdd-opt" role="option" data-value="price_asc" aria-selected="true">Дешёвые сначала</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="price_desc" aria-selected="false">Дорогие сначала</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="growth_desc" aria-selected="false">Рост: по убыванию</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="mut_desc" aria-selected="false">Мутаций: больше</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="birth_desc" aria-selected="false">Перерождений: больше</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="new" aria-selected="false">Новые сначала</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="price_per_growth" aria-selected="false">Цена за 1% роста</button>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="market-grid2">
             <label class="market-field"><span class="market-label">Цена от</span>
@@ -146,41 +175,50 @@
               <input id="market-price-max" class="market-input market-num" type="number" min="0" step="100" inputmode="numeric" placeholder="∞" aria-label="Цена до">
             </label>
           </div>
-          <div class="market-grid2">
-            <label class="market-field"><span class="market-label">Рост</span>
-              <select id="market-growth" class="market-select" aria-label="Минимальный рост">
-                <option value="0">Любой</option>
-                <option value="50">50%+</option>
-                <option value="75">75%+</option>
-                <option value="90">90%+</option>
-                <option value="100">100%</option>
-              </select>
-            </label>
-            <label class="market-field"><span class="market-label">Мутации</span>
-              <select id="market-mutations" class="market-select" aria-label="Минимум мутаций">
-                <option value="0">Любое</option>
-                <option value="1">1+</option>
-                <option value="2">2+</option>
-                <option value="3">3+</option>
-                <option value="4">4+</option>
-              </select>
-            </label>
-          </div>
-          <div class="market-grid2">
-            <label class="market-field"><span class="market-label">Скидка</span>
-              <select id="market-discount" class="market-select" aria-label="Минимальная скидка">
-                <option value="0">Любая</option>
-                <option value="10">от 10%</option>
-                <option value="25">от 25%</option>
-                <option value="40">от 40%</option>
-              </select>
-            </label>
-            <div class="market-toggles">
-              <button id="market-prime" class="market-toggle" type="button" aria-pressed="false" title="Только Prime">Только Prime</button>
-              <button id="market-deals" class="market-toggle" type="button" aria-pressed="false" title="Только ниже рынка">Выгодные</button>
+          <div class="market-grid3">
+            <div class="market-field">
+              <span class="market-label" id="mdd-lbl-growth">Рост</span>
+              <div class="mdd" data-mdd="growth">
+                <button id="mdd-growth-btn" class="mdd-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mdd-lbl-growth mdd-growth-btn"><span class="mdd-val" id="mdd-growth-val">Любой</span><span class="mdd-caret" aria-hidden="true"></span></button>
+                <div id="mdd-growth-menu" class="mdd-menu" role="listbox" aria-labelledby="mdd-lbl-growth" hidden>
+                  <button type="button" class="mdd-opt" role="option" data-value="0" aria-selected="true">Любой</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="50" aria-selected="false">50%+</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="75" aria-selected="false">75%+</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="90" aria-selected="false">90%+</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="100" aria-selected="false">100%</button>
+                </div>
+              </div>
+            </div>
+            <div class="market-field">
+              <span class="market-label" id="mdd-lbl-mutations">Мутации</span>
+              <div class="mdd" data-mdd="mutations">
+                <button id="mdd-mutations-btn" class="mdd-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mdd-lbl-mutations mdd-mutations-btn"><span class="mdd-val" id="mdd-mutations-val">16</span><span class="mdd-caret" aria-hidden="true"></span></button>
+                <div id="mdd-mutations-menu" class="mdd-menu" role="listbox" aria-labelledby="mdd-lbl-mutations" hidden>
+                  <button type="button" class="mdd-opt" role="option" data-value="0" aria-selected="false">Любое</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="8" aria-selected="false">8+</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="16" aria-selected="true">16</button>
+                </div>
+              </div>
+            </div>
+            <div class="market-field">
+              <span class="market-label" id="mdd-lbl-births">Перерождения</span>
+              <div class="mdd" data-mdd="births">
+                <button id="mdd-births-btn" class="mdd-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="mdd-lbl-births mdd-births-btn"><span class="mdd-val" id="mdd-births-val">2</span><span class="mdd-caret" aria-hidden="true"></span></button>
+                <div id="mdd-births-menu" class="mdd-menu" role="listbox" aria-labelledby="mdd-lbl-births" hidden>
+                  <button type="button" class="mdd-opt" role="option" data-value="" aria-selected="false">Любое</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="0" aria-selected="false">0</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="1" aria-selected="false">1</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="2" aria-selected="true">2</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="3" aria-selected="false">3</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="4" aria-selected="false">4</button>
+                  <button type="button" class="mdd-opt" role="option" data-value="5" aria-selected="false">5</button>
+                </div>
+              </div>
             </div>
           </div>
+          <div id="market-preset-hint" class="market-preset-hint">Пресет: 16 мутаций · 2 перерождения · дешёвые сначала</div>
           <div class="market-result-row">
+            <button id="market-prime" class="market-toggle" type="button" aria-pressed="false" title="Только Prime">Только Prime</button>
             <span id="market-count" class="market-count">Найдено: 0 из 0</span>
             <button id="market-reset" class="market-reset" type="button">Сбросить фильтры</button>
           </div>
@@ -376,21 +414,6 @@
           <input id="notify-duration" class="sub-range" type="range" min="5" max="120" step="1" value="30" aria-label="Длительность уведомлений чата на экране">
           <span id="notify-duration-val" class="sub-value">30 с</span>
         </label>
-      </div>
-
-      <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
-
-      <div id="parking" class="parking" hidden>
-        <div class="parking-head">
-          <span class="parking-dot"></span>
-          <span class="parking-title" id="parking-title">Подготовка…</span>
-          <span class="parking-seconds" id="parking-seconds"></span>
-        </div>
-        <div class="parking-text" id="parking-text"></div>
-        <div class="parking-actions">
-          <button id="parking-cancel" class="parking-btn" type="button">Отменить</button>
-          <button id="parking-repeat" class="parking-btn" type="button" hidden>Повторить</button>
-        </div>
       </div>
 
       <button id="exit-big-map" class="exit-big" type="button">

@@ -323,6 +323,13 @@
   let notifyDebounce = 0;
   let lastNotifyKey = '';
 
+  // TASK-59: while a text field inside the menu has focus we tell the backend
+  // `set_typing {value:true}` so global hotkeys (M/Y/F8/F9/F12/±/F1…) are
+  // suppressed and typing can never close the menu. Sends are deduplicated.
+  let typingActive = false;
+  let typingSends = 0;
+  let ensureFocusSends = 0;
+
   // view-mode interaction state
   const pan = {
     active: false, startX: 0, startY: 0, left: 0, top: 0, zoom: 1,
@@ -2013,6 +2020,73 @@
     host.send(cmd, args || {}).catch(() => {});
   }
 
+  /* --------------------------------------- typing / hotkey suppression (TASK-59) */
+
+  // Text-entry controls (and range/number inputs) suppress global hotkeys
+  // while focused. Custom dropdown triggers are plain <button>s and never match.
+  function isEditableTarget(target) {
+    if (!target || target.nodeType !== 1 || typeof target.matches !== 'function') return false;
+    if (target.matches('textarea')) return target.disabled !== true && target.readOnly !== true;
+    if (target.matches('select')) return target.disabled !== true;
+    if (target.matches('input')) {
+      const type = String(target.type || 'text').toLowerCase();
+      if (['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'hidden'].includes(type)) return false;
+      return target.disabled !== true;
+    }
+    if (target.matches('[contenteditable="true"], [contenteditable=""]')) return true;
+    return false;
+  }
+
+  function setUiTyping(on) {
+    const next = on === true;
+    if (typingActive === next) return; // deduplicate: only transitions are sent
+    typingActive = next;
+    typingSends += 1;
+    sendCommand('set_typing', { value: next });
+  }
+
+  function onUiFocusIn(event) {
+    if (isEditableTarget(event.target)) setUiTyping(true);
+  }
+
+  function onUiFocusOut(event) {
+    if (!isEditableTarget(event.target)) return;
+    // Focus moving straight from one field to another keeps typing active.
+    if (isEditableTarget(event.relatedTarget)) return;
+    setUiTyping(false);
+  }
+
+  function onUiWindowBlur() {
+    setUiTyping(false);
+  }
+
+  function onUiWindowFocus() {
+    if (state.big_map === true && isEditableTarget(document.activeElement)) setUiTyping(true);
+  }
+
+  // Menu closing or switching tabs away: drop focus from any field and tell
+  // the backend that typing is over.
+  function releaseTyping() {
+    const active = document.activeElement;
+    if (active && isEditableTarget(active) && typeof active.blur === 'function') {
+      try { active.blur(); } catch (err) { /* ignore */ }
+    }
+    setUiTyping(false);
+  }
+
+  // Optional focus assist (main task-58, overlay.ensureFocus): ask main to make
+  // the menu window OS-foreground/focused on real user input inside the menu.
+  // Never used for the click-through minimap. Safe no-op if the API is absent.
+  function requestEnsureFocus() {
+    if (state.big_map !== true) return;
+    if (!api || typeof api.ensureFocus !== 'function') return;
+    ensureFocusSends += 1;
+    try {
+      const result = api.ensureFocus();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (err) { /* optional API: never break input */ }
+  }
+
   function hotkeyLabel(value) {
     return value ? `[${value}]` : '';
   }
@@ -2849,6 +2923,9 @@
   function switchTab(tab, options) {
     if (!['slots', 'map', 'general', 'account', 'market'].includes(tab)) return;
     const changed = tab !== activeTab;
+    // Leaving a tab with a focused input/textarea (chat, search, price…):
+    // blur it and end the typing state before the new tab renders.
+    if (changed) releaseTyping();
     activeTab = tab;
     tabIntentUntil = Date.now() + 1800;
     if (tab === 'slots') {
@@ -4099,6 +4176,11 @@
     }
     const modeChanged = next.position !== state.position || next.style !== state.style;
     state = next;
+    if (!state.big_map && (typingActive || isEditableTarget(document.activeElement))) {
+      // Menu closed from outside (hotkey/backend): no field may keep hotkeys
+      // suppressed, even if focus was left in a now hidden input.
+      releaseTyping();
+    }
     if (modeChanged) stripKey = '';
     if (!state.big_map) {
       // Menu closed (or minimap-only): immediately return to the normal ally
@@ -4285,9 +4367,29 @@
       } else if (!el.modal.hidden) {
         event.preventDefault();
         closeParkingModal();
+      } else {
+        // While typing, Escape only leaves the field (blur → set_typing false)
+        // instead of closing the menu. An open custom dropdown already handled
+        // Escape earlier in capture phase and stopped propagation.
+        const focused = document.activeElement;
+        if (isEditableTarget(focused)) {
+          event.preventDefault();
+          try { focused.blur(); } catch (err) { /* ignore */ }
+        }
       }
     }
   });
+  // TASK-59: typing state tracking + focus assist. Focusin/focusout bubble
+  // from every input/textarea (account chat, market search/price, growth…).
+  document.addEventListener('focusin', onUiFocusIn);
+  document.addEventListener('focusout', onUiFocusOut);
+  window.addEventListener('blur', onUiWindowBlur);
+  window.addEventListener('focus', onUiWindowFocus);
+  // Any real pointer/key input inside the open menu asks main to bring the
+  // menu window to the OS foreground (optional overlay.ensureFocus API).
+  // Click-through minimap/editor mode is never touched.
+  document.addEventListener('pointerdown', () => requestEnsureFocus(), true);
+  window.addEventListener('keydown', () => requestEnsureFocus(), true);
   el.view.addEventListener('mousedown', onPanDown);
   el.view.addEventListener('wheel', onWheel, { passive: false });
   el.root.addEventListener('contextmenu', (event) => event.preventDefault());
@@ -4380,6 +4482,12 @@
     },
     get marketUI() {
       return marketUI;
+    },
+    get typing() {
+      return { active: typingActive, sends: typingSends };
+    },
+    get ensureFocusCalls() {
+      return ensureFocusSends;
     }
   };
 })();

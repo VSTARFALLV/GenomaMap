@@ -182,6 +182,8 @@
       profile: document.getElementById('account-profile'),
       skins: document.getElementById('account-skins'),
       skinsCount: document.getElementById('account-skins-count'),
+      skinStatus: document.getElementById('skin-status'),
+      skinConfirm: document.getElementById('skin-confirm'),
       workspace: document.getElementById('account-workspace'),
       combatList: document.getElementById('combat-list'),
       combatTotals: document.getElementById('combat-totals'),
@@ -199,8 +201,18 @@
     let lastCombatSig = '';
     let lastTotalsText = '';
     let combatFilter = 'all';
-    let pendingSkinId = '';
-    let pendingSkinUntil = 0;
+    // Skin selection is a two-step flow: clicking a card only sets a local
+    // draft; «Подтвердить выбор» (#skin-confirm) is the only place that sends
+    // account_select_skin. The saved ✓ always mirrors state.account.selected_skin.
+    let skinDraft = null;
+    let skinSaving = false;
+    let skinSaveAttempted = false;
+    let skinSaveError = '';
+    let skinSelectSends = 0;
+    let skinErrorBaseline = '';
+    let skinSaveTimer = 0;
+    let skinJustSavedUntil = 0;
+    let lastSkinFooterKey = '';
     let lastRefreshSentAt = 0;
     let refreshPendingUntil = 0;
 
@@ -278,65 +290,187 @@
 
     /* --------------------------------------------------------------- skins */
 
-    function effectiveSelectedSkin(a) {
-      const server = a && a.selected_skin ? String(a.selected_skin) : '';
-      if (pendingSkinId) {
-        if (server === pendingSkinId || Date.now() > pendingSkinUntil) {
-          pendingSkinId = '';
-          pendingSkinUntil = 0;
-          return server;
-        }
-        return pendingSkinId;
+    function savedSkinId(a) {
+      return a && a.selected_skin ? String(a.selected_skin) : '';
+    }
+
+    function skinNameFor(items, id) {
+      if (!id) return '';
+      const found = items.find((s) => String(s.id) === String(id));
+      return found ? (found.name || found.id || String(id)) : String(id);
+    }
+
+    function clearSkinSaveTimer() {
+      if (skinSaveTimer) {
+        clearTimeout(skinSaveTimer);
+        skinSaveTimer = 0;
       }
-      return server;
+    }
+
+    function skinStateError(a) {
+      if (!a) return '';
+      const raw = a.skin_error || a.select_skin_error || a.error || a.profileError;
+      return raw ? String(raw) : '';
+    }
+
+    // Aligns the local draft/saving flags with the latest server state:
+    //  - selected_skin === draft  → save confirmed (or external change matches);
+    //  - a new account error while saving → failure: keep the draft, show text.
+    function reconcileSkinSave(a) {
+      const saved = savedSkinId(a);
+      if (skinDraft !== null && saved === skinDraft) {
+        if (skinSaving || skinSaveAttempted) {
+          skinSaving = false;
+          skinSaveAttempted = false;
+          skinSaveError = '';
+          skinJustSavedUntil = Date.now() + 2500;
+          clearSkinSaveTimer();
+        }
+        skinDraft = null;
+        return;
+      }
+      if (skinSaving || skinSaveAttempted) {
+        const err = skinStateError(a);
+        if (err && err !== skinErrorBaseline) {
+          skinSaving = false;
+          skinSaveAttempted = false;
+          skinSaveError = err;
+          clearSkinSaveTimer();
+        }
+      }
+    }
+
+    function renderSkinFooter(a, items, saved, draft) {
+      const status = els.skinStatus;
+      const btn = els.skinConfirm;
+      if (!status && !btn) return;
+      const now = Date.now();
+      const justSaved = !skinSaving && skinDraft === null && skinJustSavedUntil > now;
+      const disabled = skinSaving || !draft;
+      const btnText = skinSaving ? 'Сохранение…' : (justSaved ? 'Выбор сохранён ✓' : 'Подтвердить выбор');
+      let statusHtml = '';
+      if (skinSaveError) {
+        statusHtml += `<div id="skin-error" class="skin-save-error" role="alert">${esc(skinSaveError)}</div>`;
+      }
+      if (skinSaving) {
+        statusHtml += `<div class="skin-status-line saving"><span class="acct-spinner" aria-hidden="true"></span><span>Сохранение выбора: <b>${esc(skinNameFor(items, draft))}</b>…</span></div>`;
+      } else if (draft) {
+        statusHtml += `<div class="skin-status-line saved-line">Выбрано: <b>${esc(skinNameFor(items, saved) || '—')}</b></div>`
+          + `<div class="skin-status-line draft-line">К выбору: <b>${esc(skinNameFor(items, draft))}</b> — нажмите «Подтвердить выбор»</div>`;
+      } else if (saved) {
+        statusHtml += `<div class="skin-status-line saved-line">Выбрано: <b>${esc(skinNameFor(items, saved))}</b></div>`;
+      } else {
+        statusHtml += '<div class="skin-status-line">Скин не выбран</div>';
+      }
+      const key = [statusHtml, btnText, disabled ? '1' : '0', justSaved ? '1' : '0', skinSaving ? '1' : '0'].join('|');
+      if (key === lastSkinFooterKey) return;
+      lastSkinFooterKey = key;
+      if (status) status.innerHTML = statusHtml;
+      if (btn) {
+        btn.disabled = disabled;
+        btn.textContent = btnText;
+        btn.classList.toggle('pending', skinSaving);
+        btn.classList.toggle('confirmed', justSaved);
+        btn.setAttribute('aria-busy', skinSaving ? 'true' : 'false');
+        btn.title = skinSaving ? 'Сохранение выбора…' : (disabled ? 'Выберите другой скин, чтобы подтвердить выбор' : 'Сохранить выбранный скин в аккаунте');
+      }
     }
 
     function renderSkins() {
       const box = els.skins;
-      if (!box) return;
       const a = account || {};
       const items = Array.isArray(a.skins) ? a.skins : [];
-      const selected = effectiveSelectedSkin(a);
-      const sig = JSON.stringify([a.skinsLoading === true, a.skinsError || '', selected, items.map((s) => [s.id, s.name, s.rarity, s.swatch, s.usesLeft, s.usesTotal, s.dino, s.source])]);
-      if (sig === lastSkinsSig) return;
-      lastSkinsSig = sig;
+      reconcileSkinSave(a);
+      const saved = savedSkinId(a);
+      const draft = skinDraft !== null && skinDraft !== saved ? skinDraft : null;
       if (els.skinsCount) els.skinsCount.textContent = items.length ? String(items.length) : '';
-      let html;
-      if (a.skinsError) {
-        html = `<div class="acct-state error"><span class="acct-state-msg">${esc(a.skinsError)}</span><button class="acct-retry" type="button" data-account-retry>Повторить</button></div>`;
-      } else if (!items.length) {
-        html = a.skinsLoading === true
-          ? '<div class="acct-state"><span class="acct-spinner" aria-hidden="true"></span><span class="acct-state-msg">Загрузка скинов…</span></div>'
-          : '<div class="acct-state"><span class="acct-state-msg">Нет доступных скинов</span></div>';
-      } else {
-        html = items.map((skin) => {
-          const isSel = selected !== '' && String(skin.id) === selected;
-          const rc = rarityClass(skin.rarity);
-          const rarity = rarityLabel(skin.rarity);
-          const uses = [];
-          if (skin.usesTotal !== null && skin.usesTotal !== undefined) {
-            uses.push(`<span class="skin-uses">Осталось: ${esc(fmtNum(skin.usesLeft === null || skin.usesLeft === undefined ? 0 : skin.usesLeft))} / ${esc(fmtNum(skin.usesTotal))}</span>`);
-          } else if (skin.usesLeft !== null && skin.usesLeft !== undefined) {
-            uses.push(`<span class="skin-uses">Осталось: ${esc(fmtNum(skin.usesLeft))}</span>`);
+      if (box) {
+        const sig = JSON.stringify([a.skinsLoading === true, a.skinsError || '', saved, draft, skinSaving, skinSaveError, items.map((s) => [s.id, s.name, s.rarity, s.swatch, s.usesLeft, s.usesTotal, s.dino, s.source])]);
+        if (sig !== lastSkinsSig) {
+          lastSkinsSig = sig;
+          let html;
+          if (a.skinsError) {
+            html = `<div class="acct-state error"><span class="acct-state-msg">${esc(a.skinsError)}</span><button class="acct-retry" type="button" data-account-retry>Повторить</button></div>`;
+          } else if (!items.length) {
+            html = a.skinsLoading === true
+              ? '<div class="acct-state"><span class="acct-spinner" aria-hidden="true"></span><span class="acct-state-msg">Загрузка скинов…</span></div>'
+              : '<div class="acct-state"><span class="acct-state-msg">Нет доступных скинов</span></div>';
+          } else {
+            html = items.map((skin) => {
+              const idStr = String(skin.id);
+              const isSel = saved !== '' && idStr === saved;
+              const isDraft = !isSel && draft !== null && idStr === draft;
+              const rc = rarityClass(skin.rarity);
+              const rarity = rarityLabel(skin.rarity);
+              const uses = [];
+              if (skin.usesTotal !== null && skin.usesTotal !== undefined) {
+                uses.push(`<span class="skin-uses">Осталось: ${esc(fmtNum(skin.usesLeft === null || skin.usesLeft === undefined ? 0 : skin.usesLeft))} / ${esc(fmtNum(skin.usesTotal))}</span>`);
+              } else if (skin.usesLeft !== null && skin.usesLeft !== undefined) {
+                uses.push(`<span class="skin-uses">Осталось: ${esc(fmtNum(skin.usesLeft))}</span>`);
+              }
+              const dino = skin.dino ? `<span class="skin-dino">${esc(skin.dino)}</span>` : '';
+              const check = isSel ? '✓' : (isDraft ? '…' : '');
+              const stateAttr = isSel ? 'saved' : (isDraft ? 'draft' : '');
+              return `<button type="button" class="skin-card rarity-${esc(rc)}${isSel ? ' selected' : ''}${isDraft ? ' draft' : ''}" data-skin-id="${esc(skin.id)}" data-state="${stateAttr}" aria-pressed="${isSel ? 'true' : 'false'}" title="${esc(skin.name)}">
+                  ${swatchHtml(skin.swatch)}
+                  <span class="skin-info">
+                    <span class="skin-name">${esc(skin.name || skin.id || 'Скин')}</span>
+                    <span class="skin-sub"><span class="skin-rarity r-${esc(rc)}">${esc(rarity)}</span>${uses.join('')}${dino}</span>
+                  </span>
+                  ${isDraft ? '<span class="skin-draft-tag">К выбору</span>' : ''}
+                  <span class="skin-check" aria-hidden="true">${check}</span>
+                </button>`;
+            }).join('');
           }
-          const dino = skin.dino ? `<span class="skin-dino">${esc(skin.dino)}</span>` : '';
-          return `<button type="button" class="skin-card rarity-${esc(rc)}${isSel ? ' selected' : ''}" data-skin-id="${esc(skin.id)}" aria-pressed="${isSel ? 'true' : 'false'}" title="${esc(skin.name)}">
-              ${swatchHtml(skin.swatch)}
-              <span class="skin-info">
-                <span class="skin-name">${esc(skin.name || skin.id || 'Скин')}</span>
-                <span class="skin-sub"><span class="skin-rarity r-${esc(rc)}">${esc(rarity)}</span>${uses.join('')}${dino}</span>
-              </span>
-              <span class="skin-check" aria-hidden="true">✓</span>
-            </button>`;
-        }).join('');
+          box.innerHTML = html;
+        }
       }
-      box.innerHTML = html;
+      renderSkinFooter(a, items, saved, draft);
     }
 
-    function selectSkin(id) {
+    // Card click = local draft only. Nothing is sent to the backend here.
+    function selectSkinDraft(id) {
       if (!id) return;
-      pendingSkinId = String(id);
-      pendingSkinUntil = Date.now() + 2500;
+      const a = account || {};
+      reconcileSkinSave(a);
+      if (skinSaving) return; // a save is in flight: wait for its echo/error
+      skinDraft = String(id);
+      skinSaveError = '';
+      skinJustSavedUntil = 0;
+      lastSkinsSig = '';
+      renderSkins();
+    }
+
+    // «Подтвердить выбор»: the one and only place that sends account_select_skin.
+    function onSkinConfirm() {
+      const a = account || {};
+      reconcileSkinSave(a);
+      const saved = savedSkinId(a);
+      if (skinSaving || skinDraft === null || skinDraft === '' || skinDraft === saved) return;
+      const id = skinDraft;
+      skinSaving = true;
+      skinSaveAttempted = true;
+      skinSaveError = '';
+      skinJustSavedUntil = 0;
+      // Ignore an unrelated refresh error that was already on screen before the
+      // click (including the previous failed attempt's text); only a *new*
+      // account error while saving is treated as this save's reply. If the
+      // backend fails again with the exact same text, the timeout surfaces it.
+      skinErrorBaseline = skinStateError(a);
+      clearSkinSaveTimer();
+      skinSaveTimer = setTimeout(() => {
+        skinSaveTimer = 0;
+        if (!skinSaving) return;
+        skinSaving = false;
+        skinSaveAttempted = false;
+        const curErr = skinStateError(account || {});
+        skinSaveError = curErr || 'Не удалось сохранить выбор скина';
+        if (active) {
+          lastSkinsSig = '';
+          renderSkins();
+        }
+      }, 4500);
+      skinSelectSends += 1;
       send('account_select_skin', { id });
       lastSkinsSig = '';
       renderSkins();
@@ -878,10 +1012,10 @@
       if (!active) return;
       updateRelTimes();
       updateCombatRefreshButton();
-      if (pendingSkinId && Date.now() > pendingSkinUntil) {
-        pendingSkinId = '';
-        pendingSkinUntil = 0;
-        lastSkinsSig = '';
+      // «Выбор сохранён ✓» is shown briefly after a successful save, then the
+      // footer falls back to the normal disabled «Подтвердить выбор» state.
+      if (skinJustSavedUntil && Date.now() > skinJustSavedUntil) {
+        skinJustSavedUntil = 0;
         renderSkins();
       }
       if (account) renderChat();
@@ -925,9 +1059,14 @@
       els.block.addEventListener('click', (event) => {
         const t = event.target;
         if (!t || !t.closest) return;
+        if (t.closest('#skin-confirm')) {
+          onSkinConfirm();
+          return;
+        }
         const skin = t.closest('[data-skin-id]');
         if (skin) {
-          selectSkin(skin.dataset.skinId);
+          // Only a local draft — account_select_skin is sent by #skin-confirm.
+          selectSkinDraft(skin.dataset.skinId);
           return;
         }
         if (t.closest('[data-account-retry]')) {
@@ -1047,7 +1186,11 @@
         chatQuery,
         chatViewMode,
         roomId,
-        pendingSkinId,
+        skinDraft,
+        skinSaving,
+        skinSaveError,
+        skinSelectSends,
+        skinJustSaved: skinJustSavedUntil > Date.now(),
         pendingSendText,
         pendingOpenId
       })

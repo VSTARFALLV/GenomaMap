@@ -483,6 +483,157 @@ body.big-map-active.account-tab-active .account-workspace {
   box-shadow: 0 0 10px rgba(200, 130, 255, 0.6);
 }
 
+/* TASK-59: карточка-черновик (клик) vs сохранённый выбор (✓). Клик по карточке
+   лишь выбирает черновик; в аккаунт сохраняет только «Подтвердить выбор». */
+.skin-card.draft {
+  border-color: rgba(255, 209, 102, 0.9);
+  background: linear-gradient(160deg, rgba(88, 64, 24, 0.88), rgba(32, 23, 14, 0.94));
+  box-shadow: 0 0 14px rgba(255, 190, 80, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.skin-card.draft:hover {
+  border-color: rgba(255, 226, 160, 0.98);
+  background: linear-gradient(160deg, rgba(102, 74, 28, 0.92), rgba(38, 27, 16, 0.95));
+}
+
+.skin-card.draft .skin-check {
+  border-color: rgba(255, 209, 102, 0.85);
+  background: rgba(255, 190, 80, 0.16);
+  color: #ffe7ac;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.skin-draft-tag {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 209, 102, 0.55);
+  background: rgba(255, 190, 80, 0.14);
+  color: #ffe7ac;
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+
+.skin-save {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 0 0 auto;
+  margin: auto -6px -2px;
+  padding: 12px 6px 4px;
+  background: linear-gradient(180deg, rgba(19, 14, 31, 0) 0%, rgba(17, 12, 28, 0.97) 26%, #110d1d 100%);
+}
+
+.skin-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 12px;
+  font-size: 9px;
+  line-height: 1.4;
+  color: #b9a8d6;
+}
+
+.skin-status-line.saved-line b {
+  color: #f3edff;
+  font-weight: 600;
+}
+
+.skin-status-line.draft-line {
+  color: #ffe0a0;
+}
+
+.skin-status-line.draft-line b {
+  color: #fff3d4;
+}
+
+.skin-status-line.saving {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e9dcff;
+}
+
+.skin-status-line.saving .acct-spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+.skin-save-error {
+  margin-bottom: 3px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 110, 125, 0.45);
+  background: rgba(120, 26, 38, 0.4);
+  color: #ffb3bc;
+  font-size: 9.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
+
+.skin-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(180, 120, 255, 0.72);
+  background: linear-gradient(160deg, #7a35d8, #4c1f97);
+  color: #ffffff;
+  font: 700 11px "Segoe UI", sans-serif;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(120, 60, 220, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: filter 0.12s ease, opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.skin-confirm:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.skin-confirm:active:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.skin-confirm.pending {
+  opacity: 0.86;
+  cursor: default;
+}
+
+.skin-confirm:disabled {
+  cursor: default;
+  opacity: 0.48;
+  box-shadow: none;
+  filter: none;
+}
+
+.skin-confirm:disabled:not(.confirmed) {
+  border-color: rgba(146, 102, 208, 0.45);
+  background: linear-gradient(160deg, rgba(52, 38, 76, 0.9), rgba(28, 20, 44, 0.92));
+  color: #a99ac4;
+}
+
+.skin-confirm.confirmed {
+  opacity: 1;
+  border-color: rgba(96, 234, 152, 0.62);
+  background: linear-gradient(160deg, rgba(28, 92, 62, 0.96), rgba(14, 44, 30, 0.96));
+  color: #d9ffea;
+  box-shadow: 0 8px 18px rgba(40, 180, 120, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
 /* ---------------------------------------------------------------- panels */
 
 .acct-panel {

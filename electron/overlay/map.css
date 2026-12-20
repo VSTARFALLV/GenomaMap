@@ -3253,3 +3253,28 @@ body.big-map-active .save-dino {
 .mlabel.market.selected .ml-dino {
   color: #fff0c8;
 }
+
+/* ======================= TASK-59: save/parking in the left card ======================= */
+
+/* «Сохранить динозавра» + прогресс парковки живут в #big-info сразу под
+   заголовком (видны только во вкладке СЛОТЫ); в правой карточке их больше нет. */
+.info-card > #save-dino {
+  display: block;
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0 0 10px;
+}
+
+.info-card > #save-dino[hidden] {
+  display: none !important;
+}
+
+.info-card > #parking {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0 0 10px;
+}
+
+.info-card > #parking[hidden] {
+  display: none !important;
+}
