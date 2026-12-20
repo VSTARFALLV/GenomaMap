@@ -2120,6 +2120,19 @@ function overlayMapPayload(state) {
       editor_disabled: editorOn && !hintStyle.enabled
     },
     follow: map.follow === true,
+    // The big menu keeps its own camera: forward it separately from the
+    // minimap view (left/top/zoom/follow above).
+    menu_zoom: map.menu_zoom !== undefined ? map.menu_zoom : map.zoom,
+    menu_left: map.menu_left !== undefined ? map.menu_left : map.left,
+    menu_top: map.menu_top !== undefined ? map.menu_top : map.top,
+    menu_follow: map.menu_follow !== undefined ? map.menu_follow : map.follow,
+    // Account/chat, notification-duration and market summary are root fields
+    // of overlay_state.json; the map renderer needs them for the Account and
+    // Market tabs and the notification settings slider.
+    account: source.account && typeof source.account === 'object' ? source.account : undefined,
+    notifications: source.notifications && typeof source.notifications === 'object'
+      ? source.notifications : undefined,
+    market: source.market && typeof source.market === 'object' ? source.market : undefined,
     hotkeys: mapHotkeysPayload(source),
     selected: normalizeSelected(map.selected),
     self: normalizeSelf(map.self),
