@@ -156,6 +156,7 @@
     out.map_started = !!out.map_started;
     out.edit_mode = !!out.edit_mode;
     out.game_only = !!out.game_only;
+    out.game_active = out.game_active !== false;
     out.show_stats = !!out.show_stats;
     out.logged_in = !!out.logged_in;
     out.disable_minimap = !!out.disable_minimap;
@@ -492,13 +493,16 @@
   function renderMap() {
     const disabled = !!state.disable_minimap;
     const started = !!state.map_started && !disabled;
+    const waitingForGame = started && !!state.game_only && state.game_active === false;
     $("#hero-headline").textContent = disabled
       ? "Миникарта отключена"
-      : (started ? "Миникарта активна" : "Миникарта выключена");
+      : (waitingForGame ? "Ожидает окно игры" : (started ? "Миникарта активна" : "Миникарта выключена"));
     $(".hero-card").classList.toggle("off", !started);
     $("#hero-sub").textContent = disabled
       ? "Меню по M и HUD продолжат работать"
-      : (started ? "Карта открыта поверх игры" : "Нажмите «Запустить карту» или F8");
+      : (waitingForGame
+        ? "Только в игре — карта и HUD появятся при входе в игру"
+        : (started ? "Карта открыта поверх игры" : "Нажмите «Запустить карту» или F8"));
     $("#cta-map-label").textContent = disabled
       ? "Миникарта отключена"
       : (started ? "Закрыть миникарту" : "Запустить карту");

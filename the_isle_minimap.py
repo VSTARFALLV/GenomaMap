@@ -1157,7 +1157,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.18-beta.1"
+APP_VERSION = "2.23.19-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1331,6 +1331,7 @@ class MinimapBackend:
         self._editor_open = False
         self._launcher_before_editor = False
         self._hide_at: Optional[float] = None
+        self._game_was_fg = False      # game foreground on previous visibility check
         self._game_check_at = 0.0
         self._big_saved: Optional[Tuple[int, int, int]] = None
         self._big_prev_hwnd = 0          # foreground до открытия меню
@@ -3583,7 +3584,12 @@ class MinimapBackend:
         иначе при game_only и потере фокуса оверлеем карта/меню скрывались бы
         сами (фокус уходит к окну меню/оверлея, а игра — уже не foreground).
         """
-        return bool(self._game_foreground() or self._launcher_visible
+        # NB: the launcher does NOT count as "in game" for game_only. Minimap,
+        # HUD and kill feed must stay hidden while the launcher/desktop/other
+        # app owns the focus. Only the actual focused game (or the explicit
+        # menu / GUI editor / F9 edit modes, which manage their own focus) is
+        # active.
+        return bool(self._game_foreground()
                     or self._big_mode or self._editor_open or self._edit_mode)
 
     # -- killfeed ----------------------------------------------------------- #
@@ -3818,13 +3824,27 @@ class MinimapBackend:
             self._hide_at = None
         else:
             if self._hide_at is None:
-                self._hide_at = now + max(0.0, _as_float(
-                    self.ui.get("hide_delay"), 1.5))
-            # ещё показываем карту в течение hide_delay после потери фокуса
+                delay = max(0.0, _as_float(self.ui.get("hide_delay"), 1.5))
+                # Fade only when focus was just lost from a focused game.
+                # Outside the game already (map started from launcher/desktop,
+                # launcher opened, game exited/not running) hide at once:
+                # minimap and HUD must never stay on screen outside the game.
+                try:
+                    game_running = bool(self._game_process_running())
+                except Exception:
+                    game_running = False
+                immediate = (not self._game_was_fg
+                             or bool(self._launcher_visible)
+                             or not game_running)
+                self._hide_at = (now - 0.001) if immediate else (now + delay)
             widgets_visible = now < self._hide_at
             visible = widgets_visible and not disabled
         self._map_visible = visible
         self._hud_visible = bool(self._hud_cfg().get("enabled")) and widgets_visible
+        try:
+            self._game_was_fg = bool(self._game_foreground())
+        except Exception:
+            self._game_was_fg = False
         return (self._map_visible, self._hud_visible) != previous
 
     def _write_overlay_state(self) -> None:
@@ -4752,7 +4772,12 @@ class MinimapBackend:
             self._start_map()
 
     def set_interactive(self, value: bool) -> None:
-        self._edit_mode = bool(value)
+        value = bool(value)
+        if value and bool(self.ui.get("game_only")) and not self._edit_mode \
+                and not self._game_foreground():
+            self._dbg("interactive ignored: game_only, game not foreground")
+            return
+        self._edit_mode = value
         self._update_visibility()
         self.render()
         self._write_launcher_state()
@@ -4761,6 +4786,10 @@ class MinimapBackend:
         self._toggle_edit_mode()
 
     def _toggle_edit_mode(self) -> None:
+        if not self._edit_mode and bool(self.ui.get("game_only")) \
+                and not self._game_foreground():
+            self._dbg("F9 ignored: game_only, game not foreground")
+            return
         self._edit_mode = not self._edit_mode
         if self._edit_mode and not self.map_started:
             self.map_started = True
@@ -4770,6 +4799,10 @@ class MinimapBackend:
         self._write_launcher_preview()
 
     def _hotkey_edit_mode(self) -> None:
+        if not self._edit_mode and bool(self.ui.get("game_only")) \
+                and not self._game_foreground():
+            self._dbg("F9 ignored: game_only, game not foreground")
+            return
         if not self.map_started:
             self._start_map()
         self._toggle_edit_mode()
@@ -5051,6 +5084,10 @@ class MinimapBackend:
                 self._edit_mode = False
                 self._big_opened_at = 0.0
                 self._big_guard_at = 0.0
+                # Normal close (M / ВЫХОД): focus is being handed back to the
+                # game. Treat it as "was in game" so the minimap/HUD do not
+                # flicker off while _restore_menu_focus completes.
+                self._game_was_fg = True
                 height = self._win_height()
                 y = min(y, max(top, bottom - height))
             x, y = self._clamp_map(x, y, self.size)
@@ -5104,6 +5141,7 @@ class MinimapBackend:
         self._big_opened_at = 0.0
         self._big_guard_at = 0.0
         self._big_prev_hwnd = 0
+        self._game_was_fg = False
         self._focus_restore_gen = int(
             getattr(self, "_focus_restore_gen", 0) or 0) + 1
         self._geom_lock_until = time.time() + 1.2
