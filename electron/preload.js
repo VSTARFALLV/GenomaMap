@@ -31,6 +31,10 @@
  *   overlay.getMarket()       -> Promise  parsed market_state.json from the
  *                               backend, or {ok:false,loading:true,error:'',
  *                               listings:[],count:0} when it is missing/corrupt
+ *   overlay.ensureFocus()     -> Promise<{ok:boolean}>  explicit user gesture
+ *                               in the big map/menu or F9 edit mode: re-asserts
+ *                               window + OS foreground focus (no-op {ok:false}
+ *                               for the normal click-through map/editor)
  *
  * Full-screen GUI editor (electron/overlay/editor.*) uses window.genoma.editor:
  *   editor.onState(cb)       -> unsubscribe()  editor payload (all 5 panels with
@@ -146,6 +150,10 @@ contextBridge.exposeInMainWorld('genoma', {
 
     getMarket() {
       return ipcRenderer.invoke('overlay:get-market');
+    },
+
+    ensureFocus() {
+      return ipcRenderer.invoke('overlay:ensure-focus');
     },
 
     setNotifyHeight(height) {

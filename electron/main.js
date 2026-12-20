@@ -139,6 +139,14 @@ const OVERLAY_DEFAULT_HINT_HEIGHT = 24;
 const TELEPORT_PREVIEW_ID = '__editor_preview__';
 const TELEPORT_PREVIEW_NAME = 'Liytik';
 const TELEPORT_PREVIEW_TTL_MS = 600000;
+// Big-map/menu focus capture (task-58). Windows can refuse SetForegroundWindow
+// and Electron's focus() may only move Chromium's internal focus (the game or
+// another window keeps the OS foreground). On entering the menu main therefore
+// fires the native assist immediately and retries at these delays while the
+// menu is still open; explicit renderer clicks call overlay.ensureFocus.
+const BIG_MAP_FOCUS_ATTEMPT_DELAYS = [300, 750, 1400, 2400];
+const MAP_FOCUS_ASSIST_MIN_MS = 350; // normal throttle for state-driven / F9 assist
+const MAP_FOCUS_ENSURE_MIN_MS = 150; // hard guard between explicit ensureFocus assists
 // Chat notifications: a non-interactive stack of toast cards in the top-right
 // corner of the work area (right-24, top-24), always above the game and the
 // big map/menu. The window is created lazily on the first active item, follows
@@ -427,7 +435,10 @@ let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
 let mapCaptionExtra = 0; // measured caption strip below the square map (caption mode, scales with map scale)
 let mapBigWas = false; // big-map window state (full work area, focused)
 let mapEditWas = false; // F9 view mode: normal map window currently holds focus/cursor
-let mapFocusAssistAt = 0; // last Windows foreground-assist spawn for F9 edit mode
+let mapFocusAssistAt = 0; // last Windows foreground-assist spawn (big map / F9 edit / ensureFocus)
+let mapBigFocusTimers = []; // pending timed assist attempts for the current menu opening
+let mapBigFocusGen = 0; // generation: invalidates callbacks from a closed menu opening
+let mapEnsureFocusAt = 0; // last explicit overlay.ensureFocus assist (hard 150 ms guard)
 
 // full-screen GUI editor (draggable/resizable panel boxes over the real windows)
 let editorWin = null;
@@ -2432,23 +2443,19 @@ function createMapWindow(map) {
     const payload = overlayMapPayload(overlayState);
     setOverlayWindowVisible(mapWin, payload.visible, 'map');
     if (payload.big_map) {
-      try {
-        if (!target.isFocusable()) target.setFocusable(true);
-        if (target.isMinimized()) target.restore();
-        target.setAlwaysOnTop(true, 'screen-saver');
-        target.show();
-        target.moveTop();
-        target.focus();
-        try {
-          app.focus({ steal: true });
-        } catch (err) {
-          /* ignore */
-        }
-        mapBigWas = true;
-        log('overlay big map opened (focus captured)');
-        assistMapWindowForeground(target);
-      } catch (err) {
-        /* ignore */
+      const entering = !mapBigWas;
+      mapBigWas = true;
+      // Lazy-window path (the menu opened while no map window existed yet):
+      // same robust capture as applyMapBounds() — Chromium focus + immediate
+      // native assist + timed retries + optional backend focus worker.
+      const captured = focusBigMapNow(target, {
+        forceAssist: true,
+        reason: entering ? 'enter-ready' : 'enter-ready-refocus'
+      });
+      if (entering) {
+        if (captured && captured.ok) log('overlay big map opened (focus captured)');
+        scheduleBigMapFocusAttempts(target);
+        requestBackendBigMapFocus('enter-ready');
       }
       raiseTeleportWindow();
       raiseNotifyWindow();
@@ -2517,6 +2524,7 @@ function createMapWindow(map) {
   });
   target.on('closed', () => {
     if (mapWin !== target) return;
+    cancelBigMapFocusAttempts('closed');
     mapWin = null;
     mapReady = false;
     mapIgnoreMouse = null;
@@ -3388,6 +3396,11 @@ function setOverlayWindowVisible(target, visible, key) {
           target.show();
           target.moveTop();
           target.focus();
+          // Re-show of an already-open menu (not the first lazy show: that one
+          // is captured by ready-to-show below, which owns entering/retries).
+          // Kick the native assist once so a re-shown window also grabs the OS
+          // foreground; normal timing/throttle is handled by applyMapBounds().
+          if (mapBigWas) assistMapWindowForeground(target, { force: true, reason: 'show' });
           raiseTeleportWindow();
           raiseNotifyWindow();
         } else {
@@ -3440,12 +3453,31 @@ function windowNativeHandle(target) {
 // the foreground (the same AttachThreadInput technique the Python host uses
 // for the big map; it also still runs its own worker for the menu). It runs
 // only for real Electron windows (getNativeWindowHandle), never in VM mocks.
-function assistMapWindowForeground(target) {
+//
+// options (task-58):
+//   force:true    bypass the normal 350 ms throttle (menu enter + timed retries;
+//                 each retry must really reach the OS even if the previous
+//                 helper is still compiling)
+//   reason        diagnostic label written to the exit log
+//   minGapMs      optional hard lower bound since the previous spawn, even for
+//                 forced calls (explicit ensureFocus uses MAP_FOCUS_ENSURE_MIN_MS)
+function assistMapWindowForeground(target, options) {
   if (process.platform !== 'win32') return false;
+  const opts = options && typeof options === 'object' ? options : {};
+  const reason = typeof opts.reason === 'string' && opts.reason ? opts.reason : 'focus';
   const hwnd = windowNativeHandle(target);
   if (!hwnd) return false;
+  // Never spawn the helper for a window that is currently click-through /
+  // non-interactive (normal minimap, editor, F9 released). The helper checks
+  // WS_EX_NOACTIVATE itself too; this only avoids a pointless PowerShell spawn.
+  if (typeof target.isFocusable === 'function' && !target.isFocusable()) return false;
   const now = Date.now();
-  if (now - mapFocusAssistAt < 350) return false;
+  if (opts.force !== true) {
+    if (now - mapFocusAssistAt < MAP_FOCUS_ASSIST_MIN_MS) return false;
+  } else if (Number.isFinite(Number(opts.minGapMs)) && Number(opts.minGapMs) > 0
+    && now - mapFocusAssistAt < Number(opts.minGapMs)) {
+    return false;
+  }
   mapFocusAssistAt = now;
   const script = [
     'Add-Type -TypeDefinition @"',
@@ -3500,7 +3532,7 @@ function assistMapWindowForeground(target) {
         log('overlay map foreground assist failed', err && err.message ? err.message : String(err));
       });
       helper.on('exit', (code) => {
-        log('overlay map foreground assist', { hwnd, ok: code === 0, code });
+        log('overlay map foreground assist', { hwnd, ok: code === 0, code, reason });
       });
     }
     if (typeof helper.unref === 'function') helper.unref();
@@ -3509,6 +3541,163 @@ function assistMapWindowForeground(target) {
     log('overlay map foreground assist failed', err && err.message ? err.message : String(err));
     return false;
   }
+}
+
+// Re-assert Chromium focus + the topmost band on an interactive map window
+// (big map/menu or F9 view mode) and optionally fire the native Windows
+// foreground assist. Keeps the teleport card / chat toasts above the map after
+// the map is moved to the top. Only called for interactive states: never for
+// the click-through minimap, the GUI editor or the non-interactive cards.
+function reassertMapFocus(target, reason, assistOptions) {
+  if (!target || target.isDestroyed()) return { ok: false, assisted: false, focused: false };
+  try {
+    if (typeof target.isFocusable === 'function' && !target.isFocusable()) target.setFocusable(true);
+    if (typeof target.isMinimized === 'function' && target.isMinimized()) target.restore();
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.show();
+    target.moveTop();
+    target.focus();
+    try {
+      app.focus({ steal: true });
+    } catch (err) {
+      /* ignore */
+    }
+  } catch (err) {
+    log('overlay map focus reassert failed', {
+      reason: reason || 'focus',
+      error: err && err.message ? err.message : String(err)
+    });
+    return { ok: false, assisted: false, focused: false };
+  }
+  // Menus/cards live in the same topmost band: moving the map to the top must
+  // not bury the teleport card or chat toasts that are meant to stay above it.
+  try {
+    raiseTeleportWindow();
+    raiseNotifyWindow();
+  } catch (err) {
+    /* ignore */
+  }
+  let assisted = false;
+  if (assistOptions !== null) {
+    assisted = assistMapWindowForeground(target, Object.assign({ reason: reason || 'focus' }, assistOptions || {}));
+  }
+  let focused = false;
+  try {
+    focused = typeof target.isFocused === 'function' ? target.isFocused() === true : false;
+  } catch (err) {
+    focused = false;
+  }
+  return { ok: true, assisted: assisted === true, focused };
+}
+
+// Big-map/menu variant: only ever touches the map window while the big map is
+// the active, non-editor overlay state. forceAssist=true is used on entering
+// and for the timed retries; the state-driven "Chromium focus lost" path uses
+// the normal 350 ms throttle.
+function focusBigMapNow(target, options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (!target || mapWin !== target || target.isDestroyed()) {
+    return { ok: false, assisted: false, focused: false };
+  }
+  if (shuttingDown || !mapBigWas || !mapBigActive() || editorActiveOrRequested()) {
+    return { ok: false, assisted: false, focused: false };
+  }
+  return reassertMapFocus(target, typeof opts.reason === 'string' ? opts.reason : 'big-map', {
+    force: opts.forceAssist === true
+  });
+}
+
+// Drop every pending timed focus attempt for the current menu opening. The
+// generation bump makes a callback that already started a no-op as well.
+function cancelBigMapFocusAttempts(reason) {
+  mapBigFocusGen += 1;
+  if (!mapBigFocusTimers.length) return;
+  const pending = mapBigFocusTimers.length;
+  for (const timer of mapBigFocusTimers) {
+    try { clearTimeout(timer); } catch (err) { /* ignore */ }
+  }
+  mapBigFocusTimers = [];
+  log('overlay big map focus retries cleared', { reason: reason || 'cancel', pending });
+}
+
+// Extra native foreground attempts after entering the menu (300/750/1400/2400
+// ms). Each attempt re-asserts Chromium focus/topmost and runs the helper with
+// force:true so the 350 ms throttle cannot swallow a retry. The callback is a
+// no-op once the menu was closed, the target destroyed, the editor opened or
+// the generation changed; all timers are cleared on leave/close/quit.
+function scheduleBigMapFocusAttempts(target) {
+  mapBigFocusGen += 1;
+  for (const timer of mapBigFocusTimers) {
+    try { clearTimeout(timer); } catch (err) { /* ignore */ }
+  }
+  mapBigFocusTimers = [];
+  const gen = mapBigFocusGen;
+  const delays = BIG_MAP_FOCUS_ATTEMPT_DELAYS.slice();
+  mapBigFocusTimers = delays.map((delay, index) => {
+    const handle = setTimeout(() => {
+      mapBigFocusTimers = mapBigFocusTimers.filter((timer) => timer !== handle);
+      if (gen !== mapBigFocusGen || shuttingDown) return;
+      if (!target || mapWin !== target || target.isDestroyed()) return;
+      if (!mapBigWas || !mapBigActive() || editorActiveOrRequested()) return;
+      if (!target.isVisible()) return;
+      log('overlay big map focus retry', { delay, attempt: index + 1 });
+      focusBigMapNow(target, { forceAssist: true, reason: 'retry-' + delay });
+    }, delay);
+    return handle;
+  });
+  log('overlay big map focus retries scheduled', { delays, generation: gen });
+}
+
+// Ask the Python host to run its own native focus worker (task-57 command
+// focus_big_map). Optional best-effort: only when the backend IPC port is
+// known from launcher_state.json, so VM/mock runs and hosts without IPC are
+// unaffected; the backend already starts its worker on toggle_big_map anyway.
+function requestBackendBigMapFocus(reason) {
+  if (shuttingDown || !overlayArmed) return false;
+  const port = validPort(lastState && lastState.ipc_port);
+  if (!port) return false;
+  try {
+    Promise.resolve(deliverCommand({ cmd: 'focus_big_map', args: {} })).then((result) => {
+      log('overlay big map backend focus', {
+        reason: reason || '',
+        ok: Boolean(result && result.ok),
+        transport: result && result.transport
+      });
+    }).catch((err) => {
+      log('overlay big map backend focus failed', err && err.message ? err.message : String(err));
+    });
+    return true;
+  } catch (err) {
+    log('overlay big map backend focus failed', err && err.message ? err.message : String(err));
+    return false;
+  }
+}
+
+// overlay:ensure-focus — explicit user gesture in the map renderer (pointerdown
+// / keydown in the menu, chat, filters, custom dropdowns...). Only accepted
+// from the map window's own webContents while the map is in big-map/menu or F9
+// view mode and the GUI editor is not active. The normal click-through minimap
+// and the editor get {ok:false} and no focus/assist calls.
+//
+// Chromium show/moveTop/focus/app.focus(steal) always run for an allowed call.
+// The native assist is forced past the 350 ms throttle but guarded to at most
+// one spawn per MAP_FOCUS_ENSURE_MIN_MS (150 ms) for rapid pointerdown+keydown.
+function handleEnsureFocus(event) {
+  const target = mapWin;
+  if (!target || target.isDestroyed() || !event || event.sender !== target.webContents) return { ok: false };
+  if (shuttingDown || editorActiveOrRequested()) return { ok: false };
+  const mapState = overlayState && overlayState.map && typeof overlayState.map === 'object' ? overlayState.map : {};
+  const big = mapState.big_map === true && mapBigActive();
+  const edit = mapState.big_map !== true && mapState.edit === true;
+  if (!big && !edit) return { ok: false };
+  if (typeof target.isVisible === 'function' && !target.isVisible()) return { ok: false };
+  const now = Date.now();
+  const allowAssist = now - mapEnsureFocusAt >= MAP_FOCUS_ENSURE_MIN_MS;
+  if (allowAssist) mapEnsureFocusAt = now;
+  const result = reassertMapFocus(target, 'ensure-focus', allowAssist ? { force: true } : null);
+  if (!result.ok) return { ok: false };
+  log('overlay ensure focus', { mode: big ? 'big_map' : 'edit', assisted: result.assisted, focused: result.focused });
+  return { ok: true };
 }
 
 // F9 view mode ends: give up focusability so the window is click-through again
@@ -3558,24 +3747,22 @@ function applyMapBounds(map) {
       mapEditWas = false;
       log('overlay map edit mode paused (big map/menu opened)');
     }
-    try {
-      if (!target.isFocusable()) target.setFocusable(true);
-      if (target.isMinimized()) target.restore();
-      target.setAlwaysOnTop(true, 'screen-saver');
-      if (entering || !target.isFocused()) {
-        target.show();
-        target.moveTop();
-        target.focus();
-        try {
-          app.focus({ steal: true });
-        } catch (err) {
-          /* ignore */
-        }
-        if (entering) log('overlay big map opened (focus captured)');
-        if (entering) assistMapWindowForeground(target);
+    // Capture on entering (show/moveTop/focus/app.focus + immediate native
+    // assist + timed retries + optional backend focus worker) and re-acquire
+    // whenever Chromium reports that the open menu lost focus. While the menu
+    // is open, a plain focused tick does no focus work and no assist spawn.
+    if (entering || !target.isFocused()) {
+      const captured = focusBigMapNow(target, {
+        forceAssist: entering,
+        reason: entering ? 'enter' : 'focus-lost'
+      });
+      if (entering) {
+        if (captured && captured.ok) log('overlay big map opened (focus captured)');
+        scheduleBigMapFocusAttempts(target);
+        requestBackendBigMapFocus('enter');
+      } else if (captured && captured.ok && captured.assisted) {
+        log('overlay big map focus re-acquired', { trigger: 'tick' });
       }
-    } catch (err) {
-      /* ignore focus errors */
     }
     // The big map is above the HUD/kill feed while open; an incoming teleport
     // card stays actionable above the menu.
@@ -3584,6 +3771,7 @@ function applyMapBounds(map) {
   } else {
     if (mapBigWas) {
       mapBigWas = false;
+      cancelBigMapFocusAttempts('leave');
       try {
         // Closing the menu releases its focus, unless F9 edit mode takes over.
         if (!editFocus) {
@@ -3912,6 +4100,7 @@ function applyOverlayState(state) {
     // stay focusable until it is shown again.
     if (mapBigWas && !map.big_map) {
       mapBigWas = false;
+      cancelBigMapFocusAttempts('hidden');
       try {
         if (mapWin.isFocusable()) {
           if (typeof mapWin.blur === 'function') mapWin.blur();
@@ -5119,8 +5308,12 @@ async function handleGetMarket() {
 }
 
 ipcMain.handle('overlay:get-market', handleGetMarket);
+// Explicit user gesture from the map renderer (menu/chat/filters). Only the
+// map window may call it; see handleEnsureFocus() for the state checks.
+ipcMain.handle('overlay:ensure-focus', handleEnsureFocus);
 
 function closeOverlayWindows() {
+  cancelBigMapFocusAttempts('closeOverlayWindows');
   cancelNotifyExpiry();
   hideNotifyWindow();
   hideTeleportWindow();
@@ -5982,6 +6175,7 @@ if (!app.requestSingleInstanceLock()) {
     flushStylePersist();
     stopWatchers();
     stopOverlayWatcher();
+    cancelBigMapFocusAttempts('before-quit');
     cancelNotifyExpiry();
     if (steamLoginCancel) steamLoginCancel();
     disposeSplash();
