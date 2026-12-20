@@ -434,6 +434,12 @@ let lastGeomJson = null;
 let mapPanelExtra = 0; // measured stats area below the square map (panel mode)
 let mapCaptionExtra = 0; // measured caption strip below the square map (caption mode, scales with map scale)
 let mapBigWas = false; // big-map window state (full work area, focused)
+let mapBigEnteredAt = 0; // when the current menu opening acquired focus
+// game_only ("Только в активном окне игры"): the menu is strictly an in-game
+// overlay. When the map window loses focus while the menu is open, main hides
+// it immediately and asks the backend to dismiss it without restoring focus.
+let bigMapDismissed = false;
+let bigMapDismissTimer = null;
 let mapEditWas = false; // F9 view mode: normal map window currently holds focus/cursor
 let mapFocusAssistAt = 0; // last Windows foreground-assist spawn (big map / F9 edit / ensureFocus)
 let mapBigFocusTimers = []; // pending timed assist attempts for the current menu opening
@@ -2080,7 +2086,10 @@ function overlayMapPayload(state) {
   // normal minimap is disabled (backend disable_minimap only hides the normal
   // minimap). Normal mode: style.enabled only hides the normal minimap.
   const editView = !bigMap && map.edit === true;
-  const baseVisible = map.visible !== false
+  // game_only menu dismissed on blur: keep it hidden until the backend
+  // confirms big_map=false (no re-show flash from a stale state tick).
+  const dismissedByGameOnly = bigMapDismissed && bigMap && gameOnly;
+  const baseVisible = !dismissedByGameOnly && map.visible !== false
     && (bigMap || editView || !gameOnly || gameActive);
   const visible = editorOn ? true : (baseVisible && (effectiveEnabled || bigMap || editView));
   const statsColor = mapStyle.color || colors.map_stats;
@@ -2445,6 +2454,11 @@ function createMapWindow(map) {
     if (payload.big_map) {
       const entering = !mapBigWas;
       mapBigWas = true;
+      if (entering) {
+        mapBigEnteredAt = Date.now();
+        bigMapDismissed = false;
+        clearBigMapDismissTimer();
+      }
       // Lazy-window path (the menu opened while no map window existed yet):
       // same robust capture as applyMapBounds() — Chromium focus + immediate
       // native assist + timed retries + optional backend focus worker.
@@ -2522,9 +2536,17 @@ function createMapWindow(map) {
       raiseNotifyWindow();
     }
   });
+  // game_only: menu is only for the focused game. Any loss of focus while the
+  // big map is open hides it at once and dismisses it in the backend without
+  // stealing focus back from whatever the user switched to.
+  target.on('blur', () => {
+    handleMapBlurForGameOnly(target, 'window-blur');
+  });
   target.on('closed', () => {
     if (mapWin !== target) return;
     cancelBigMapFocusAttempts('closed');
+    clearBigMapDismissTimer();
+    bigMapDismissed = false;
     mapWin = null;
     mapReady = false;
     mapIgnoreMouse = null;
@@ -3682,10 +3704,76 @@ function requestBackendBigMapFocus(reason) {
 // Chromium show/moveTop/focus/app.focus(steal) always run for an allowed call.
 // The native assist is forced past the 350 ms throttle but guarded to at most
 // one spawn per MAP_FOCUS_ENSURE_MIN_MS (150 ms) for rapid pointerdown+keydown.
+function clearBigMapDismissTimer() {
+  if (bigMapDismissTimer) {
+    try { clearInterval(bigMapDismissTimer); } catch (err) { /* ignore */ }
+    bigMapDismissTimer = null;
+  }
+}
+
+// Ask the Python host to close the menu WITHOUT restoring focus (game_only
+// focus left the game/menu). Retried briefly until the backend acknowledges.
+function requestBackendDismissBigMap(reason) {
+  if (shuttingDown) return false;
+  const port = validPort(lastState && lastState.ipc_port);
+  if (!port) return false;
+  try {
+    Promise.resolve(deliverCommand({ cmd: 'dismiss_big_map', args: {} })).then((result) => {
+      log('overlay big map dismiss requested', {
+        reason: reason || '', ok: Boolean(result && result.ok), transport: result && result.transport
+      });
+    }).catch((err) => {
+      log('overlay big map dismiss failed', err && err.message ? err.message : String(err));
+    });
+    return true;
+  } catch (err) {
+    log('overlay big map dismiss failed', err && err.message ? err.message : String(err));
+    return false;
+  }
+}
+
+// game_only ON: the menu exists only while the game is focused and the user
+// is actually using the menu. Losing window focus (Alt-Tab, clicking another
+// app, game window taking focus, game closing) hides the menu immediately and
+// closes it in the backend without pulling focus back to the game.
+function handleMapBlurForGameOnly(target, reason) {
+  if (shuttingDown || mapWin !== target || !target || target.isDestroyed()) return false;
+  if (editorActiveOrRequested()) return false;
+  if (!mapBigWas) return false;
+  const source = overlayState && typeof overlayState === 'object' ? overlayState : {};
+  const map = source.map && typeof source.map === 'object' ? source.map : {};
+  if (source.game_only !== true || map.big_map !== true || map.edit === true) return false;
+  if (bigMapDismissed) return true;
+  // Ignore a transient blur right at the opening moment (show/focus race).
+  if (Date.now() - mapBigEnteredAt < 150) return false;
+  bigMapDismissed = true;
+  cancelBigMapFocusAttempts('blur-dismiss');
+  log('overlay big map dismissed (game_only: focus left the menu)', { reason: reason || 'blur' });
+  try { setOverlayWindowVisible(target, false, 'map'); } catch (err) { /* ignore */ }
+  requestBackendDismissBigMap(reason || 'blur');
+  clearBigMapDismissTimer();
+  let tries = 0;
+  bigMapDismissTimer = setInterval(() => {
+    tries += 1;
+    if (!bigMapDismissed || shuttingDown || tries > 10) {
+      clearBigMapDismissTimer();
+      if (tries > 10 && bigMapDismissed) {
+        // Backend never acknowledged: give up suppressing so a broken IPC
+        // cannot leave the menu permanently invisible.
+        bigMapDismissed = false;
+      }
+      return;
+    }
+    requestBackendDismissBigMap('retry-' + tries);
+  }, 220);
+  return true;
+}
+
 function handleEnsureFocus(event) {
   const target = mapWin;
   if (!target || target.isDestroyed() || !event || event.sender !== target.webContents) return { ok: false };
   if (shuttingDown || editorActiveOrRequested()) return { ok: false };
+  if (bigMapDismissed) return { ok: false };
   const mapState = overlayState && overlayState.map && typeof overlayState.map === 'object' ? overlayState.map : {};
   const big = mapState.big_map === true && mapBigActive();
   const edit = mapState.big_map !== true && mapState.edit === true;
@@ -3741,6 +3829,11 @@ function applyMapBounds(map) {
   if (map.big_map) {
     const entering = !mapBigWas;
     mapBigWas = true;
+    if (entering) {
+      mapBigEnteredAt = Date.now();
+      bigMapDismissed = false;
+      clearBigMapDismissTimer();
+    }
     if (mapEditWas) {
       // The menu now owns focus; if the host closes it back into edit mode the
       // edit branch below re-acquires focus for the normal minimap.
@@ -4073,6 +4166,13 @@ function hideLauncherFromUser() {
 
 function applyOverlayState(state) {
   overlayState = state && typeof state === 'object' ? state : {};
+  const stateBigMap = Boolean(overlayState.map && overlayState.map.big_map === true);
+  if (bigMapDismissed && (!stateBigMap || overlayState.game_only !== true)) {
+    // Backend acknowledged the game_only focus dismissal (or the setting was
+    // turned off): stop suppressing the window.
+    bigMapDismissed = false;
+    clearBigMapDismissTimer();
+  }
   // editorActiveOrRequested() = host asked for the editor AND the user has not
   // just closed it: payloads force every element visible while it is true.
   const editorOn = editorActiveOrRequested();

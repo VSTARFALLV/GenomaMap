@@ -1157,7 +1157,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.17-beta.1"
+APP_VERSION = "2.23.18-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -1334,6 +1334,8 @@ class MinimapBackend:
         self._game_check_at = 0.0
         self._big_saved: Optional[Tuple[int, int, int]] = None
         self._big_prev_hwnd = 0          # foreground до открытия меню
+        self._big_opened_at = 0.0        # время открытия меню (grace для game_only)
+        self._big_guard_at = 0.0         # последняя проверка game_only-фокуса
         self._big_mode = False
         self._big_pos: Optional[Tuple[int, int]] = None
         self._focus_worker_running = False
@@ -4433,6 +4435,10 @@ class MinimapBackend:
                 # main/overlay просят повторно забрать фокус окну меню
                 # (например, после создания/показа окна или клика по меню)
                 self.request_big_map_focus()
+            elif name in ("dismiss_big_map", "hide_big_map"):
+                # main: меню потеряло фокус при game_only (alt-tab, другое
+                # приложение, игра закрыта) — закрыть без возврата фокуса.
+                self.dismiss_big_map("menu lost game focus")
             elif name == "toggle_follow":
                 self.toggle_follow(menu=menu_arg)
             elif name == "zoom_in":
@@ -4997,12 +5003,22 @@ class MinimapBackend:
                 # GUI-редактор уже владеет экраном: меню поверх него не
                 # открываем, иначе после «Готово» оно останется открытым
                 return
-            if (not self._big_mode and not self._game_foreground()
-                    and not self._game_process_running()
-                    and not self._launcher_visible
-                    and not self._map_visible
-                    and not self._hud_visible):
-                return
+            # game_only ("Только в активном окне игры"): the menu is strictly
+            # an in-game overlay. It can only be opened while the game window
+            # is foreground; no game / no focus => no menu. When the setting
+            # is off, the earlier broad opening rules (launcher/map/process)
+            # remain in effect.
+            if not self._big_mode:
+                if bool(self.ui.get("game_only")):
+                    if not self._game_foreground():
+                        self._dbg("big map open ignored: game_only, game not foreground")
+                        return
+                elif (not self._game_foreground()
+                        and not self._game_process_running()
+                        and not self._launcher_visible
+                        and not self._map_visible
+                        and not self._hud_visible):
+                    return
             left, top, right, bottom = work_area()
             if self._big_saved is None:
                 x, y = self._map_pos()
@@ -5023,6 +5039,8 @@ class MinimapBackend:
                 x = left + (right - left - self.size) // 2
                 y = top + (bottom - top - height) // 2
                 self._big_mode = True
+                self._big_opened_at = time.time()
+                self._big_guard_at = 0.0
             else:
                 self.size, x, y = self._big_saved
                 self._big_saved = None
@@ -5031,6 +5049,8 @@ class MinimapBackend:
                 self._big_pos = None
                 self._geom_lock_until = time.time() + 1.2
                 self._edit_mode = False
+                self._big_opened_at = 0.0
+                self._big_guard_at = 0.0
                 height = self._win_height()
                 y = min(y, max(top, bottom - height))
             x, y = self._clamp_map(x, y, self.size)
@@ -5060,6 +5080,99 @@ class MinimapBackend:
                 self._restore_menu_focus()
         except Exception as exc:
             self._dbg(f"big map fail: {exc}")
+
+    def dismiss_big_map(self, reason: str = "") -> bool:
+        """Принудительно закрыть меню при потере игры/фокуса в game_only.
+
+        В отличие от обычного закрытия (M / ВЫХОД) НЕ возвращает фокус игре:
+        пользователь уже переключился в другое окно/приложение или игра
+        закрылась, поэтому фокус не перехватываем. При game_only карта после
+        этого скрывается сразу (hide_delay не ждём).
+        """
+        if not self._big_mode:
+            self._reset_ui_typing("menu dismiss ignored")
+            return False
+        try:
+            left, top, right, bottom = work_area()
+        except Exception:
+            left, top, right, bottom = 0, 0, 1920, 1080
+        saved = self._big_saved
+        self._big_saved = None
+        self._big_mode = False
+        self._big_pos = None
+        self._edit_mode = False
+        self._big_opened_at = 0.0
+        self._big_guard_at = 0.0
+        self._big_prev_hwnd = 0
+        self._focus_restore_gen = int(
+            getattr(self, "_focus_restore_gen", 0) or 0) + 1
+        self._geom_lock_until = time.time() + 1.2
+        self._reset_ui_typing("menu dismissed")
+        side = int(getattr(self, "size", 360))
+        x, y = self._map_pos()
+        if isinstance(saved, (tuple, list)) and len(saved) == 3:
+            try:
+                side, x, y = int(saved[0]), int(saved[1]), int(saved[2])
+            except (TypeError, ValueError):
+                pass
+        self.size = max(240, side)
+        height = self._win_height()
+        y = min(y, max(top, bottom - height))
+        x, y = self._clamp_map(x, y, self.size)
+        self.cfg.data["size"] = self.size
+        self.cfg.data["x"] = int(x)
+        self.cfg.data["y"] = int(y)
+        self.cfg.save()
+        self._reset_parked_on_menu_close()
+        # Immediate hide: if the game is not foreground any more, the menu
+        # and the minimap must disappear without the 1.5 s hide_delay.
+        self._hide_at = time.time() - 1.0
+        self._update_visibility()
+        self.render()
+        self._write_launcher_state()
+        self._dbg(f"big map dismissed ({reason or 'focus lost'})")
+        return True
+
+    def _guard_game_only_menu(self) -> None:
+        """В game_only меню живёт только пока игра запущена и в игре/меню фокус.
+
+        Страховка на случай, если Electron-blur не сработал (например, игру
+        закрыли, пока меню было в фокусе). Если foreground — чужое окно
+        (не игра и не наше меню) или процесс игры исчез — закрываем меню без
+        возврата фокуса.
+        """
+        if not self._big_mode or not bool(self.ui.get("game_only")):
+            return
+        if self._editor_open:
+            return
+        now = time.time()
+        if now - self._big_opened_at < 1.2:
+            return
+        if now - self._big_guard_at < 0.35:
+            return
+        self._big_guard_at = now
+        try:
+            if not self._game_process_running():
+                self.dismiss_big_map("game process not running")
+                return
+            user32 = ctypes.windll.user32
+            fg = int(user32.GetForegroundWindow() or 0)
+            if not fg:
+                return
+            if self._game_foreground():
+                return
+            menu_hwnd = find_top_window(BIG_MAP_WINDOW_TITLE)
+            if menu_hwnd and fg == int(menu_hwnd):
+                return
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            exe = process_exe_name(pid.value)
+            # Not the game and not the menu window: the user switched to
+            # another app/window (desktop, browser, Discord, launcher...).
+            # In game_only the menu is only for the focused game.
+            self.dismiss_big_map(f"foreground left game ({exe or 'other'})")
+        except Exception as exc:
+            self._dbg(f"game_only menu guard: {exc}")
 
     def _reset_parked_on_menu_close(self) -> None:
         """Вернуть обычный режим миникарты при закрытии меню/большой карты.
@@ -8187,6 +8300,7 @@ class MinimapBackend:
             self._read_overlay_geom()
             self._apply_live_updates()
             self._apply_killfeed_updates()
+            self._guard_game_only_menu()
             self._update_visibility()
             self._save_view_if_needed()
             now = time.time()
@@ -8289,14 +8403,19 @@ class MinimapBackend:
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
                 if action == "big_map":
-                    # открыть можно в игре, из лаунчера или при видимом
-                    # оверлее (карта/HUD) даже без процесса игры; закрыть
-                    # по M можно всегда
-                    allowed = (self._big_mode or self._game_foreground()
-                               or self._game_process_running()
-                               or self._launcher_visible
-                               or self._map_visible
-                               or self._hud_visible)
+                    # game_only: меню только в игре и только когда игра в
+                    # фокусе; закрыть уже открытое меню по M можно всегда.
+                    # Без game_only — прежние широкие правила открытия.
+                    if self._big_mode:
+                        allowed = True
+                    elif bool(self.ui.get("game_only")):
+                        allowed = self._game_foreground()
+                    else:
+                        allowed = (self._game_foreground()
+                                   or self._game_process_running()
+                                   or self._launcher_visible
+                                   or self._map_visible
+                                   or self._hud_visible)
                 if allowed:
                     try:
                         actions[action]()
