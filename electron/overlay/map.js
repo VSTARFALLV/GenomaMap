@@ -64,6 +64,7 @@
     heatMinimap: 'genoma.heatMinimap',
     heatBrightnessMinimap: 'genoma.heatBrightnessMinimap',
     allyIconSize: 'genoma.allyIconSize',
+    allyLabelSize: 'genoma.allyLabelSize',
     minimapIconSize: 'genoma.minimapIconSize',
     minimapLabels: 'genoma.minimapLabels',
     minimapLabelSize: 'genoma.minimapLabelSize'
@@ -72,6 +73,7 @@
     heatMinimap: false,
     heatBrightnessMinimap: 100,
     allyIconSize: 100,
+    allyLabelSize: 100,
     minimapIconSize: 100,
     minimapLabels: false,
     minimapLabelSize: 100
@@ -207,6 +209,8 @@
     allySettings: document.getElementById('ally-settings'),
     allyIconSize: document.getElementById('ally-icon-size'),
     allyIconSizeVal: document.getElementById('ally-icon-size-val'),
+    allyLabelSize: document.getElementById('ally-label-size'),
+    allyLabelSizeVal: document.getElementById('ally-label-size-val'),
     miniIconSize: document.getElementById('mini-icon-size'),
     miniIconSizeVal: document.getElementById('mini-icon-size-val'),
     miniLabelsToggle: document.getElementById('mini-labels-toggle'),
@@ -1016,6 +1020,7 @@
       out.heatMinimap = boolPref(UI_PREF_KEYS.heatMinimap, UI_PREF_DEFAULTS.heatMinimap);
       out.heatBrightnessMinimap = numPref(UI_PREF_KEYS.heatBrightnessMinimap, HEAT_BRIGHT_MIN, HEAT_BRIGHT_MAX, UI_PREF_DEFAULTS.heatBrightnessMinimap);
       out.allyIconSize = numPref(UI_PREF_KEYS.allyIconSize, 50, 200, UI_PREF_DEFAULTS.allyIconSize);
+      out.allyLabelSize = numPref(UI_PREF_KEYS.allyLabelSize, 50, 200, UI_PREF_DEFAULTS.allyLabelSize);
       out.minimapIconSize = numPref(UI_PREF_KEYS.minimapIconSize, 50, 200, UI_PREF_DEFAULTS.minimapIconSize);
       out.minimapLabels = boolPref(UI_PREF_KEYS.minimapLabels, UI_PREF_DEFAULTS.minimapLabels);
       out.minimapLabelSize = numPref(UI_PREF_KEYS.minimapLabelSize, 50, 200, UI_PREF_DEFAULTS.minimapLabelSize);
@@ -1031,6 +1036,9 @@
       ls.setItem(UI_PREF_KEYS.heatMinimap, uiPrefs.heatMinimap ? '1' : '0');
       ls.setItem(UI_PREF_KEYS.heatBrightnessMinimap, String(uiPrefs.heatBrightnessMinimap));
       ls.setItem(UI_PREF_KEYS.allyIconSize, String(uiPrefs.allyIconSize));
+      // Older builds may not have the key yet; write it so the menu label size
+      // persists exactly like the other ally preferences.
+      ls.setItem(UI_PREF_KEYS.allyLabelSize, String(uiPrefs.allyLabelSize));
       ls.setItem(UI_PREF_KEYS.minimapIconSize, String(uiPrefs.minimapIconSize));
       ls.setItem(UI_PREF_KEYS.minimapLabels, uiPrefs.minimapLabels ? '1' : '0');
       ls.setItem(UI_PREF_KEYS.minimapLabelSize, String(uiPrefs.minimapLabelSize));
@@ -1096,8 +1104,9 @@
   function syncUiSettings() {
     const heatEnabled = effectiveHeatEnabled();
     const key = [heatEnabled ? '1' : '0', heatBrightness, uiPrefs.heatMinimap ? '1' : '0',
-      uiPrefs.heatBrightnessMinimap, uiPrefs.allyIconSize, uiPrefs.minimapIconSize,
-      uiPrefs.minimapLabels ? '1' : '0', uiPrefs.minimapLabelSize].join('|');
+      uiPrefs.heatBrightnessMinimap, uiPrefs.allyIconSize, uiPrefs.allyLabelSize,
+      uiPrefs.minimapIconSize, uiPrefs.minimapLabels ? '1' : '0', uiPrefs.minimapLabelSize,
+      state.big_map === true ? 'big' : 'mini', uiScale().toFixed(3)].join('|');
     if (key === lastUiSettingsKey) return;
     lastUiSettingsKey = key;
     if (el.heatSub) el.heatSub.hidden = !heatEnabled;
@@ -1120,6 +1129,10 @@
       el.allyIconSize.value = String(uiPrefs.allyIconSize);
       if (el.allyIconSizeVal) el.allyIconSizeVal.textContent = uiPrefs.allyIconSize + '%';
     }
+    if (el.allyLabelSize) {
+      el.allyLabelSize.value = String(uiPrefs.allyLabelSize);
+      if (el.allyLabelSizeVal) el.allyLabelSizeVal.textContent = uiPrefs.allyLabelSize + '%';
+    }
     if (el.miniIconSize) {
       el.miniIconSize.value = String(uiPrefs.minimapIconSize);
       if (el.miniIconSizeVal) el.miniIconSizeVal.textContent = uiPrefs.minimapIconSize + '%';
@@ -1136,8 +1149,15 @@
       el.miniLabelSize.value = String(uiPrefs.minimapLabelSize);
       if (el.miniLabelSizeVal) el.miniLabelSizeVal.textContent = uiPrefs.minimapLabelSize + '%';
     }
-    // Compact minimap pills size themselves through this inherited scale.
-    if (el.labels) el.labels.style.setProperty('--mini-scale', String(uiPrefs.minimapLabelSize / 100));
+    // Label sizing is isolated on the marker-labels layer so the menu pills and
+    // the minimap pills keep independent scales:
+    //  • big menu:  --ui-scale = appearance.scale × "Размер табличек";
+    //  • minimap:   --ui-scale = appearance.scale, --mini-scale = "Размер табличек на миникарте".
+    if (el.labels) {
+      const menuScale = uiScale() * (uiPrefs.allyLabelSize / 100);
+      el.labels.style.setProperty('--ui-scale', String(state.big_map === true ? menuScale : uiScale()));
+      el.labels.style.setProperty('--mini-scale', String(uiPrefs.minimapLabelSize / 100));
+    }
   }
 
   function onHeatMinimapToggle() {
@@ -1174,6 +1194,16 @@
     uiPrefs.allyIconSize = clampSettingPercent(el.allyIconSize ? el.allyIconSize.value : uiPrefs.allyIconSize, uiPrefs.allyIconSize);
     saveUiPrefs();
     syncUiSettings();
+    renderMapOnly();
+  }
+
+  function onAllyLabelSizeInput() {
+    uiPrefs.allyLabelSize = clampSettingPercent(el.allyLabelSize ? el.allyLabelSize.value : uiPrefs.allyLabelSize, uiPrefs.allyLabelSize);
+    saveUiPrefs();
+    syncUiSettings();
+    // Cached label widths/heights were measured at the old scale — rebuild
+    // once so collision layout uses the new pill size immediately.
+    clearLabels();
     renderMapOnly();
   }
 
@@ -2685,9 +2715,9 @@
     const mini = !big && uiPrefs.minimapLabels === true;
     if (!big && !mini) return null;
     const size = view.size;
-    // Label size factor: appearance.scale for the big menu; on the minimap the
-    // compact pills additionally follow "Размер табличек на миникарте".
-    const ui = uiScale() * (mini ? uiPrefs.minimapLabelSize / 100 : 1);
+    // Big menu pills follow "Размер табличек" × appearance.scale; compact
+    // minimap pills follow "Размер табличек на миникарте" × appearance.scale.
+    const ui = uiScale() * (mini ? uiPrefs.minimapLabelSize / 100 : uiPrefs.allyLabelSize / 100);
     const entries = [];
     let sig = (mini ? 'mini' : 'big') + 'u' + ui.toFixed(4);
     const selfIndex = state.markers.findIndex((marker) => marker.self);
@@ -3542,6 +3572,7 @@
   if (el.heatBrMenu) el.heatBrMenu.addEventListener('input', onHeatBrMenuInput);
   if (el.heatBrMini) el.heatBrMini.addEventListener('input', onHeatBrMiniInput);
   if (el.allyIconSize) el.allyIconSize.addEventListener('input', onAllyIconSizeInput);
+  if (el.allyLabelSize) el.allyLabelSize.addEventListener('input', onAllyLabelSizeInput);
   if (el.miniIconSize) el.miniIconSize.addEventListener('input', onMiniIconSizeInput);
   if (el.miniLabelsToggle) el.miniLabelsToggle.addEventListener('click', onMiniLabelsToggle);
   if (el.miniLabelSize) el.miniLabelSize.addEventListener('input', onMiniLabelSizeInput);
