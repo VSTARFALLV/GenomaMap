@@ -24,6 +24,13 @@
  *   overlay.setHintSize(w, h) measured hint rect inside the square map plate
  *   overlay.onTeleport(cb)    -> unsubscribe()  incoming teleport request or null
  *   overlay.respondTeleport(id, accept) -> Promise  accept/decline a request
+ *   overlay.onNotify(cb)      -> unsubscribe()  chat toast stack:
+ *                               {duration, items:[{id,type,title,text,steamId,
+ *                               avatar,createdAt,ttlMs,expiresAt}]} (newest first)
+ *   overlay.setNotifyHeight(px) measured toast stack height (notify window only)
+ *   overlay.getMarket()       -> Promise  parsed market_state.json from the
+ *                               backend, or {ok:false,loading:true,error:'',
+ *                               listings:[],count:0} when it is missing/corrupt
  *
  * Full-screen GUI editor (electron/overlay/editor.*) uses window.genoma.editor:
  *   editor.onState(cb)       -> unsubscribe()  editor payload (all 5 panels with
@@ -131,6 +138,18 @@ contextBridge.exposeInMainWorld('genoma', {
 
     onTeleport(callback) {
       return subscribe('teleport:state', callback);
+    },
+
+    onNotify(callback) {
+      return subscribe('notify:state', callback);
+    },
+
+    getMarket() {
+      return ipcRenderer.invoke('overlay:get-market');
+    },
+
+    setNotifyHeight(height) {
+      ipcRenderer.send('overlay:notify-height', Number(height) || 0);
     },
 
     respondTeleport(id, accept) {

@@ -139,6 +139,24 @@ const OVERLAY_DEFAULT_HINT_HEIGHT = 24;
 const TELEPORT_PREVIEW_ID = '__editor_preview__';
 const TELEPORT_PREVIEW_NAME = 'Liytik';
 const TELEPORT_PREVIEW_TTL_MS = 600000;
+// Chat notifications: a non-interactive stack of toast cards in the top-right
+// corner of the work area (right-24, top-24), always above the game and the
+// big map/menu. The window is created lazily on the first active item, follows
+// the content height reported by the renderer (clamped to NOTIFY_MAX_HEIGHT)
+// and is hidden as soon as no item is active. It never takes focus or cursor:
+// focusable:false + setIgnoreMouseEvents(true, {forward:false}).
+const RENDERER_NOTIFY = path.join(__dirname, 'overlay', 'notifications.html');
+const OVERLAY_NOTIFY_TITLE = 'GenomaMap Overlay Notify';
+const NOTIFY_WIDTH = 360;
+const NOTIFY_MARGIN = 24;
+const NOTIFY_MIN_HEIGHT = 64;
+const NOTIFY_MAX_HEIGHT = 480;
+const NOTIFY_DEFAULT_DURATION = 30;
+const NOTIFY_MIN_DURATION = 5;
+const NOTIFY_MAX_DURATION = 120;
+const NOTIFY_EXPIRY_GRACE_MS = 30;
+// Market data bridge (overlay:get-market): backend task-54 writes this file
+// separately from overlay_state.json to keep the 200 ms overlay tick light.
 const STYLE_SAVE_DEBOUNCE_MS = 90;
 const DEFAULT_ACCENT_COLOR = '#a855f7';
 const DEFAULT_PANEL_COLORS = {
@@ -246,6 +264,7 @@ const previewPath = cli.preview || path.join(BASE_DIR, 'launcher_preview.png');
 const overlayPath = cli.overlay || path.join(BASE_DIR, 'overlay_state.json');
 const geomPath = cli.geom || path.join(BASE_DIR, 'overlay_geom.json');
 const overlayStylePath = path.join(BASE_DIR, 'overlay_style.json');
+const marketStatePath = path.join(BASE_DIR, 'market_state.json');
 const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
 const splashPath = cli.splash || RENDERER_SPLASH;
 const logPath = cli.log || null;
@@ -388,6 +407,14 @@ let teleportIgnoreMouse = null;
 let teleportShownId = null; // request id currently on screen (duplicate guard)
 let teleportSentKey = null; // payload version last sent to the window
 const teleportResponded = new Set(); // ids already answered (double-click guard)
+
+// chat notification toast window (lazy; non-interactive, top-right)
+let notifyWin = null;
+let notifyReady = false;
+let notifyIgnoreMouse = null;
+let notifySentKey = null; // payload version last sent to the window
+let notifyHeight = 0; // last content height measured by the renderer
+let notifyExpiryTimer = null; // re-evaluates state when the next item expires
 
 let mapGeom = { x: 0, y: 0, size: 360, caption: OVERLAY_DEFAULT_CAPTION };
 let hudGeom = { x: 0, y: 0, width: 240, height: 120 };
@@ -2411,6 +2438,7 @@ function createMapWindow(map) {
         /* ignore */
       }
       raiseTeleportWindow();
+      raiseNotifyWindow();
     } else if (payload.edit && payload.visible && !payload.editor_preview) {
       // F9 view mode: the normal minimap must be interactive and take focus
       // immediately on its first show so the OS cursor appears and the game
@@ -2469,7 +2497,10 @@ function createMapWindow(map) {
   // The big map grabs focus / moves to the top of the topmost band whenever it
   // opens or is focused; keep an incoming teleport card above it.
   target.on('focus', () => {
-    if (overlayState && overlayState.map && overlayState.map.big_map === true) raiseTeleportWindow();
+    if (overlayState && overlayState.map && overlayState.map.big_map === true) {
+      raiseTeleportWindow();
+      raiseNotifyWindow();
+    }
   });
   target.on('closed', () => {
     if (mapWin !== target) return;
@@ -3018,6 +3049,317 @@ function applyTeleportState(state) {
   sendTeleportPayload(false);
 }
 
+// ------------------------------------------------------- chat notifications
+// Root overlay_state.notifications = {duration: seconds (5..120),
+//   items:[{id,type:'chat',title,text,steamId,avatar,createdAt(ms),ttlMs}]}.
+// Main normalizes the list for the toast renderer: newest first, only active
+// items (expiresAt > now), expiresAt = createdAt + ttlMs. Malformed entries are
+// dropped instead of being forwarded. `duration` is always included so the
+// renderer can use it as a fallback TTL; there is no settings text on screen.
+function normalizeNotifyPayload(state, now) {
+  const source = state && typeof state === 'object' ? state : {};
+  const raw = source.notifications && typeof source.notifications === 'object'
+    ? source.notifications : {};
+  const rawDuration = Number(raw.duration);
+  const duration = raw.duration === null || raw.duration === undefined || raw.duration === ''
+    || !Number.isFinite(rawDuration)
+    ? NOTIFY_DEFAULT_DURATION
+    : Math.round(clampNumber(rawDuration, NOTIFY_MIN_DURATION, NOTIFY_MAX_DURATION));
+  const stamp = Number.isFinite(now) ? now : Date.now();
+  const list = Array.isArray(raw.items) ? raw.items : [];
+  const items = [];
+  const seen = new Set();
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = item.id === null || item.id === undefined ? '' : String(item.id).trim();
+    if (!id || seen.has(id)) continue;
+    let createdAt = Number(item.createdAt);
+    if (!Number.isFinite(createdAt) || createdAt <= 0) {
+      createdAt = stamp;
+    } else if (createdAt < 1e12) {
+      // Tolerate epoch seconds; the host writes epoch milliseconds.
+      createdAt *= 1000;
+    }
+    let ttlMs = Number(item.ttlMs);
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0) ttlMs = duration * 1000;
+    ttlMs = Math.round(clampNumber(ttlMs, 100, 3600000));
+    const expiresAt = createdAt + ttlMs;
+    if (expiresAt <= stamp) continue; // already expired: never show
+    seen.add(id);
+    items.push({
+      id,
+      type: typeof item.type === 'string' && item.type ? item.type.slice(0, 32) : 'chat',
+      title: typeof item.title === 'string' ? item.title : '',
+      text: typeof item.text === 'string' ? item.text : '',
+      steamId: item.steamId === null || item.steamId === undefined ? '' : String(item.steamId),
+      avatar: typeof item.avatar === 'string' ? item.avatar : '',
+      createdAt: Math.round(createdAt),
+      ttlMs,
+      expiresAt
+    });
+  }
+  // Newest first (top of the stack). Array.prototype.sort is stable, so items
+  // with the same createdAt keep the backend order.
+  items.sort((a, b) => b.createdAt - a.createdAt);
+  return { duration, items };
+}
+
+function notifyPayload(state) {
+  return normalizeNotifyPayload(state, Date.now());
+}
+
+// Top-right of the primary work area: right-24, top-24. Width is fixed (~360);
+// height follows the measured content (min 64, max 480) and is always anchored
+// to the top, so the stack grows downward.
+function notifyWindowBounds(height) {
+  const area = editorWorkArea();
+  const width = NOTIFY_WIDTH;
+  const h = Math.round(clampNumber(height, NOTIFY_MIN_HEIGHT, NOTIFY_MAX_HEIGHT));
+  const x = Math.max(area.x, Math.round(area.x + area.width - width - NOTIFY_MARGIN));
+  const y = Math.round(area.y + NOTIFY_MARGIN);
+  return { x, y, width, height: h };
+}
+
+function cancelNotifyExpiry() {
+  if (notifyExpiryTimer) {
+    clearTimeout(notifyExpiryTimer);
+    notifyExpiryTimer = null;
+  }
+}
+
+// The renderer removes cards at their own expiresAt, but if overlay_state.json
+// stops changing (e.g. backend stalled) main still has to drop expired cards
+// and hide the window. One timer for the earliest expiresAt is enough: when it
+// fires the whole payload is re-evaluated and the next timer is armed.
+function scheduleNotifyExpiry(items) {
+  cancelNotifyExpiry();
+  if (!Array.isArray(items) || !items.length) return;
+  let earliest = Infinity;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item && Number.isFinite(item.expiresAt) && item.expiresAt < earliest) earliest = item.expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.max(10, earliest - Date.now() + NOTIFY_EXPIRY_GRACE_MS);
+  notifyExpiryTimer = setTimeout(() => {
+    notifyExpiryTimer = null;
+    if (shuttingDown) return;
+    if (!notifyWin || notifyWin.isDestroyed()) return;
+    try {
+      applyNotifyState(overlayState || {});
+    } catch (err) {
+      log('overlay notify expiry failed', err && err.stack ? err.stack : String(err));
+    }
+  }, delay);
+  if (notifyExpiryTimer && typeof notifyExpiryTimer.unref === 'function') notifyExpiryTimer.unref();
+}
+
+function sendNotifyPayload(force, payloadArg) {
+  if (!notifyReady || !notifyWin || notifyWin.isDestroyed()) return;
+  const payload = payloadArg || notifyPayload(overlayState);
+  const key = stableStringify(payload);
+  if (!force && key === notifySentKey) return;
+  notifySentKey = key;
+  overlaySend(notifyWin, 'notify:state', payload);
+  log('overlay notify payload', {
+    duration: payload.duration,
+    count: payload.items.length,
+    ids: payload.items.slice(0, 5).map((item) => item.id)
+  });
+}
+
+function createNotifyWindow() {
+  const bounds = notifyWindowBounds(NOTIFY_MAX_HEIGHT);
+  const target = new BrowserWindow({
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    roundedCorners: false,
+    focusable: false,
+    show: false,
+    title: OVERLAY_NOTIFY_TITLE,
+    webPreferences: overlayWebPreferences()
+  });
+
+  notifyWin = target;
+  notifyReady = false;
+  notifyIgnoreMouse = null;
+  notifySentKey = null;
+  notifyHeight = NOTIFY_MAX_HEIGHT;
+
+  try {
+    target.setMenuBarVisibility(false);
+    target.setAlwaysOnTop(true, 'screen-saver');
+    target.setMinimumSize(1, 1);
+    // Always click-through, without forwarding mouse moves: the toasts are a
+    // pure display, the game/menu underneath must keep every click and cursor.
+    target.setIgnoreMouseEvents(true, { forward: false });
+    notifyIgnoreMouse = true;
+  } catch (err) {
+    log('overlay notify topmost failed', err && err.message ? err.message : String(err));
+  }
+
+  target.on('page-title-updated', (event) => {
+    event.preventDefault();
+    try {
+      target.setTitle(OVERLAY_NOTIFY_TITLE);
+    } catch (err) {
+      /* ignore */
+    }
+  });
+  target.once('ready-to-show', () => {
+    if (notifyWin !== target || target.isDestroyed()) return;
+    notifyReady = true;
+    log('overlay notify ready');
+    // Shows/moves the window only when there are active items; hides it when
+    // they all expired while the page was loading.
+    applyNotifyState(overlayState || {});
+  });
+  target.on('closed', () => {
+    if (notifyWin !== target) return;
+    notifyWin = null;
+    notifyReady = false;
+    notifyIgnoreMouse = null;
+    notifySentKey = null;
+    notifyHeight = 0;
+    cancelNotifyExpiry();
+  });
+
+  const contents = target.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  contents.on('did-finish-load', () => {
+    if (notifyWin !== target) return;
+    // Re-send the current list when the page reloads (same contract as the
+    // teleport card); notifyReady gates the actual send.
+    sendNotifyPayload(true);
+  });
+  contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    if (!isMainFrame) return;
+    log('overlay notify did-fail-load', errorCode, errorDescription, validatedUrl);
+  });
+  contents.on('render-process-gone', (_event, details) => {
+    log('overlay notify render-process-gone', details && details.reason ? details.reason : 'unknown');
+    if (!details || details.reason === 'clean-exit') return;
+    setTimeout(() => {
+      if (notifyWin === target && !target.isDestroyed()) target.reload();
+    }, 600);
+  });
+
+  target.loadFile(RENDERER_NOTIFY).catch((err) => {
+    log('overlay notify load failed', err && err.message ? err.message : String(err));
+  });
+  return target;
+}
+
+function hideNotifyWindow() {
+  cancelNotifyExpiry();
+  const target = notifyWin;
+  if (!target || target.isDestroyed()) return;
+  try {
+    if (target.isVisible()) {
+      target.hide();
+      log('overlay notify hidden');
+    }
+    if (notifyIgnoreMouse !== true) {
+      target.setIgnoreMouseEvents(true, { forward: false });
+      notifyIgnoreMouse = true;
+    }
+  } catch (err) {
+    log('overlay notify hide failed', err && err.message ? err.message : String(err));
+  }
+}
+
+// Keeps active toasts above the game and the full-screen big map/menu. Called
+// wherever the big map bumps the topmost band (the same places the teleport
+// card is raised) and whenever a new notification payload arrives. Never takes
+// focus: only showInactive()/moveTop(); the editor, when open, stays on top.
+function raiseNotifyWindow() {
+  const target = notifyWin;
+  if (!target || target.isDestroyed() || !notifyReady) return;
+  const payload = notifyPayload(overlayState || {});
+  if (!payload.items.length) return;
+  try {
+    if (!target.isVisible()) {
+      target.showInactive();
+      log('overlay notify shown', { raised: true, count: payload.items.length });
+    }
+    target.setAlwaysOnTop(true, 'screen-saver');
+    if (notifyIgnoreMouse !== true) {
+      target.setIgnoreMouseEvents(true, { forward: false });
+      notifyIgnoreMouse = true;
+    }
+    target.moveTop();
+    if (editorWin && !editorWin.isDestroyed() && editorWin.isVisible()) raiseEditorWindow();
+  } catch (err) {
+    log('overlay notify raise failed', err && err.message ? err.message : String(err));
+  }
+}
+
+function applyNotifyState(state) {
+  const payload = notifyPayload(state);
+  if (!payload.items.length) {
+    cancelNotifyExpiry();
+    hideNotifyWindow();
+    // Clear any cards still held by the hidden renderer so a later payload
+    // starts from a clean stack. Keyed: while the list stays empty (normal
+    // overlay ticks with no notifications) nothing is sent or logged.
+    sendNotifyPayload(false, payload);
+    return;
+  }
+  // Lazy creation: no window at all until the first active notification.
+  if (!notifyWin || notifyWin.isDestroyed()) createNotifyWindow();
+  const target = notifyWin;
+  if (!target || target.isDestroyed() || !notifyReady) {
+    // Still loading: ready-to-show calls applyNotifyState() again.
+    scheduleNotifyExpiry(payload.items);
+    return;
+  }
+  try {
+    const want = notifyWindowBounds(notifyHeight || NOTIFY_MAX_HEIGHT);
+    const bounds = target.getBounds();
+    if (bounds.x !== want.x || bounds.y !== want.y
+      || bounds.width !== want.width || bounds.height !== want.height) {
+      target.setBounds(want);
+    }
+    if (target.isMinimized()) target.restore();
+    target.setAlwaysOnTop(true, 'screen-saver');
+    // Click-through + no forward is re-asserted whenever the window is shown.
+    if (notifyIgnoreMouse !== true) {
+      target.setIgnoreMouseEvents(true, { forward: false });
+      notifyIgnoreMouse = true;
+    }
+    if (!target.isVisible()) {
+      target.showInactive();
+      log('overlay notify shown', {
+        count: payload.items.length,
+        ids: payload.items.slice(0, 5).map((item) => item.id)
+      });
+    }
+    // Above the big map/menu, the HUD/kill-feed and the game. moveTop() does
+    // not activate or focus a WS_EX_NOACTIVATE window.
+    target.moveTop();
+    if (editorWin && !editorWin.isDestroyed() && editorWin.isVisible()) raiseEditorWindow();
+  } catch (err) {
+    log('overlay notify show failed', err && err.message ? err.message : String(err));
+  }
+  sendNotifyPayload(false, payload);
+  scheduleNotifyExpiry(payload.items);
+}
+
 function setOverlayWindowVisible(target, visible, key) {
   if (!target || target.isDestroyed()) return;
   // The big map owns the screen; secondary overlays must not paint above it.
@@ -3034,11 +3376,15 @@ function setOverlayWindowVisible(target, visible, key) {
           target.moveTop();
           target.focus();
           raiseTeleportWindow();
+          raiseNotifyWindow();
         } else {
           target.showInactive();
         }
         log(`overlay ${key} shown`);
-        if (key === 'hud' || key === 'killfeed') raiseTeleportWindow();
+        if (key === 'hud' || key === 'killfeed') {
+          raiseTeleportWindow();
+          raiseNotifyWindow();
+        }
       }
     } else if (target.isVisible()) {
       target.hide();
@@ -3221,6 +3567,7 @@ function applyMapBounds(map) {
     // The big map is above the HUD/kill feed while open; an incoming teleport
     // card stays actionable above the menu.
     raiseTeleportWindow();
+    raiseNotifyWindow();
   } else {
     if (mapBigWas) {
       mapBigWas = false;
@@ -3596,6 +3943,9 @@ function applyOverlayState(state) {
   // Teleport: shown for a real request while enabled (also above the big map),
   // and always shown as a (possibly dimmed) preview while the editor is open.
   applyTeleportState(overlayState);
+  // Chat toasts: shown only for active (non-expired) items, above the game and
+  // the big map/menu; hidden as soon as the active list is empty.
+  applyNotifyState(overlayState);
   // Style opacity (+ 0.55 dim for disabled elements in the editor preview).
   applyOverlayOpacity(overlayState, map);
   sendOverlayState();
@@ -4654,6 +5004,31 @@ ipcMain.on('overlay:hint-size', (event, raw) => {
   sendEditorState();
 });
 
+// Measured height of the notification toast stack (CSS px), reported by the
+// notify renderer itself. The window keeps its top-right anchor (right-24,
+// top-24) and fixed width; only the height follows the content, clamped to
+// [NOTIFY_MIN_HEIGHT, NOTIFY_MAX_HEIGHT]. Only the notify window may report it.
+ipcMain.on('overlay:notify-height', (event, raw) => {
+  const target = notifyWin;
+  if (!target || target.isDestroyed() || event.sender !== target.webContents) return;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return;
+  const height = Math.round(clampNumber(value, NOTIFY_MIN_HEIGHT, NOTIFY_MAX_HEIGHT));
+  if (height === notifyHeight) return;
+  notifyHeight = height;
+  const want = notifyWindowBounds(height);
+  try {
+    const bounds = target.getBounds();
+    if (bounds.x !== want.x || bounds.y !== want.y
+      || bounds.width !== want.width || bounds.height !== want.height) {
+      target.setBounds(want);
+    }
+    log('overlay notify height', { height });
+  } catch (err) {
+    log('overlay notify bounds failed', err && err.message ? err.message : String(err));
+  }
+});
+
 // Teleport card buttons: forward the decision to the Python host. Both channel
 // names are accepted (`overlay:teleport-respond` per task contract, plus the
 // `overlay:respond-teleport` alias used by the overlay UI).
@@ -4693,10 +5068,51 @@ async function handleTeleportRespond(_event, id, accept) {
 ipcMain.handle('overlay:teleport-respond', handleTeleportRespond);
 ipcMain.handle('overlay:respond-teleport', handleTeleportRespond);
 
+// ------------------------------------------------------------------ market
+// overlay:get-market -> parsed BASE_DIR/market_state.json (backend task-54).
+// Read fresh on every invoke (the UI polls ~1/s; the file is a few hundred KB)
+// so nobody can ever see a stale balance/listing cache. Missing, unreadable,
+// non-object or structurally invalid files all resolve to the neutral loading
+// fallback; a valid file keeps every backend field and gets safe defaults for
+// ok/loading/error/listings/count.
+function marketFallback() {
+  return { ok: false, loading: true, error: '', listings: [], count: 0 };
+}
+
+async function handleGetMarket() {
+  let raw;
+  try {
+    raw = await fs.promises.readFile(marketStatePath, 'utf8');
+  } catch (err) {
+    return marketFallback();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return marketFallback();
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.listings)) {
+    return marketFallback();
+  }
+  const listings = parsed.listings;
+  return Object.assign({}, parsed, {
+    ok: parsed.ok === true,
+    loading: parsed.loading === true,
+    error: typeof parsed.error === 'string' ? parsed.error : '',
+    listings,
+    count: Number.isFinite(parsed.count) ? Math.max(0, Math.round(parsed.count)) : listings.length
+  });
+}
+
+ipcMain.handle('overlay:get-market', handleGetMarket);
+
 function closeOverlayWindows() {
+  cancelNotifyExpiry();
+  hideNotifyWindow();
   hideTeleportWindow();
   destroyEditorWindow();
-  const targets = [['map', mapWin], ['hud', hudWin], ['killfeed', feedWin]];
+  const targets = [['map', mapWin], ['hud', hudWin], ['killfeed', feedWin], ['notify', notifyWin]];
   for (const [key, target] of targets) {
     if (!target || target.isDestroyed()) continue;
     try {
@@ -4708,12 +5124,17 @@ function closeOverlayWindows() {
   mapWin = null;
   hudWin = null;
   feedWin = null;
+  notifyWin = null;
   mapReady = false;
   hudReady = false;
   feedReady = false;
+  notifyReady = false;
   mapIgnoreMouse = null;
   hudIgnoreMouse = null;
   feedIgnoreMouse = null;
+  notifyIgnoreMouse = null;
+  notifySentKey = null;
+  notifyHeight = 0;
 }
 
 // ------------------------------------------------------------------ backend
@@ -5548,6 +5969,7 @@ if (!app.requestSingleInstanceLock()) {
     flushStylePersist();
     stopWatchers();
     stopOverlayWatcher();
+    cancelNotifyExpiry();
     if (steamLoginCancel) steamLoginCancel();
     disposeSplash();
   });

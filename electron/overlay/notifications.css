@@ -1,0 +1,341 @@
+/*
+ * GenomaMap overlay — chat notification toasts (top-right, non-interactive).
+ *
+ * The window itself is transparent, frameless, always-on-top and click-through.
+ * Cards use the launcher's dark-purple neon palette with a soft glass plate:
+ * deep translucent gradient, thin violet rim, glow and an accent stripe. The
+ * stack is anchored to the top-right corner; main resizes the window height to
+ * the measured stack height (max 480px), so the newest toast always sits at
+ * the top and older ones are pushed down.
+ *
+ * No interactive elements here: the window never receives clicks or focus.
+ * Text and colours are static styles; only the drain bar is animated from JS
+ * (Web Animations API over the .notify-timer-fill transform).
+ */
+
+:root {
+  --nt-bg-top: rgba(38, 26, 60, 0.94);
+  --nt-bg-mid: rgba(20, 14, 34, 0.96);
+  --nt-bg-bot: rgba(10, 7, 18, 0.97);
+  --nt-border: rgba(160, 116, 226, 0.46);
+  --nt-border-hi: rgba(210, 160, 255, 0.62);
+  --nt-accent: #a855f7;
+  --nt-accent-hi: #d282ff;
+  --nt-accent-pink: #ee6ee0;
+  --nt-text: #f0ecfa;
+  --nt-soft: #d6cbe9;
+  --nt-dim: #9d8dbb;
+  --nt-label: #d9bfff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Segoe UI Variable", "Inter", system-ui, sans-serif;
+  color: var(--nt-text);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+}
+
+.notify-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  width: 100%;
+  /* Room for the glow/shadow; the top of the first card lands ~30px from the
+     top of the work area (window top is top-24). */
+  padding: 6px 10px 10px 10px;
+  max-height: 480px;
+  overflow: hidden;
+}
+
+/* ------------------------------------------------------------------ toast */
+
+.notify-toast {
+  position: relative;
+  display: flex;
+  /* Never let the column flex container squash a card below its content
+     height: the renderer measures the real stack height and drops the oldest
+     displayed cards when the 480px budget is exceeded. */
+  flex: 0 0 auto;
+  align-items: flex-start;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 13px 13px 13px;
+  border-radius: 14px;
+  overflow: hidden;
+  color: var(--nt-text);
+  background:
+    radial-gradient(120% 150% at 0% 0%, rgba(168, 85, 247, 0.22) 0%, rgba(168, 85, 247, 0) 48%),
+    linear-gradient(155deg, var(--nt-bg-top) 0%, var(--nt-bg-mid) 56%, var(--nt-bg-bot) 100%);
+  border: 1px solid var(--nt-border);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.58),
+    0 2px 10px rgba(0, 0, 0, 0.38),
+    0 0 24px rgba(168, 85, 247, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  will-change: transform, opacity;
+  animation: notify-in 300ms cubic-bezier(0.16, 0.84, 0.3, 1) both;
+}
+
+/* Accent stripe on the left edge. */
+.notify-toast::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, var(--nt-accent-hi) 0%, var(--nt-accent) 55%, #6d3bd6 100%);
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.6);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+/* Soft violet halo in the top-right corner of the plate. */
+.notify-toast::after {
+  content: "";
+  position: absolute;
+  right: -34px;
+  top: -44px;
+  width: 128px;
+  height: 112px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(210, 130, 255, 0.22) 0%, rgba(210, 130, 255, 0) 70%);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------- avatar */
+
+.notify-avatar {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: linear-gradient(150deg, #3a2a5c, #1a132b);
+  box-shadow:
+    0 0 0 1.5px rgba(180, 140, 245, 0.55),
+    0 0 12px rgba(168, 85, 247, 0.28),
+    inset 0 1px 2px rgba(255, 255, 255, 0.08);
+}
+
+.notify-avatar.av-0 { background: linear-gradient(145deg, #7c3aed, #3b1d7a); }
+.notify-avatar.av-1 { background: linear-gradient(145deg, #c04ad6, #5a1c78); }
+.notify-avatar.av-2 { background: linear-gradient(145deg, #4f6df5, #22246e); }
+.notify-avatar.av-3 { background: linear-gradient(145deg, #8b5cf6, #2c1a5e); }
+.notify-avatar.av-4 { background: linear-gradient(145deg, #b05bea, #4a1c66); }
+.notify-avatar.av-5 { background: linear-gradient(145deg, #5b48d6, #2a1a63); }
+
+.notify-avatar.fallback {
+  box-shadow:
+    0 0 0 1.5px rgba(180, 140, 245, 0.55),
+    0 0 12px rgba(168, 85, 247, 0.28),
+    inset 0 1px 2px rgba(255, 255, 255, 0.08);
+}
+
+.notify-initials {
+  position: relative;
+  z-index: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: #f6efff;
+  text-transform: uppercase;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.notify-avatar-img {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: 50%;
+  /* No opaque fill here: the initials/gradient underneath stay visible while
+     the remote image is still loading (and remain if it fails). */
+  background: transparent;
+  -webkit-user-drag: none;
+}
+
+.notify-avatar-img[hidden] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------- content */
+
+.notify-main {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 0;
+}
+
+.notify-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 1px;
+}
+
+.notify-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--nt-label);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-shadow: 0 0 10px rgba(168, 85, 247, 0.35);
+}
+
+.notify-badge-icon {
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+  color: var(--nt-accent-hi);
+  filter: drop-shadow(0 0 4px rgba(168, 85, 247, 0.55));
+}
+
+.notify-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notify-time {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--nt-dim);
+}
+
+.notify-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: 0.005em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notify-text {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--nt-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  max-height: calc(1.4em * 3);
+}
+
+.notify-text:empty {
+  display: none;
+}
+
+/* --------------------------------------------------------- drain timer */
+
+.notify-timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  height: 2px;
+  overflow: hidden;
+  background: rgba(168, 85, 247, 0.1);
+  pointer-events: none;
+}
+
+.notify-timer-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.95) 0%, rgba(210, 130, 255, 0.95) 55%, rgba(238, 110, 224, 0.92) 100%);
+  box-shadow: 0 0 8px rgba(210, 130, 255, 0.65);
+}
+
+/* ------------------------------------------------------------ animation */
+
+@keyframes notify-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(22px, -6px, 0) scale(0.96);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes notify-out {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(26px, -4px, 0) scale(0.95);
+  }
+}
+
+.notify-toast.leaving {
+  animation: notify-out 220ms cubic-bezier(0.4, 0, 0.8, 0.4) forwards;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notify-toast,
+  .notify-toast.leaving {
+    animation-duration: 1ms;
+  }
+}
