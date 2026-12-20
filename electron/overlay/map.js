@@ -130,6 +130,8 @@
     infoKind: document.getElementById('info-kind'),
     infoGrowth: document.getElementById('info-growth'),
     infoVitals: document.getElementById('info-vitals'),
+    accountBlock: document.getElementById('account-block'),
+    marketBlock: document.getElementById('market-block'),
     allyBlock: document.getElementById('ally-block'),
     allyImg: document.getElementById('ally-img'),
     allyFallback: document.getElementById('ally-fallback'),
@@ -142,6 +144,7 @@
     teleportBarWrap: document.getElementById('teleport-bar-wrap'),
     teleportBar: document.getElementById('teleport-bar'),
     infoTeleport: document.getElementById('info-teleport'),
+    allyWrite: document.getElementById('ally-write'),
     infoStatus: document.getElementById('info-status'),
     exitBtn: document.getElementById('exit-big-map'),
     parkedBlock: document.getElementById('parked-block'),
@@ -217,6 +220,8 @@
     miniLabelSizeRow: document.getElementById('mini-label-size-row'),
     miniLabelSize: document.getElementById('mini-label-size'),
     miniLabelSizeVal: document.getElementById('mini-label-size-val'),
+    notifyDuration: document.getElementById('notify-duration'),
+    notifyDurationVal: document.getElementById('notify-duration-val'),
     zoomOutBtn: document.getElementById('set-zoom-out'),
     zoomInBtn: document.getElementById('set-zoom-in'),
     followKey: document.getElementById('set-follow-key'),
@@ -253,7 +258,7 @@
   let teleportDeadline = 0; // smooth "запрос отправлен" TTL countdown
   let parkedSelectedId = ''; // selected saved-dino slot in parked mode
   let loadModalItem = null; // parked item awaiting load confirmation
-  let activeTab = 'map'; // 'slots' | 'map' | 'general'
+  let activeTab = 'map'; // 'slots' | 'map' | 'account' | 'market' | 'general'
   let tabInitialized = false;
   let tabIntentUntil = 0;
   let growthTarget = 99;
@@ -306,6 +311,18 @@
   let heatBrightness = loadHeatBrightness();
   let uiPrefs = loadUiPrefs();
 
+  // Account / market feature modules (account-ui.js, market-ui.js). Created
+  // at boot once the DOM refs above exist; `switchTab`/`apply` drive them.
+  let accountUI = null;
+  let marketUI = null;
+  const featureState = { account: false, market: false };
+
+  // Notification duration slider: local draft while dragging + debounce.
+  let notifyDraft = null;
+  let notifyDraftUntil = 0;
+  let notifyDebounce = 0;
+  let lastNotifyKey = '';
+
   // view-mode interaction state
   const pan = {
     active: false, startX: 0, startY: 0, left: 0, top: 0, zoom: 1,
@@ -328,6 +345,14 @@
   function pct(value) {
     if (value === null || value === undefined) return '—';
     return Math.round(clamp(Number(value) || 0, 0, 1) * 100) + '%';
+  }
+
+  function formatPrice(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '—';
+    const rounded = Math.round(n);
+    const sign = rounded < 0 ? '-' : '';
+    return sign + String(Math.abs(rounded)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
   }
 
   function softColor(color) {
@@ -412,6 +437,38 @@
       error: typeof rawHeat.error === 'string' ? rawHeat.error : '',
       cells: heatCells
     };
+    // Two independent camera views live in the same payload:
+    //   left/top/zoom/follow             — the minimap view;
+    //   menu_left/menu_top/menu_zoom/menu_follow — the big menu view.
+    // `state.left/top/zoom/follow` always mirrors the view that is active
+    // right now (menu while the big map is open, minimap otherwise); the
+    // `mini` and `menu_view` buckets keep the raw pair for local echo merging.
+    // Legacy payloads without menu_* fall back to the minimap view for both.
+    const miniFollow = source.follow === true || source.follow === 1;
+    const miniView = {
+      left: clamp(Number(source.left) || 0, 0, 1),
+      top: clamp(Number(source.top) || 0, 0, 1),
+      zoom: clamp(Number(source.zoom) || 1, ZOOM_MIN, ZOOM_MAX),
+      follow: miniFollow
+    };
+    const menuNumber = (value, fallback, lo, hi) => {
+      if (value === undefined || value === null || value === '') return fallback;
+      const n = Number(value);
+      return Number.isFinite(n) ? clamp(n, lo, hi) : fallback;
+    };
+    const menuView = {
+      left: menuNumber(source.menu_left, miniView.left, 0, 1),
+      top: menuNumber(source.menu_top, miniView.top, 0, 1),
+      zoom: menuNumber(source.menu_zoom, miniView.zoom, ZOOM_MIN, ZOOM_MAX),
+      follow: source.menu_follow === undefined || source.menu_follow === null
+        ? miniFollow
+        : (source.menu_follow === true || source.menu_follow === 1)
+    };
+    const bigMap = source.big_map === true;
+    const activeView = bigMap ? menuView : miniView;
+    const account = normalizeAccountClient(source.account, source);
+    const notifications = normalizeNotificationsClient(source.notifications);
+    const market = normalizeMarketSummaryClient(source.market);
     return {
       visible: source.visible !== false,
       base_url: typeof source.base_url === 'string' && source.base_url
@@ -421,11 +478,13 @@
       caption: Math.max(0, Number(source.caption) || 0),
       panel_height: Math.max(0, Number(source.panel_height) || 0),
       map_src: typeof source.map_src === 'string' ? source.map_src : '',
-      left: clamp(Number(source.left) || 0, 0, 1),
-      top: clamp(Number(source.top) || 0, 0, 1),
-      zoom: clamp(Number(source.zoom) || 1, ZOOM_MIN, ZOOM_MAX),
+      left: activeView.left,
+      top: activeView.top,
+      zoom: activeView.zoom,
+      mini: miniView,
+      menu_view: menuView,
       edit: source.edit === true,
-      big_map: source.big_map === true,
+      big_map: bigMap,
       stats,
       show_stats: source.show_stats !== false,
       position: source.position === 'panel' ? 'panel' : 'caption',
@@ -434,7 +493,7 @@
       editor_preview: editorPreview,
       appearance,
       hint,
-      follow: source.follow === true,
+      follow: activeView.follow,
       hotkeys: {
         follow: typeof hotkeys.follow === 'string' && hotkeys.follow ? hotkeys.follow : 'F1',
       zoom_out: typeof hotkeys.zoom_out === 'string' && hotkeys.zoom_out ? hotkeys.zoom_out : '-',
@@ -449,6 +508,9 @@
       parked: normalizeParkedClient(source.parked),
       parked_markers: normalizeParkedMarkersClient(source.parked_markers),
       growth_stop: normalizeGrowthStopClient(source.growth_stop),
+      account,
+      notifications,
+      market,
       markers: (Array.isArray(source.markers) ? source.markers : []).map((marker) => {
         const item = marker && typeof marker === 'object' ? marker : {};
         return Object.assign({}, item, {
@@ -597,12 +659,281 @@
     };
   }
 
+  /* --------------------------------------------- account / notifications */
+
+  function textOf(value) {
+    return typeof value === 'string' ? value : (value === null || value === undefined ? '' : String(value));
+  }
+
+  function numberOrNull(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Timestamps arrive either as epoch ms (combat/notifications) or seconds
+  // (older chat payloads); normalise everything to ms for the renderer.
+  function msOf(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    if (n >= 1e11) return n;
+    if (n >= 1e8) return n * 1000;
+    return n;
+  }
+
+  function normalizePersonClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      steamId: textOf(src.steamId),
+      personaName: textOf(src.personaName || src.name || src.nickname) || 'Игрок',
+      avatar: textOf(src.avatar || src.avatarSteam || ''),
+      nickColor: normalizePanelColor(src.nickColor),
+      dmMode: textOf(src.dmMode)
+    };
+  }
+
+  function normalizeChatSummaryClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const lastRaw = src.last && typeof src.last === 'object' ? src.last : null;
+    return {
+      id: src.id !== undefined && src.id !== null ? src.id : '',
+      status: textOf(src.status),
+      incoming: src.incoming === true,
+      person: normalizePersonClient(src.person),
+      last: lastRaw ? {
+        text: textOf(lastRaw.text),
+        fromMe: lastRaw.fromMe === true,
+        at: msOf(lastRaw.at),
+        image: textOf(lastRaw.image)
+      } : null,
+      unread: Math.max(0, Math.round(Number(src.unread) || 0)),
+      lastAt: msOf(src.lastAt)
+    };
+  }
+
+  function normalizeChatMessageClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      id: src.id !== undefined && src.id !== null ? src.id : '',
+      text: textOf(src.text),
+      fromMe: src.fromMe === true,
+      at: msOf(src.at),
+      image: textOf(src.image)
+    };
+  }
+
+  function normalizeCombatSideClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      steamId: textOf(src.steamId),
+      name: textOf(src.name),
+      dino: textOf(src.dino),
+      growth: numberOrNull(src.growth),
+      level: numberOrNull(src.level),
+      hidden: src.hidden === true
+    };
+  }
+
+  function normalizeSkinsClient(raw) {
+    const hasRaw = raw !== undefined && raw !== null;
+    const list = Array.isArray(raw) ? raw
+      : (raw && typeof raw === 'object'
+        ? (Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.skins) ? raw.skins : (Array.isArray(raw.list) ? raw.list : [])))
+        : []);
+    const items = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const id = textOf(entry.id);
+      if (!id) continue;
+      const swatchRaw = Array.isArray(entry.swatch) ? entry.swatch : (Array.isArray(entry.colors) ? entry.colors : []);
+      const swatch = swatchRaw
+        .filter((c) => typeof c === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(c.trim()))
+        .map((c) => c.trim());
+      items.push({
+        id,
+        name: textOf(entry.name) || id,
+        rarity: textOf(entry.rarity).toLowerCase(),
+        swatch,
+        from: textOf(entry.from || entry.source || ''),
+        source: textOf(entry.source || ''),
+        usesLeft: numberOrNull(entry.usesLeft),
+        usesTotal: numberOrNull(entry.usesTotal),
+        dino: textOf(entry.dino || '')
+      });
+    }
+    const meta = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+      items,
+      loading: !hasRaw || meta.loading === true,
+      error: textOf(meta.error)
+    };
+  }
+
+  function normalizeAccountClient(raw, source) {
+    const present = Boolean(raw && typeof raw === 'object');
+    const src = present ? raw : {};
+    const root = source && typeof source === 'object' ? source : {};
+    const rawProfile = src.profile && typeof src.profile === 'object' ? src.profile : null;
+    let profileError = textOf(src.profile_error || src.profileError || '');
+    let profile = null;
+    if (rawProfile && !profileError) {
+      if (rawProfile.error) {
+        profileError = textOf(rawProfile.error);
+      } else {
+        const kills = numberOrNull(rawProfile.kills);
+        const deaths = numberOrNull(rawProfile.deaths);
+        let kd = numberOrNull(rawProfile.kd);
+        if (kd === null && kills !== null && deaths !== null) kd = deaths > 0 ? kills / deaths : kills;
+        profile = {
+          steamId: textOf(rawProfile.steamId),
+          personaName: textOf(rawProfile.personaName || rawProfile.name || rawProfile.nickname) || 'Игрок',
+          avatar: textOf(rawProfile.avatar || rawProfile.avatarSteam || rawProfile.avatarCustom || ''),
+          nickColor: normalizePanelColor(rawProfile.nickColor),
+          kills,
+          deaths,
+          kd,
+          playtimeSeconds: numberOrNull(rawProfile.playtimeSeconds),
+          claws: numberOrNull(rawProfile.claws)
+        };
+      }
+    }
+    // `account.error` is the last refresh error; a cached profile may still be
+    // valid (e.g. only the combat request failed), so only surface it as the
+    // profile error when there is no profile to show.
+    if (!profileError && src.error && !profile) profileError = textOf(src.error);
+
+    const rawCombat = src.combat && typeof src.combat === 'object' ? src.combat : null;
+    const rawCombatItems = rawCombat && Array.isArray(rawCombat.items) ? rawCombat.items : [];
+    const combatItems = [];
+    for (const entry of rawCombatItems) {
+      if (!entry || typeof entry !== 'object') continue;
+      combatItems.push({
+        id: entry.id !== undefined && entry.id !== null ? entry.id : '',
+        ts: msOf(entry.ts),
+        type: entry.type === 'death' ? 'death' : 'kill',
+        killer: normalizeCombatSideClient(entry.killer),
+        victim: normalizeCombatSideClient(entry.victim)
+      });
+    }
+    const rawTotals = rawCombat && rawCombat.totals && typeof rawCombat.totals === 'object' ? rawCombat.totals : {};
+    const combat = {
+      present: Boolean(rawCombat),
+      loading: Boolean(rawCombat && rawCombat.loading === true),
+      error: rawCombat ? textOf(rawCombat.error) : '',
+      items: combatItems,
+      totals: { kills: numberOrNull(rawTotals.kills), deaths: numberOrNull(rawTotals.deaths) },
+      more: Boolean(rawCombat && rawCombat.more === true)
+    };
+
+    const rawSkins = src.skins;
+    const skins = normalizeSkinsClient(rawSkins);
+    if (!present) skins.loading = true;
+    // `account.loading` covers profile + combat + skins refresh; a flat skins
+    // array has no loading flag of its own, so an empty list while loading
+    // means «Загрузка скинов…», not «Нет доступных скинов».
+    const accountLoading = src.loading === true || (!profile && !profileError);
+    const accountError = textOf(src.error);
+    let skinsError = skins.error;
+    if (!skinsError && accountError && profile && !skins.items.length && !accountLoading) skinsError = accountError;
+
+    let selected = '';
+    const selRaw = src.selected_skin !== undefined ? src.selected_skin
+      : (src.selectedSkin !== undefined ? src.selectedSkin
+        : (root.selected_skin !== undefined ? root.selected_skin : null));
+    if (selRaw && typeof selRaw === 'object') selected = textOf(selRaw.id || selRaw.skin || selRaw.name || '');
+    else selected = textOf(selRaw);
+
+    const rawChats = src.chats && typeof src.chats === 'object' ? src.chats : null;
+    const rawChatItems = rawChats && Array.isArray(rawChats.items) ? rawChats.items
+      : (rawChats && Array.isArray(rawChats.chats) ? rawChats.chats : []);
+    const chats = {
+      present: Boolean(rawChats),
+      loading: rawChats ? rawChats.loading === true : true,
+      error: rawChats ? textOf(rawChats.error) : '',
+      items: rawChatItems.map(normalizeChatSummaryClient)
+    };
+
+    const rawChat = src.chat && typeof src.chat === 'object' ? src.chat : null;
+    const rc = rawChat || {};
+    const chat = {
+      open: rc.open === true,
+      id: rc.id !== undefined ? rc.id : null,
+      person: rc.person && typeof rc.person === 'object' ? normalizePersonClient(rc.person) : null,
+      status: textOf(rc.status),
+      str: textOf(rc.str),
+      incoming: rc.incoming === true,
+      messages: Array.isArray(rc.messages)
+        ? rc.messages.map(normalizeChatMessageClient).filter((m) => m.id !== '' || m.text !== '' || m.image !== '')
+        : [],
+      last: Number(rc.last) || 0,
+      loading: rc.loading === true,
+      error: textOf(rc.error),
+      sending: rc.sending === true
+    };
+
+    return {
+      present,
+      loading: accountLoading,
+      error: accountError,
+      profileError,
+      profile,
+      combat,
+      skins: skins.items,
+      skinsLoading: skins.loading || (accountLoading && !skins.items.length),
+      skinsError,
+      selected_skin: selected,
+      chats,
+      chat
+    };
+  }
+
+  function normalizeNotificationsClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const rawDuration = Number(src.duration);
+    const duration = Number.isFinite(rawDuration) ? clamp(Math.round(rawDuration), 5, 120) : 30;
+    const items = Array.isArray(src.items) ? src.items.map((item) => {
+      const it = item && typeof item === 'object' ? item : {};
+      const createdAt = msOf(it.createdAt);
+      const ttlMs = Number.isFinite(Number(it.ttlMs)) && Number(it.ttlMs) > 0 ? Math.round(Number(it.ttlMs)) : duration * 1000;
+      const expiresRaw = Number(it.expiresAt);
+      return {
+        id: textOf(it.id),
+        type: textOf(it.type || 'chat'),
+        title: textOf(it.title),
+        text: textOf(it.text),
+        steamId: textOf(it.steamId),
+        avatar: textOf(it.avatar),
+        createdAt,
+        ttlMs,
+        expiresAt: Number.isFinite(expiresRaw) && expiresRaw > 0 ? expiresRaw : createdAt + ttlMs
+      };
+    }) : [];
+    return { duration, items };
+  }
+
+  function normalizeMarketSummaryClient(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const b = src.buying && typeof src.buying === 'object' ? src.buying : {};
+    return {
+      updatedAt: msOf(src.updatedAt),
+      count: Math.max(0, Math.round(Number(src.count) || 0)),
+      loading: src.loading === true,
+      error: textOf(src.error),
+      buying: {
+        id: b.id !== undefined && b.id !== null && b.id !== '' ? b.id : null,
+        state: ['buying', 'done', 'error'].includes(String(b.state)) ? String(b.state) : 'idle',
+        message: textOf(b.message)
+      }
+    };
+  }
+
   function viewOf(value) {
-    return { left: value.left, top: value.top, zoom: value.zoom };
+    return { left: value.left, top: value.top, zoom: value.zoom, menu: value.big_map === true };
   }
 
   function sameView(a, b) {
     return Boolean(a && b)
+      && (a.menu === undefined || b.menu === undefined || a.menu === b.menu)
       && Math.abs(a.left - b.left) < 0.002
       && Math.abs(a.top - b.top) < 0.002
       && Math.abs(a.zoom - b.zoom) < 0.01;
@@ -693,6 +1024,9 @@
   function markerKey(marker, index) {
     if (!marker) return 'x:' + (index || 0);
     if (marker.self) return 's:' + (marker.steamId || '');
+    if (marker.market) {
+      return 'm:' + (marker.id !== undefined && marker.id !== null && marker.id !== '' ? String(marker.id) : '#' + (index || 0));
+    }
     if (marker.parked) {
       return 'p:' + (marker.id !== undefined && marker.id !== null && marker.id !== '' ? String(marker.id) : '#' + (index || 0));
     }
@@ -1234,6 +1568,69 @@
     }
   }
 
+  /* ------------------------------------------- notifications duration (5..120) */
+
+  function clampNotifyDuration(value, fallback) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return Number.isFinite(fallback) ? clamp(Math.round(fallback), 5, 120) : 30;
+    return clamp(Math.round(n), 5, 120);
+  }
+
+  function notifyServerDuration() {
+    const raw = state.notifications && state.notifications.duration !== undefined
+      ? Number(state.notifications.duration) : NaN;
+    return clampNotifyDuration(Number.isFinite(raw) ? raw : 30, 30);
+  }
+
+  // Mirrors state.notifications.duration into #notify-duration (5..120 s).
+  // While the user drags, a local draft wins over incoming state ticks until
+  // the backend echo matches it (or a short timeout expires).
+  function syncNotifySettings() {
+    const input = el.notifyDuration;
+    const label = el.notifyDurationVal;
+    if (!input && !label) return;
+    const server = notifyServerDuration();
+    const now = Date.now();
+    if (!state.big_map) {
+      notifyDraft = null;
+      notifyDraftUntil = 0;
+      lastNotifyKey = '';
+    } else if (notifyDraft !== null) {
+      if (server === notifyDraft || now > notifyDraftUntil) {
+        notifyDraft = null;
+        notifyDraftUntil = 0;
+      }
+    }
+    const value = notifyDraft !== null ? notifyDraft : server;
+    const key = value + '|' + server + '|' + (notifyDraft !== null ? 'd' : 's');
+    if (key === lastNotifyKey) return;
+    lastNotifyKey = key;
+    if (input) {
+      const text = String(value);
+      if (input.value !== text) input.value = text;
+      input.setAttribute('aria-valuetext', value + ' с');
+    }
+    if (label) label.textContent = value + ' с';
+  }
+
+  function onNotifyDurationInput() {
+    const input = el.notifyDuration;
+    if (!input) return;
+    const value = clampNotifyDuration(input.value, notifyServerDuration());
+    notifyDraft = value;
+    notifyDraftUntil = Date.now() + 1600;
+    if (el.notifyDurationVal) el.notifyDurationVal.textContent = value + ' с';
+    input.setAttribute('aria-valuetext', value + ' с');
+    if (notifyDebounce) clearTimeout(notifyDebounce);
+    // Debounce ~250 ms so dragging the slider sends one command when it settles.
+    notifyDebounce = setTimeout(() => {
+      notifyDebounce = 0;
+      const draft = notifyDraft !== null ? clampNotifyDuration(notifyDraft, value) : value;
+      notifyDraftUntil = Date.now() + 1800;
+      sendCommand('set_notification_duration', { value: draft });
+    }, 250);
+  }
+
   // Heavy drawing happens ONLY when the cell set changes: compact radial blobs
   // colored by weight, composited with normal source-over (NOT additive), so a
   // bright red core stays a strong saturated red and blue/cyan areas just glow
@@ -1408,6 +1805,9 @@
     const big = state.big_map === true;
     const baseRadius = markerSize(view.zoom) * ui;
     const markers = activeMarkers();
+    const marketSelectedId = big && activeTab === 'market' && marketUI
+      ? String(marketUI.getSelectedId() || '')
+      : '';
     const alive = new Set();
     for (const a of anims.values()) a.rendered = false;
     for (let index = 0; index < markers.length; index += 1) {
@@ -1433,35 +1833,44 @@
       const selectedParked = marker.parked === true && state.big_map
         && state.parked_mode === true && Boolean(parkedSelectedId)
         && String(marker.id) === String(parkedSelectedId);
+      const selectedMarket = marker.market === true && big && activeTab === 'market'
+        && marketSelectedId !== '' && String(marker.id) === marketSelectedId;
       let iconScale = 1;
       if (big) {
-        if (marker.parked !== true) iconScale = uiPrefs.allyIconSize / 100;
+        // Market pins keep their base (map) size so price labels stay readable;
+        // parked markers too; allies use the "Размер иконок" preference.
+        if (marker.parked !== true && marker.market !== true) iconScale = uiPrefs.allyIconSize / 100;
       } else {
         iconScale = uiPrefs.minimapIconSize / 100;
       }
       const radius = baseRadius * iconScale;
-      const color = marker.self ? '#40d8f0' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a'));
+      const color = marker.self ? '#40d8f0'
+        : (marker.market ? '#ffd166' : (marker.parked ? '#ffffff' : (marker.color || '#8ef07a')));
       // --ms is inline, so the selected marker's bigger size is set here too.
-      const size = marker.self ? radius + 3 * ui : (selectedParked ? radius + 5 * ui : radius);
+      const size = marker.self ? radius + 3 * ui
+        : ((selectedParked || selectedMarket) ? radius + 5 * ui : radius);
       const sig = [
-        marker.self ? 's' : (marker.parked ? 'p' : 'a'),
+        marker.self ? 's' : (marker.market ? 'm' : (marker.parked ? 'p' : 'a')),
         color,
         size.toFixed(2),
         marker.steamId || '',
         marker.parked ? (marker.id || '') : '',
+        marker.market ? (marker.id !== undefined && marker.id !== null ? String(marker.id) : '') : '',
         marker.kind || 'unknown',
         selectedParked ? '1' : '0',
+        selectedMarket ? '1' : '0',
         String(index)
       ].join('|');
       if (node._sig !== sig) {
         node._sig = sig;
         node.className = 'marker' + (marker.self ? ' self' : '') + (marker.parked ? ' parked' : '')
-          + (selectedParked ? ' selected' : '');
+          + (marker.market ? ' market' : '') + ((selectedParked || selectedMarket) ? ' selected' : '');
         node.style.setProperty('--mc', color);
         node.style.setProperty('--ms', size + 'px');
         node.dataset.index = String(index);
         node.dataset.steamId = marker.steamId || '';
         node.dataset.parkedId = marker.parked ? (marker.id || '') : '';
+        node.dataset.marketId = marker.market ? String(marker.id) : '';
         node.dataset.kind = marker.kind || 'unknown';
         node.classList.toggle('kind-carnivore', marker.kind === 'carnivore');
         node.classList.toggle('kind-herbivore', marker.kind === 'herbivore');
@@ -1498,6 +1907,8 @@
   // In parked mode the map shows only parked (white) dinos + the self marker;
   // ally markers/labels are hidden entirely.
   function activeMarkers() {
+    // Account tab hides the map plate entirely: no markers/labels to paint.
+    if (state.big_map && activeTab === 'account') return [];
     if (state.big_map && activeTab === 'slots') {
       const list = [];
       const self = state.markers.find((marker) => marker.self);
@@ -1517,6 +1928,21 @@
           rebirths: marker.rebirths || 0,
           steamId: ''
         });
+      }
+      return list;
+    }
+    // Market tab: self + only the filtered lots that have a map location.
+    // The market UI module owns the filter state so the map always shows
+    // exactly what the user is looking at in the list.
+    if (state.big_map && activeTab === 'market') {
+      const list = [];
+      const self = state.markers.find((marker) => marker.self);
+      if (self) list.push(self);
+      if (marketUI) {
+        for (const item of marketUI.getMapMarkers()) {
+          if (!item || !Number.isFinite(Number(item.fx)) || !Number.isFinite(Number(item.fy))) continue;
+          list.push(item);
+        }
       }
       return list;
     }
@@ -1737,11 +2163,19 @@
     const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
     const parkedMode = activeTab === 'slots';
     const generalMode = activeTab === 'general';
-    const mapMode = !parkedMode && !generalMode;
+    const accountMode = activeTab === 'account';
+    const marketMode = activeTab === 'market';
+    const mapMode = !parkedMode && !generalMode && !accountMode && !marketMode;
+    // Layout switches driven by CSS: account hides the map and shows the
+    // workspace; market swaps the right settings card for the lot detail.
+    const bigNow = state.big_map === true;
+    document.body.classList.toggle('account-tab-active', bigNow && accountMode);
+    document.body.classList.toggle('market-tab-active', bigNow && marketMode);
 
     // Structural chrome (tabs, blocks, titles): only touch the DOM when the
     // mode/selection shape actually changes, not on every state tick.
     const chromeKey = [activeTab, parkedMode ? '1' : '0', generalMode ? '1' : '0', mapMode ? '1' : '0',
+      accountMode ? '1' : '0', marketMode ? '1' : '0',
       ally ? 'a' : '', state.big_map ? '1' : '0', state.parked_mode ? '1' : '0'].join('|');
     if (chromeKey !== lastInfoChrome) {
       lastInfoChrome = chromeKey;
@@ -1760,10 +2194,17 @@
       if (!parkedMode) el.parking.hidden = true;
       if (el.infoTitle) {
         el.infoTitle.textContent = parkedMode ? 'СОХРАНЁННЫЕ ДИНО'
-          : (generalMode ? 'СТОП РОСТА' : 'ИНФО О ДИНО');
+          : (generalMode ? 'СТОП РОСТА'
+            : (accountMode ? 'АККАУНТ'
+              : (marketMode ? 'РЫНОК' : 'ИНФО О ДИНО')));
       }
-      el.infoMode.textContent = parkedMode ? 'СЛОТЫ' : (generalMode ? 'ОБЩЕЕ' : (ally ? 'СОЮЗНИК' : 'ВЫ'));
+      el.infoMode.textContent = parkedMode ? 'СЛОТЫ'
+        : (generalMode ? 'ОБЩЕЕ'
+          : (accountMode ? 'ПРОФИЛЬ'
+            : (marketMode ? 'ЛОТЫ' : (ally ? 'СОЮЗНИК' : 'ВЫ'))));
       el.infoMode.classList.toggle('ally', Boolean(ally) && mapMode);
+      el.infoMode.classList.toggle('account', accountMode);
+      el.infoMode.classList.toggle('market', marketMode);
       if (mapMode) el.allyHint.textContent = 'Нажмите на союзника для телепортации';
       if (parkedMode) {
         // Parked/unpack mode: no own-dino block, only the saved-dino list.
@@ -1772,6 +2213,8 @@
         el.allyHint.hidden = true;
         el.growthBlock.hidden = true;
         el.teleportBarWrap.hidden = true;
+        if (el.accountBlock) el.accountBlock.hidden = true;
+        if (el.marketBlock) el.marketBlock.hidden = true;
         el.parkedBlock.hidden = false;
       } else if (generalMode) {
         // ОБЩЕЕ: growth-stop panel replaces ally/parked content.
@@ -1780,10 +2223,34 @@
         el.allyBlock.hidden = true;
         el.allyHint.hidden = true;
         el.teleportBarWrap.hidden = true;
+        if (el.accountBlock) el.accountBlock.hidden = true;
+        if (el.marketBlock) el.marketBlock.hidden = true;
         el.growthBlock.hidden = false;
+      } else if (accountMode) {
+        // АККАУНТ: profile + skins in the left card; map is hidden in CSS.
+        el.parkedBlock.hidden = true;
+        el.growthBlock.hidden = true;
+        if (el.ownBlock) el.ownBlock.hidden = true;
+        el.allyBlock.hidden = true;
+        el.allyHint.hidden = true;
+        el.teleportBarWrap.hidden = true;
+        if (el.marketBlock) el.marketBlock.hidden = true;
+        if (el.accountBlock) el.accountBlock.hidden = false;
+      } else if (marketMode) {
+        // РЫНОК: filters + lots in the left card; map stays visible.
+        el.parkedBlock.hidden = true;
+        el.growthBlock.hidden = true;
+        if (el.ownBlock) el.ownBlock.hidden = true;
+        el.allyBlock.hidden = true;
+        el.allyHint.hidden = true;
+        el.teleportBarWrap.hidden = true;
+        if (el.accountBlock) el.accountBlock.hidden = true;
+        if (el.marketBlock) el.marketBlock.hidden = false;
       } else {
         el.parkedBlock.hidden = true;
         el.growthBlock.hidden = true;
+        if (el.accountBlock) el.accountBlock.hidden = true;
+        if (el.marketBlock) el.marketBlock.hidden = true;
         if (el.ownBlock) el.ownBlock.hidden = false;
         el.allyBlock.hidden = !ally;
         // The instruction now lives in the small pill above the map, so the
@@ -1827,6 +2294,9 @@
       renderGrowth();
       return;
     }
+    // Account and market content is owned by account-ui.js / market-ui.js
+    // (driven from render()/switchTab); the generic ally/own card is hidden.
+    if (accountMode || marketMode) return;
     if (!ally) return;
 
     const teleport = ally.teleport || { state: 'idle', error: '', ttl: null };
@@ -2376,8 +2846,8 @@
     sendCommand('growth_pause', { on: growth.paused !== true, manual: true });
   }
 
-  function switchTab(tab) {
-    if (!['slots', 'map', 'general'].includes(tab)) return;
+  function switchTab(tab, options) {
+    if (!['slots', 'map', 'general', 'account', 'market'].includes(tab)) return;
     const changed = tab !== activeTab;
     activeTab = tab;
     tabIntentUntil = Date.now() + 1800;
@@ -2390,6 +2860,26 @@
     fillInfoCard();
     renderMapOnly();
     renderParking();
+    syncFeatureModules(false, options || {});
+  }
+
+  // Account / market modules react to the active tab (and to the menu opening
+  // or closing). Called from switchTab() and apply().
+  function syncFeatureModules(force, options) {
+    const big = state.big_map === true;
+    const accountOn = big && activeTab === 'account';
+    const marketOn = big && activeTab === 'market';
+    const opts = options || {};
+    if (accountUI && (force || accountOn !== featureState.account)) {
+      featureState.account = accountOn;
+      if (accountOn) accountUI.onActivate(opts);
+      else accountUI.onDeactivate();
+    }
+    if (marketUI && (force || marketOn !== featureState.market)) {
+      featureState.market = marketOn;
+      if (marketOn) marketUI.onActivate(opts);
+      else marketUI.onDeactivate();
+    }
   }
 
   /* ------------------------------------------------- save dino / parking */
@@ -2615,6 +3105,10 @@
       revertToSelf({ sendClear: true });
       return;
     }
+    if (marker.market) {
+      if (marketUI && marker.id !== undefined && marker.id !== null) marketUI.selectFromMap(marker.id);
+      return;
+    }
     if (marker.parked) {
       if (marker.id) selectParked(marker.id);
       return;
@@ -2628,6 +3122,18 @@
     panelTeleportPending = true;
     fillInfoCard();
     sendCommand('teleport_friend', { steamId: panelSelected.steamId });
+  }
+
+  // «Написать» in the ally card: jump to the ACCOUNT tab and open/create the
+  // chat with the selected ally. Works from any tab (including КАРТА).
+  function onAllyWrite() {
+    const ally = panelSelected && panelSource !== 'self' ? panelSelected : null;
+    if (!ally || ally.self || !ally.steamId) return;
+    const steamId = ally.steamId;
+    switchTab('account', { skipRefresh: true });
+    sendCommand('account_chat_open', { steamId });
+    sendCommand('refresh_account', {});
+    if (accountUI && typeof accountUI.noteRefreshSent === 'function') accountUI.noteRefreshSent();
   }
 
   /* ------------------------------------------------- markers: labels/clusters */
@@ -2670,6 +3176,14 @@
     return grow ? base + ' · ' + grow : base;
   }
 
+  // Second label line for a market lot: `79% · перерождений: 2 · 10 000 claws`.
+  function marketSubline(marker) {
+    const grow = marker && marker.grow !== null && marker.grow !== undefined && Number.isFinite(Number(marker.grow))
+      ? Math.round(Number(marker.grow)) + '%' : '—';
+    const reb = marker && marker.rebirths ? ' · перерождений: ' + marker.rebirths : '';
+    return grow + reb + ' · ' + formatPrice(marker && marker.price) + ' claws';
+  }
+
   // Cluster allies by their *displayed* (animated) screen positions.
   // `mini` uses a tighter threshold and the tiny-pill size factor; `ui` is the
   // effective label scale (element scale × minimap-label-size for mini pills).
@@ -2678,7 +3192,7 @@
     const markers = activeMarkers();
     for (let index = 0; index < markers.length; index += 1) {
       const marker = markers[index] || {};
-      if (marker.self || (!marker.steamId && !marker.parked)) continue;
+      if (marker.self || (!marker.steamId && !marker.parked && !marker.market)) continue;
       const key = markerKey(marker, index);
       const a = anims.get(key);
       const pos = markerScreenPos(a ? a.x : marker.fx, a ? a.y : marker.fy, view);
@@ -2689,7 +3203,10 @@
     // Cluster radius follows the label scale so labels that grow with
     // appearance.scale / minimap label size still cluster at the same
     // on-screen distance.
-    const threshold = (mini ? 46 : 82) * (Number.isFinite(ui) ? ui : uiScale());
+    // Market lots are far more numerous than allies, so their labels use a
+    // wider cluster radius (fewer, fuller groups) to stay readable on the map.
+    const marketMode = state.big_map === true && activeTab === 'market';
+    const threshold = (mini ? 46 : (marketMode ? 118 : 82)) * (Number.isFinite(ui) ? ui : uiScale());
     const groups = [];
     for (const item of allies) {
       let group = groups.find((candidate) => {
@@ -2714,12 +3231,17 @@
     const big = state.big_map === true;
     const mini = !big && uiPrefs.minimapLabels === true;
     if (!big && !mini) return null;
+    // Account tab removes the map plate entirely; no labels to draw.
+    if (big && activeTab === 'account') return null;
     const size = view.size;
     // Big menu pills follow "Размер табличек" × appearance.scale; compact
     // minimap pills follow "Размер табличек на миникарте" × appearance.scale.
     const ui = uiScale() * (mini ? uiPrefs.minimapLabelSize / 100 : uiPrefs.allyLabelSize / 100);
     const entries = [];
     let sig = (mini ? 'mini' : 'big') + 'u' + ui.toFixed(4);
+    const marketSelectedId = big && activeTab === 'market' && marketUI
+      ? String(marketUI.getSelectedId() || '')
+      : '';
     const selfIndex = state.markers.findIndex((marker) => marker.self);
     if (selfIndex >= 0) {
       const selfMarker = state.markers[selfIndex];
@@ -2751,8 +3273,11 @@
     for (const group of buildMarkerGroups(view, mini, ui)) {
       const multi = group.items.length > 1;
       const parked = group.items[0].marker.parked === true;
+      const market = !parked && group.items[0].marker.market === true;
       const parkedChosen = parked && Boolean(parkedSelectedId)
         && group.items.some((item) => String(item.marker.id) === String(parkedSelectedId));
+      const marketChosen = market && marketSelectedId !== ''
+        && group.items.some((item) => String(item.marker.id) === marketSelectedId);
       let html = '';
       let rowSigs = '';
       if (mini) {
@@ -2775,8 +3300,27 @@
           rowSigs = group.items[0].key + ':' + text;
         }
       } else if (multi) {
-        html = group.items.slice(0, 6).map((item) => {
+        // Market clusters are large; make sure the selected lot is one of the
+        // visible rows (swap it in for the last row) so its highlighted label
+        // actually shows its price.
+        // Price labels have two lines per lot, so market clusters list fewer
+        // rows than ally clusters to keep the map readable.
+        const maxRows = market ? 4 : 6;
+        let listedItems = group.items.slice(0, maxRows);
+        if (market && marketSelectedId !== '') {
+          const selectedIndex = group.items.findIndex((item) => String(item.marker.id) === marketSelectedId);
+          if (selectedIndex >= maxRows) listedItems = group.items.slice(0, maxRows - 1).concat([group.items[selectedIndex]]);
+        }
+        html = listedItems.map((item) => {
           const marker = item.marker;
+          if (market) {
+            const selected = marketSelectedId !== '' && String(marker.id) === marketSelectedId;
+            const sub = marketSubline(marker);
+            rowSigs += item.key + ':' + (marker.dino || '—') + ':' + sub + ':' + (selected ? '1' : '0') + ';';
+            return `<div class="ml-row${selected ? ' selected' : ''}" data-steam-id="" data-parked-id="" data-market-id="${escapeHtml(String(marker.id))}">`
+              + `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
+              + `<div class="ml-dino">${escapeHtml(sub)}</div></div>`;
+          }
           if (parked) {
             const selected = String(marker.id) === String(parkedSelectedId);
             const sub = (marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%')
@@ -2795,7 +3339,12 @@
         }).join('');
       } else {
         const marker = group.items[0].marker;
-        if (parked) {
+        if (market) {
+          const sub = marketSubline(marker);
+          html = `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
+            + `<div class="ml-dino">${escapeHtml(sub)}</div>`;
+          rowSigs = group.items[0].key + ':' + (marker.dino || '—') + ':' + sub;
+        } else if (parked) {
           const sub = (marker.grow === null || marker.grow === undefined ? '—' : marker.grow + '%')
             + (marker.rebirths ? ' · перерождений: ' + marker.rebirths : '');
           html = `<div class="ml-name">${escapeHtml(marker.dino || '—')}</div>`
@@ -2810,7 +3359,7 @@
       }
       const first = group.items[0].marker;
       const className = 'mlabel' + (multi ? ' multi' : '') + (parked ? ' parked' : '')
-        + (parkedChosen ? ' selected' : '') + (mini ? ' mini' : '');
+        + (market ? ' market' : '') + ((parkedChosen || marketChosen) ? ' selected' : '') + (mini ? ' mini' : '');
       const memberKey = group.items.map((item) => item.key).join(',');
       const gsig = className + '|' + rowSigs;
       entries.push({
@@ -2819,9 +3368,11 @@
         sig: gsig,
         className,
         parked,
+        market,
         html,
         steamId: first.steamId || '',
         parkedId: parked ? (first.id || '') : '',
+        marketId: market ? String(first.id) : '',
         cx: group.cx,
         minY: Math.min(...group.items.map((item) => item.y))
       });
@@ -2854,10 +3405,16 @@
       node.className = entry.className;
       node.dataset.steamId = entry.steamId || '';
       node.dataset.parkedId = entry.parkedId || '';
+      node.dataset.marketId = entry.marketId || '';
       node.innerHTML = entry.html;
       node.addEventListener('click', (event) => {
         event.stopPropagation();
         const row = event.target.closest ? event.target.closest('.ml-row') : null;
+        if (entry.market) {
+          const marketId = (row && row.dataset.marketId) || node.dataset.marketId;
+          if (marketId && marketUI) marketUI.selectFromMap(marketId);
+          return;
+        }
         if (entry.parked) {
           const parkedId = (row && row.dataset.parkedId) || node.dataset.parkedId;
           if (parkedId) selectParked(parkedId);
@@ -2954,11 +3511,14 @@
       const record = labelRecords[i];
       if (!record) continue;
       if (entry.kind === 'self') placeLabel(record, entry.x, entry.y - miniLift, placed, view.size, ui);
-      else placeLabel(record, entry.cx, entry.minY - (model.mini ? 7 : 8) * ui, placed, view.size, ui);
+      else placeLabel(record, entry.cx, entry.minY - (model.mini ? 7 : 8) * ui, placed, view.size, ui,
+        entry.market === true ? { contain: true, attempts: 14 } : null);
     }
   }
 
-  function placeLabel(record, x, y, placed, size, ui) {
+  function placeLabel(record, x, y, placed, size, ui, options) {
+    const opts = options || {};
+    const attempts = opts.attempts || 6;
     const node = record.node;
     const width = record.w || 120;
     const height = record.h || 30;
@@ -2977,7 +3537,7 @@
       bottom: below ? top + height : top
     };
     // push up/down until the label no longer overlaps an already placed one
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       const hit = placed.find((other) => !(rect.right < other.left - 2
         || rect.left > other.right + 2
         || rect.bottom < other.top - 2
@@ -2992,6 +3552,21 @@
         top = y + 16 * ui + attempt * (height + 4 * ui);
         rect.top = top;
         rect.bottom = top + height;
+      }
+    }
+    // Market price labels are pinned inside the map plate so a dense cluster
+    // near an edge can never spill over (and get clipped by) the map frame.
+    if (opts.contain) {
+      const maxBottom = size - 4;
+      if (below) {
+        if (top + height > maxBottom) top = Math.max(4, maxBottom - height);
+        rect.top = top;
+        rect.bottom = top + height;
+      } else {
+        if (top - height < 4) top = Math.min(maxBottom, 4 + height);
+        if (top > maxBottom) top = maxBottom;
+        rect.top = top - height;
+        rect.bottom = top;
       }
     }
     // One composited transform per label instead of left/top (layout) writes:
@@ -3069,6 +3644,7 @@
     syncHeatmapButton();
     syncHeatmap();
     syncUiSettings();
+    syncNotifySettings();
   }
   function escapeHtml(text) {
     return String(text)
@@ -3261,6 +3837,22 @@
     layoutLabels(view);
   }
 
+  // Local pan/wheel mutate state.left/top/zoom directly. Mirror those into the
+  // bucket of the camera target that is active right now (menu vs minimap).
+  function syncLocalViewBucket() {
+    if (state.big_map === true) {
+      if (state.menu_view) {
+        state.menu_view.left = state.left;
+        state.menu_view.top = state.top;
+        state.menu_view.zoom = state.zoom;
+      }
+    } else if (state.mini) {
+      state.mini.left = state.left;
+      state.mini.top = state.top;
+      state.mini.zoom = state.zoom;
+    }
+  }
+
   /* ------------------------------------------------- view-mode pan and zoom */
 
   function applyPanFrame() {
@@ -3276,6 +3868,7 @@
     state.zoom = zoom;
     state.left = next.left;
     state.top = next.top;
+    syncLocalViewBucket();
     liveView.left = next.left;
     liveView.top = next.top;
     liveView.zoom = zoom;
@@ -3390,6 +3983,7 @@
     state.zoom = next.zoom;
     state.left = next.left;
     state.top = next.top;
+    syncLocalViewBucket();
     // Manual zoom is applied instantly; follow-chase must not pull the view
     // back while the backend echo still carries follow=true.
     liveView.zoom = next.zoom;
@@ -3454,6 +4048,8 @@
 
     applyBigChrome();
     renderMapOnly();
+    if (accountUI) accountUI.onState(state);
+    if (marketUI) marketUI.onState(state);
   }
 
   /* -------------------------------------------------------------------- boot */
@@ -3461,20 +4057,47 @@
   function apply(payload) {
     const next = normalize(payload);
     const now = Date.now();
+    const wasBig = state.big_map === true;
+    const nextBig = next.big_map === true;
+    const targetChanged = wasBig !== nextBig;
+    if (targetChanged) {
+      // Opening/closing the menu switches camera targets: drop any pending
+      // confirmation for the other view and use the stored target view as-is.
+      // The two views never copy into each other.
+      sentView = null;
+      viewLockUntil = 0;
+      manualViewUntil = 0;
+      if (sendFrame) {
+        cancelAnimationFrame(sendFrame);
+        sendFrame = 0;
+        pendingView = null;
+      }
+    }
     const localInteraction = pan.active || Date.now() < manualViewUntil;
-    if (localInteraction || (viewLockUntil > now && sentView && !sameView(viewOf(next), sentView))) {
+    const lockForTarget = viewLockUntil > now && Boolean(sentView) && Boolean(sentView.menu) === nextBig;
+    // Compare the *raw* echo (before any local override) with what we sent, so
+    // a stale echo for the active target can never release the local lock just
+    // because the override happened to equal our pending view.
+    const rawView = viewOf(next);
+    if (!targetChanged && (localInteraction || (lockForTarget && sentView && !sameView(viewOf(next), sentView)))) {
       // While dragging/wheeling (and until the host confirms our view), keep
-      // the local view: the backend echo must never pull the map back.
+      // the local view: the backend echo must never pull the map back. Echoes
+      // for the other camera target never reach this branch: normalize()
+      // already picked the active target's fields for `next`.
       next.left = state.left;
       next.top = state.top;
       next.zoom = state.zoom;
+      if (nextBig) {
+        next.menu_view = { left: next.left, top: next.top, zoom: next.zoom, follow: next.follow };
+      } else {
+        next.mini = { left: next.left, top: next.top, zoom: next.zoom, follow: next.follow };
+      }
     }
-    if (sameView(viewOf(next), sentView)) {
+    if (sentView && sameView(rawView, sentView)) {
       viewLockUntil = 0;
       sentView = null;
     }
     const modeChanged = next.position !== state.position || next.style !== state.style;
-    const wasBig = state.big_map === true;
     state = next;
     if (modeChanged) stripKey = '';
     if (!state.big_map) {
@@ -3512,6 +4135,7 @@
     syncSelection();
     render();
     ensureAnimLoop();
+    syncFeatureModules(false);
   }
 
   function syncSelection() {
@@ -3552,6 +4176,32 @@
     }
   }
 
+  // Shared bridge for the account / market feature modules. They only read the
+  // normalised state and send the same overlay commands as the rest of map.js.
+  const uiBridge = {
+    sendCommand,
+    getState: () => state,
+    getTab: () => activeTab,
+    isBig: () => state.big_map === true,
+    requestMapRender: () => { renderMapOnly(); }
+  };
+  if (window.GenomaAccountUI && typeof window.GenomaAccountUI.create === 'function') {
+    try {
+      accountUI = window.GenomaAccountUI.create(uiBridge);
+    } catch (err) {
+      accountUI = null;
+      console.error('account-ui init failed', err);
+    }
+  }
+  if (window.GenomaMarketUI && typeof window.GenomaMarketUI.create === 'function') {
+    try {
+      marketUI = window.GenomaMarketUI.create(uiBridge);
+    } catch (err) {
+      marketUI = null;
+      console.error('market-ui init failed', err);
+    }
+  }
+
   if (api) {
     api.onState(apply);
   } else {
@@ -3576,6 +4226,7 @@
   if (el.miniIconSize) el.miniIconSize.addEventListener('input', onMiniIconSizeInput);
   if (el.miniLabelsToggle) el.miniLabelsToggle.addEventListener('click', onMiniLabelsToggle);
   if (el.miniLabelSize) el.miniLabelSize.addEventListener('input', onMiniLabelSizeInput);
+  if (el.notifyDuration) el.notifyDuration.addEventListener('input', onNotifyDurationInput);
   if (el.heatLegend) {
     // The legend lives inside the map view: never let slider drags, clicks or
     // wheel over it start map panning/zooming.
@@ -3586,6 +4237,7 @@
     el.heatLegend.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
   }
   el.infoTeleport.addEventListener('click', onTeleportClick);
+  if (el.allyWrite) el.allyWrite.addEventListener('click', onAllyWrite);
   el.exitBtn.addEventListener('click', () => sendCommand('close_big_map', {}));
   el.tabs.forEach((button) => {
     button.addEventListener('click', () => switchTab(button.dataset.tab));
@@ -3674,6 +4326,7 @@
   syncLiveViewOnApply();
   render();
   ensureAnimLoop();
+  syncFeatureModules(false);
 
   // Small debug surface for the beta harness.
   window.__genomaMap = {
@@ -3709,6 +4362,24 @@
     },
     get growthDraft() {
       return { target: growthTarget, dirty: growthDraftDirty, localUntil: growthLocalUntil };
+    },
+    get miniView() {
+      return Object.assign({}, state.mini);
+    },
+    get menuView() {
+      return Object.assign({}, state.menu_view);
+    },
+    get sentView() {
+      return sentView ? Object.assign({}, sentView) : null;
+    },
+    get notifications() {
+      return { duration: notifyServerDuration(), draft: notifyDraft };
+    },
+    get accountUI() {
+      return accountUI;
+    },
+    get marketUI() {
+      return marketUI;
     }
   };
 })();

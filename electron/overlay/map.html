@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <title>GenomaMap Overlay Map</title>
   <link rel="stylesheet" href="map.css">
+  <link rel="stylesheet" href="account-ui.css">
+  <link rel="stylesheet" href="market-ui.css">
 </head>
 <body>
   <div id="big-backdrop" class="big-backdrop" aria-hidden="true"></div>
@@ -12,6 +14,8 @@
     <div id="big-tabs" class="big-tabs">
       <button class="big-tab" data-tab="slots" type="button">СЛОТЫ</button>
       <button class="big-tab" data-tab="map" type="button">КАРТА</button>
+      <button class="big-tab" data-tab="account" type="button">АККАУНТ</button>
+      <button class="big-tab" data-tab="market" type="button">РЫНОК</button>
       <button class="big-tab" data-tab="general" type="button">ОБЩЕЕ</button>
     </div>
 
@@ -99,6 +103,91 @@
         <div id="growth-status" class="growth-status"></div>
       </div>
 
+      <div id="account-block" class="account-block" hidden>
+        <div id="account-profile" class="account-profile">
+          <div class="acct-state"><span class="acct-spinner" aria-hidden="true"></span><span class="acct-state-msg">Загрузка профиля…</span></div>
+        </div>
+        <div class="acct-section-head">
+          <span class="acct-section-title"><span class="acct-mark"></span>СКИНЫ</span>
+          <span id="account-skins-count" class="acct-section-count"></span>
+        </div>
+        <div id="account-skins" class="account-skins"></div>
+      </div>
+
+      <div id="market-block" class="market-block" hidden>
+        <div id="market-sticky" class="market-sticky">
+          <div class="market-top">
+            <span class="market-balance"><span class="market-balance-label">Баланс</span><b id="market-balance-val">Загрузка…</b></span>
+            <button id="market-refresh" class="market-refresh" type="button" title="Обновить рынок">Обновить</button>
+          </div>
+          <div id="market-status" class="market-status" hidden></div>
+          <input id="market-search" class="market-input market-search" type="search" placeholder="Поиск: дино, продавец, мутация" autocomplete="off" spellcheck="false" aria-label="Поиск по рынку">
+          <div class="market-grid2">
+            <label class="market-field"><span class="market-label">Вид</span>
+              <select id="market-species" class="market-select" aria-label="Вид динозавра"><option value="">Все виды</option></select>
+            </label>
+            <label class="market-field"><span class="market-label">Сортировка</span>
+              <select id="market-sort" class="market-select" aria-label="Сортировка">
+                <option value="deal">Выгодные сначала</option>
+                <option value="price_asc">Цена: по возрастанию</option>
+                <option value="price_desc">Цена: по убыванию</option>
+                <option value="growth_desc">Рост: по убыванию</option>
+                <option value="mut_desc">Мутаций: больше</option>
+                <option value="new">Новые сначала</option>
+                <option value="price_per_growth">Цена за 1% роста</option>
+              </select>
+            </label>
+          </div>
+          <div class="market-grid2">
+            <label class="market-field"><span class="market-label">Цена от</span>
+              <input id="market-price-min" class="market-input market-num" type="number" min="0" step="100" inputmode="numeric" placeholder="0" aria-label="Цена от">
+            </label>
+            <label class="market-field"><span class="market-label">Цена до</span>
+              <input id="market-price-max" class="market-input market-num" type="number" min="0" step="100" inputmode="numeric" placeholder="∞" aria-label="Цена до">
+            </label>
+          </div>
+          <div class="market-grid2">
+            <label class="market-field"><span class="market-label">Рост</span>
+              <select id="market-growth" class="market-select" aria-label="Минимальный рост">
+                <option value="0">Любой</option>
+                <option value="50">50%+</option>
+                <option value="75">75%+</option>
+                <option value="90">90%+</option>
+                <option value="100">100%</option>
+              </select>
+            </label>
+            <label class="market-field"><span class="market-label">Мутации</span>
+              <select id="market-mutations" class="market-select" aria-label="Минимум мутаций">
+                <option value="0">Любое</option>
+                <option value="1">1+</option>
+                <option value="2">2+</option>
+                <option value="3">3+</option>
+                <option value="4">4+</option>
+              </select>
+            </label>
+          </div>
+          <div class="market-grid2">
+            <label class="market-field"><span class="market-label">Скидка</span>
+              <select id="market-discount" class="market-select" aria-label="Минимальная скидка">
+                <option value="0">Любая</option>
+                <option value="10">от 10%</option>
+                <option value="25">от 25%</option>
+                <option value="40">от 40%</option>
+              </select>
+            </label>
+            <div class="market-toggles">
+              <button id="market-prime" class="market-toggle" type="button" aria-pressed="false" title="Только Prime">Только Prime</button>
+              <button id="market-deals" class="market-toggle" type="button" aria-pressed="false" title="Только ниже рынка">Выгодные</button>
+            </div>
+          </div>
+          <div class="market-result-row">
+            <span id="market-count" class="market-count">Найдено: 0 из 0</span>
+            <button id="market-reset" class="market-reset" type="button">Сбросить фильтры</button>
+          </div>
+        </div>
+        <div id="market-list" class="market-list"></div>
+      </div>
+
       <div id="ally-block" class="ally-block" hidden>
         <div class="ally-head">
           <span class="ally-flag">СОЮЗНИК</span>
@@ -121,6 +210,7 @@
           </div>
         </div>
         <button id="info-teleport" class="info-teleport" type="button">Телепорт к союзнику</button>
+        <button id="ally-write" class="ally-write" type="button" title="Открыть чат с союзником">Написать</button>
         <div id="info-status" class="info-status"></div>
         <div class="tbar" id="teleport-bar-wrap" hidden><span id="teleport-bar"></span></div>
       </div>
@@ -189,6 +279,25 @@
           <div id="panel" class="stats-panel"></div>
         </div>
       </div>
+
+      <section id="account-workspace" class="account-workspace" aria-label="Аккаунт">
+        <div class="acct-panel acct-combat">
+          <div class="acct-panel-head">
+            <span class="acct-panel-title"><span class="acct-mark"></span>ПОСЛЕДНИЕ БОИ</span>
+            <span id="combat-totals" class="acct-panel-sub"></span>
+            <button id="combat-refresh" class="acct-icon-btn" type="button" title="Обновить профиль и бои">Обновить</button>
+          </div>
+          <div class="combat-chips" id="combat-chips" role="group" aria-label="Фильтр боёв">
+            <button class="combat-chip active" data-combat-filter="all" type="button" aria-pressed="true">Все</button>
+            <button class="combat-chip" data-combat-filter="kill" type="button" aria-pressed="false">Убийства</button>
+            <button class="combat-chip" data-combat-filter="death" type="button" aria-pressed="false">Смерти</button>
+          </div>
+          <div id="combat-list" class="combat-list"></div>
+        </div>
+        <div class="acct-panel acct-chat">
+          <div id="chat-view" class="chat-view"></div>
+        </div>
+      </section>
     </main>
 
     <aside id="big-settings" class="big-card settings-card">
@@ -260,6 +369,15 @@
         </label>
       </div>
 
+      <div id="notify-settings" class="setting-block">
+        <div class="setting-block-title"><span class="setting-block-mark"></span>УВЕДОМЛЕНИЯ</div>
+        <label class="sub-slider">
+          <span class="sub-label">Держать на экране</span>
+          <input id="notify-duration" class="sub-range" type="range" min="5" max="120" step="1" value="30" aria-label="Длительность уведомлений чата на экране">
+          <span id="notify-duration-val" class="sub-value">30 с</span>
+        </label>
+      </div>
+
       <button id="save-dino" class="save-dino" type="button">Сохранить динозавра</button>
 
       <div id="parking" class="parking" hidden>
@@ -279,6 +397,15 @@
         <span>ВЫХОД</span><b class="set-key" id="set-close-key">[M]</b>
       </button>
       <div class="set-foot">GenomaMap · меню</div>
+    </aside>
+
+    <aside id="market-detail" class="big-card market-detail" aria-label="Выбранный лот">
+      <div class="card-head">
+        <span class="card-mark"></span>
+        <span class="card-title">ЛОТ</span>
+        <span id="market-detail-mode" class="info-mode market">ДЕТАЛИ</span>
+      </div>
+      <div id="market-detail-body" class="market-detail-body"></div>
     </aside>
   </div>
 
@@ -304,6 +431,22 @@
     </div>
   </div>
 
+  <div id="market-buy-modal" class="parking-modal market-buy-modal" hidden>
+    <div class="parking-modal-card market-buy-card" role="dialog" aria-modal="true" aria-labelledby="mb-title">
+      <div class="pm-title" id="mb-title">Купить динозавра?</div>
+      <div class="pm-text" id="mb-text"></div>
+      <div id="mb-summary" class="market-buy-summary"></div>
+      <div class="pm-actions">
+        <button id="mb-cancel" class="pm-btn ghost" type="button">Отмена</button>
+        <button id="mb-confirm" class="pm-btn primary market-mb-confirm" type="button">Подтвердить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="market-toast" class="market-toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="account-ui.js"></script>
+  <script src="market-ui.js"></script>
   <script src="map.js"></script>
 </body>
 </html>
