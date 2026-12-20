@@ -499,8 +499,9 @@ def prepare_data_dir(target: str) -> None:
 # Конфигурация
 # --------------------------------------------------------------------------- #
 
-# v8: добавлена секция heatmap (тепловая карта, включена по умолчанию).
-CONFIG_VERSION = 8
+# v9: отдельный вид меню (menu_zoom/menu_follow), аккаунт (account.selected_skin)
+# и уведомления (notifications.duration).
+CONFIG_VERSION = 9
 MAP_MIN_SIZE = 180
 MAP_MAX_SIZE = 900
 HUD_MIN_WIDTH = 160
@@ -543,6 +544,99 @@ HEATMAP_MAX_PEOPLE = 8.0
 HEATMAP_ERROR_AUTH = "Нужно войти в Steam"
 HEATMAP_ERROR_NET = "Сервер не ответил"
 HEATMAP_ERROR_UNAVAILABLE = "Тепловая карта недоступна"
+
+# --- аккаунт / чат / уведомления / рынок (v9, task-54) --------------------- #
+ACCOUNT_REFRESH_SECONDS = 60.0
+ACCOUNT_RETRY_SECONDS = 15.0
+ACCOUNT_AUTH_BACKOFF_SECONDS = 20.0
+CHAT_POLL_SECONDS = 4.0
+CHAT_ROOM_POLL_SECONDS = 3.0
+CHAT_TEXT_MAX = 1000
+ACCOUNT_ERROR_AUTH = "Нужно войти в Steam"
+ACCOUNT_ERROR_NET = "Сервер не ответил"
+ACCOUNT_ERROR_COMBAT = "Не удалось загрузить бои"
+ACCOUNT_ERROR_CHATS = "Не удалось загрузить чаты"
+ACCOUNT_ERROR_ROOM = "Не удалось загрузить сообщения"
+CHAT_ERROR_NOT_OPEN = "Чат не открыт"
+CHAT_ERROR_EMPTY = "Пустое сообщение"
+CHAT_ERROR_NOT_FOUND = "Чат не найден"
+# Человекочитаемый статус чата для state.account.chat.str (status — сырой).
+CHAT_STATUS_RU = {
+    "open": "Переписка открыта",
+    "pending": "Ожидает подтверждения",
+    "incoming": "Входящий запрос",
+    "requested": "Ожидает подтверждения",
+    "declined": "Запрос отклонён",
+    "rejected": "Запрос отклонён",
+    "closed": "Переписка закрыта",
+    "blocked": "Заблокировано",
+}
+
+NOTIFY_MIN_DURATION = 5
+NOTIFY_MAX_DURATION = 120
+NOTIFY_DEFAULT_DURATION = 30
+NOTIFY_MAX_ITEMS = 8
+
+MARKET_REFRESH_SECONDS = 60.0
+MARKET_RETRY_SECONDS = 15.0
+MARKET_MIN_FORCE_SECONDS = 3.0
+MARKET_BUY_DONE_MESSAGE = "Куплено! Динозавр уже в слотах"
+MARKET_ERROR_BUY = "Покупка недоступна"
+MARKET_ERROR_NOT_FOUND = "Лот не найден"
+MARKET_ERROR_BAD_ID = "Некорректный лот"
+MARKET_ERROR_BUY_FAILED = "Не удалось купить"
+
+
+def _normalize_notify_duration(value: object) -> int:
+    """Длительность показа уведомлений: целые секунды 5..120, дефолт 30."""
+    if value is None or isinstance(value, bool):
+        number = float(NOTIFY_DEFAULT_DURATION)
+    else:
+        try:
+            number = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            number = float(NOTIFY_DEFAULT_DURATION)
+    if not math.isfinite(number):
+        number = float(NOTIFY_DEFAULT_DURATION)
+    return max(NOTIFY_MIN_DURATION, min(NOTIFY_MAX_DURATION,
+                                         int(round(number))))
+
+
+def _chat_status_text(status: object, incoming: bool = False) -> str:
+    """status из API -> строка для показа (chat.str); fallback — сырой статус."""
+    key = str(status or "").strip().lower()
+    if key in CHAT_STATUS_RU:
+        return CHAT_STATUS_RU[key]
+    if incoming:
+        return "Входящий запрос"
+    return key
+
+
+def _api_error_text(exc: BaseException) -> str:
+    """Текст ошибки API: error/message из JSON-тела (verbatim), иначе коротко."""
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+        except Exception:
+            raw = ""
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            err = data.get("error") or data.get("message")
+            if err:
+                return str(err)
+        text = raw.strip()
+        if text and len(text) <= 160 and "<" not in text:
+            return text
+        return f"HTTP {int(exc.code)}"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return ACCOUNT_ERROR_NET
+    if isinstance(exc, urllib.error.URLError):
+        return ACCOUNT_ERROR_NET
+    text = str(exc).strip()
+    return text or ACCOUNT_ERROR_NET
 
 
 def normalize_genoma_base(value: object) -> str:
@@ -603,6 +697,13 @@ DEFAULTS: dict = {
     },
     "zoom": 1.0,
     "follow": True,
+    # отдельный вид большой карты (меню): не копирует вид миникарты
+    "menu_zoom": 1.0,
+    "menu_follow": True,
+    # аккаунт: только сохранённый выбор скина (без apply/3D)
+    "account": {"selected_skin": None},
+    # уведомления чата: сколько секунд держать на экране (5..120)
+    "notifications": {"duration": NOTIFY_DEFAULT_DURATION},
     "ui": {
         "game_only": False,
         "disable_minimap": False,
@@ -768,6 +869,30 @@ def _migrate_config(raw: dict) -> dict:
         ZOOM_MAX, _as_float(raw.get("zoom"), 1.0)))
     data["follow"] = bool(raw.get("follow", True))
 
+    # --- отдельный вид меню (v9): своя камера, не зависит от миникарты ---
+    data["menu_zoom"] = max(ZOOM_MIN, min(
+        ZOOM_MAX, _as_float(raw.get("menu_zoom"), 1.0)))
+    data["menu_follow"] = bool(raw.get("menu_follow", True))
+
+    # --- аккаунт (v9): выбранный скин только сохраняется, без apply ---
+    raw_account = raw.get("account")
+    if not isinstance(raw_account, dict):
+        raw_account = {}
+    selected_skin = raw_account.get("selected_skin")
+    if not isinstance(selected_skin, str) or not selected_skin.strip():
+        selected_skin = None
+    else:
+        selected_skin = selected_skin.strip()
+    data["account"] = {"selected_skin": selected_skin}
+
+    # --- уведомления (v9): длительность показа 5..120 секунд ---
+    raw_notify = raw.get("notifications")
+    if not isinstance(raw_notify, dict):
+        raw_notify = {}
+    data["notifications"] = {
+        "duration": _normalize_notify_duration(raw_notify.get("duration")),
+    }
+
     # --- ui (полоса статов под картой) ---
     raw_ui = raw.get("ui")
     if not isinstance(raw_ui, dict):
@@ -905,6 +1030,21 @@ def _fallback_config(raw: object) -> dict:
                 base_url = str(live.get("base_url") or "")
                 if base_url.startswith(("http://", "https://")):
                     data["live"]["base_url"] = normalize_genoma_base(base_url)
+            # v9: отдельный вид меню, выбранный скин и длительность уведомлений
+            if raw.get("menu_zoom") is not None:
+                data["menu_zoom"] = max(ZOOM_MIN, min(
+                    ZOOM_MAX, _as_float(raw.get("menu_zoom"), 1.0)))
+            if raw.get("menu_follow") is not None:
+                data["menu_follow"] = bool(raw.get("menu_follow"))
+            account = raw.get("account")
+            if isinstance(account, dict):
+                selected = account.get("selected_skin")
+                if isinstance(selected, str) and selected.strip():
+                    data["account"]["selected_skin"] = selected.strip()
+            notify = raw.get("notifications")
+            if isinstance(notify, dict) and notify.get("duration") is not None:
+                data["notifications"]["duration"] = _normalize_notify_duration(
+                    notify.get("duration"))
     except Exception:
         pass
     data["config_version"] = CONFIG_VERSION
@@ -1165,6 +1305,12 @@ class MinimapBackend:
                                  _as_float(self.cfg.data.get("zoom"), 1.0) or 1.0))
         self.pan: Optional[Tuple[float, float]] = None
         self.follow = bool(self.cfg.data.get("follow", True))
+        # Отдельный вид меню (большой карты): своя камера, не копирует миникарту.
+        self.menu_zoom = max(1.0, min(
+            self.MAX_ZOOM,
+            _as_float(self.cfg.data.get("menu_zoom"), 1.0) or 1.0))
+        self.menu_pan: Optional[Tuple[float, float]] = None
+        self.menu_follow = bool(self.cfg.data.get("menu_follow", self.follow))
         self.self_frac: Optional[Tuple[float, float]] = None
         self._self_info: dict = {}
         self.friends: List[dict] = []
@@ -1318,6 +1464,68 @@ class MinimapBackend:
         # F9 view mode: drag/wheel даёт до ~60 событий/с — config пишем лениво
         self._view_dirty = False
         self._view_saved_at = 0.0
+
+        # ---- аккаунт / бои / скины / чат / уведомления (task-54) ---------- #
+        # _account_lock защищает account/chat/chats; вложенный порядок:
+        # _account_lock -> _notif_lock (обратного порядка нет).
+        self._account_lock = threading.RLock()
+        self._account_profile: Optional[dict] = None
+        self._account_combat: dict = self._empty_combat()
+        self._account_skins: List[dict] = []
+        self._account_error = ""
+        self._account_loading = False
+        self._account_logged_error: Optional[str] = None
+        raw_account = self.cfg.data.get("account")
+        selected = raw_account.get("selected_skin") \
+            if isinstance(raw_account, dict) else None
+        self._selected_skin: Optional[str] = str(selected).strip() \
+            if isinstance(selected, str) and selected.strip() else None
+        self._chats_items: List[dict] = []
+        self._chats_loading = False
+        self._chats_error = ""
+        self._chat: dict = self._new_chat_state()
+        self._chat_seen_ids: set = set()
+        self._chat_gen = 0
+        self._chat_deciding = False
+        self._chat_error_kind = ""
+        self._chat_loaded = False      # первичная история комнаты получена
+        self._account_fetch_seq = 0
+        self._account_running_seq = 0
+        self._chats_fetch_seq = 0
+        self._chats_running_seq = 0
+        self._room_fetch_seq = 0
+        self._room_running_seq = 0
+        self._acct_account_next = 0.0
+        self._acct_chats_next = 0.0
+        self._acct_room_next = 0.0
+        self._chat_io_lock = threading.Lock()       # GET/POST комнаты
+        self._chats_io_lock = threading.Lock()      # GET списка чатов
+        self._account_service_at = 0.0
+        self._chats_last_error_logged: Optional[str] = None
+
+        self._notif_lock = threading.RLock()
+        self._notif_items: List[dict] = []
+        self._notif_ids: set = set()
+        self._notif_keys: set = set()   # канонические chat-<id>-<at> (list+room)
+        self._chat_seen_fp: Optional[dict] = None  # None = baseline не снят
+
+        # ---- рынок: отдельный файл market_state.json --------------------- #
+        self._market_path = os.path.join(base_dir, "market_state.json")
+        self._market_lock = threading.RLock()
+        self._market = self._default_market_state(loading=True)
+        self._market_gen = 0
+        self._market_req_seq = 0
+        self._market_applied_seq = 0
+        self._market_next_at = 0.0
+        self._market_last_start = 0.0
+        self._market_inflight = False   # воркер fetch реально запущен
+        self._market_worker_seq = 0
+        self._market_service_at = 0.0
+        self._market_logged_error: Optional[str] = None
+        try:
+            self._write_market_state()
+        except Exception as exc:
+            self._dbg(f"market: initial write failed: {exc}")
 
         # Tk-root — только таймеры/event loop, всегда withdrawn
         self.root = tk.Tk()
@@ -1678,15 +1886,34 @@ class MinimapBackend:
 
     # -- вид карты (доли) --------------------------------------------------- #
 
-    def _view(self) -> Tuple[float, float, float]:
-        """Видимая область карты в долях: (left, top, zoom)."""
-        z = max(1.0, min(self.MAX_ZOOM, float(self.zoom)))
+    def _target_menu(self, menu: Optional[bool] = None) -> bool:
+        """Цель действий с видом: явный menu, иначе текущий режим меню."""
+        if menu is None:
+            return bool(getattr(self, "_big_mode", False))
+        return bool(menu)
+
+    def _view(self, menu: Optional[bool] = None) -> Tuple[float, float, float]:
+        """Видимая область карты в долях: (left, top, zoom).
+
+        menu=False (и menu=None по умолчанию) — вид миникарты (zoom/pan/follow);
+        menu=True — отдельный вид меню (menu_zoom/menu_pan/menu_follow).
+        self_frac используется для слежения в обоих видах.
+        """
+        if menu:
+            zoom = getattr(self, "menu_zoom", 1.0)
+            pan = getattr(self, "menu_pan", None)
+            follow = bool(getattr(self, "menu_follow", True))
+        else:
+            zoom = self.zoom
+            pan = self.pan
+            follow = bool(self.follow)
+        z = max(1.0, min(self.MAX_ZOOM, float(zoom)))
         if z <= 1.0:
             return 0.0, 0.0, 1.0
         span = 1.0 / z
-        if self.pan is not None:
-            left, top = self.pan
-        elif self.self_frac and self.follow:
+        if pan is not None:
+            left, top = pan
+        elif self.self_frac and follow:
             left = self.self_frac[0] - span / 2
             top = self.self_frac[1] - span / 2
         else:
@@ -3590,7 +3817,8 @@ class MinimapBackend:
         return (self._map_visible, self._hud_visible) != previous
 
     def _write_overlay_state(self) -> None:
-        left, top, zoom = self._view()
+        left, top, zoom = self._view(False)
+        menu_left, menu_top, menu_zoom = self._view(True)
         map_x, map_y = self._map_pos()
         hud_x, hud_y = self._hud_pos()
         hud = self._hud_cfg()
@@ -3621,6 +3849,11 @@ class MinimapBackend:
                 "edit": bool(self._edit_mode),
                 "big_map": bool(self._big_mode),
                 "follow": bool(self.follow),
+                # отдельный вид меню (big_map): не влияет на поля миникарты выше
+                "menu_left": round(menu_left, 6),
+                "menu_top": round(menu_top, 6),
+                "menu_zoom": round(menu_zoom, 4),
+                "menu_follow": bool(self.menu_follow),
                 "hotkeys": {
                     "follow": str(hotkeys.get("follow") or ""),
                     "zoom_in": str(hotkeys.get("zoom_in") or ""),
@@ -3679,6 +3912,10 @@ class MinimapBackend:
             "teleport_hotkey": str(hotkeys.get("accept_teleport") or ""),
             "teleport_request": self._teleport_request_state(),
             "teleport_action": self._teleport_action_state(),
+            # аккаунт/бои/скины/чат (task-54), уведомления и сводка рынка
+            "account": self._account_state(),
+            "notifications": self._notifications_state(),
+            "market": self._market_summary(),
         }
         _write_json_atomic(self.paths["overlay"], payload)
 
@@ -4091,6 +4328,10 @@ class MinimapBackend:
         if not isinstance(args, dict):
             args = {}
         ui = self.ui
+        # menu: None — цель определяется по big_mode; True/False — явно.
+        menu_arg: Optional[bool] = None
+        if args.get("menu") is not None:
+            menu_arg = bool(args.get("menu"))
         try:
             if name == "toggle_map":
                 self._toggle_map_from_launcher()
@@ -4116,17 +4357,24 @@ class MinimapBackend:
                 self.quit()
                 return
             elif name == "set_view":
-                # F9 view mode из оверлея: полный (left, top, zoom) — истина
+                # F9/меню из оверлея: полный (left, top, zoom) — истина для
+                # выбранного вида (menu явно; иначе big_mode).
+                view_menu = self._target_menu(menu_arg)
                 self.set_view(_as_float(args.get("left"), 0.0),
                               _as_float(args.get("top"), 0.0),
-                              _as_float(args.get("zoom"), self.zoom))
+                              _as_float(args.get("zoom"),
+                                        self.menu_zoom if view_menu
+                                        else self.zoom),
+                              menu=view_menu)
             elif name == "pan_map":
                 self.pan_map(_as_float(args.get("dx"), 0.0),
-                             _as_float(args.get("dy"), 0.0))
+                             _as_float(args.get("dy"), 0.0),
+                             menu=menu_arg)
             elif name == "zoom_map":
                 self.zoom_map(_as_float(args.get("delta"), 0.0),
                               _opt_float(args.get("sx")),
-                              _opt_float(args.get("sy")))
+                              _opt_float(args.get("sy")),
+                              menu=menu_arg)
             elif name == "select_friend":
                 self.select_friend(str(args.get("steamId")
                                        or args.get("steam_id") or ""))
@@ -4166,11 +4414,11 @@ class MinimapBackend:
                     # меню уже закрыто, но «Паркинг» мог остаться включённым
                     self._reset_parked_on_menu_close()
             elif name == "toggle_follow":
-                self.toggle_follow()
+                self.toggle_follow(menu=menu_arg)
             elif name == "zoom_in":
-                self.zoom_by(+1.0)
+                self.zoom_by(+1.0, menu=menu_arg)
             elif name == "zoom_out":
-                self.zoom_by(-1.0)
+                self.zoom_by(-1.0, menu=menu_arg)
             elif name == "set_game_only":
                 ui["game_only"] = bool(args.get("value"))
                 self._apply_ui()
@@ -4289,6 +4537,31 @@ class MinimapBackend:
                     if user_agent:
                         live["ua"] = user_agent
                     self._apply_cookie(cookie)
+            elif name == "refresh_account":
+                self.refresh_account()
+            elif name == "account_chat_open":
+                open_chat_id = args.get("chatId")
+                if open_chat_id is None:
+                    open_chat_id = args.get("chat_id")
+                if open_chat_id is None:
+                    open_chat_id = args.get("id")
+                self.open_chat(
+                    steam_id=args.get("steamId") or args.get("steam_id") or "",
+                    chat_id=open_chat_id)
+            elif name == "account_chat_close":
+                self.close_chat()
+            elif name == "account_chat_send":
+                self.send_chat(args.get("text"))
+            elif name == "account_chat_decide":
+                self.decide_chat(bool(args.get("accept")))
+            elif name == "account_select_skin":
+                self.select_skin(args.get("id"))
+            elif name == "set_notification_duration":
+                self.set_notification_duration(args.get("value"))
+            elif name == "market_refresh":
+                self.refresh_market(force=True, reset_buying=True)
+            elif name == "market_buy":
+                self.buy_market(args.get("id"))
             else:
                 self._dbg(f"unknown command: {name}")
         except Exception as exc:
@@ -4483,25 +4756,40 @@ class MinimapBackend:
         self.render()
         self._write_launcher_state()
 
-    def zoom_by(self, direction: float) -> None:
+    def zoom_by(self, direction: float, menu: Optional[bool] = None) -> None:
+        """Зум +/-: в меню (big_mode) — menu_zoom, иначе zoom миникарты."""
+        menu = self._target_menu(menu)
         factor = self.ZOOM_STEP if direction > 0 else 1.0 / self.ZOOM_STEP
-        new = max(1.0, min(self.MAX_ZOOM, self.zoom * factor))
-        if abs(new - self.zoom) < 1e-6:
-            return
-        self.zoom = new
-        self.pan = None
-        self.cfg.data["zoom"] = new
+        if menu:
+            new = max(1.0, min(self.MAX_ZOOM, self.menu_zoom * factor))
+            if abs(new - self.menu_zoom) < 1e-6:
+                return
+            self.menu_zoom = new
+            self.menu_pan = None
+            self.cfg.data["menu_zoom"] = new
+        else:
+            new = max(1.0, min(self.MAX_ZOOM, self.zoom * factor))
+            if abs(new - self.zoom) < 1e-6:
+                return
+            self.zoom = new
+            self.pan = None
+            self.cfg.data["zoom"] = new
         self.cfg.save()
         self.render()
 
-    def pan_map(self, dx: float, dy: float) -> None:
-        """Сдвиг вида карты в пикселях экрана (F9 view mode, drag мышью)."""
+    def pan_map(self, dx: float, dy: float,
+                menu: Optional[bool] = None) -> None:
+        """Сдвиг вида карты в пикселях экрана (drag мышью).
+
+        menu=True — панорама меню; menu=False/None вне меню — миникарта/F9.
+        """
+        menu = self._target_menu(menu)
         try:
             dx = float(dx)
             dy = float(dy)
         except (TypeError, ValueError):
             return
-        left, top, z = self._view()
+        left, top, z = self._view(menu)
         if z <= 1.001 or (abs(dx) < 1e-6 and abs(dy) < 1e-6):
             return  # на весь экран панорамировать нечего
         span = 1.0 / z
@@ -4510,28 +4798,35 @@ class MinimapBackend:
         next_top = min(max(top - dy / (z * size), 0.0), 1.0 - span)
         if abs(next_left - left) < 1e-6 and abs(next_top - top) < 1e-6:
             return
-        self.pan = (next_left, next_top)
-        self.follow = False
-        self._mark_view_dirty()
+        if menu:
+            self.menu_pan = (next_left, next_top)
+            self.menu_follow = False
+        else:
+            self.pan = (next_left, next_top)
+            self.follow = False
+        self._mark_view_dirty(menu)
         self.render()
 
     def zoom_map(self, delta: float, sx: Optional[float] = None,
-                 sy: Optional[float] = None) -> None:
-        """Колесо мыши в F9 view mode; при наличии координат — зум в точку."""
+                 sy: Optional[float] = None,
+                 menu: Optional[bool] = None) -> None:
+        """Колесо мыши; при наличии координат — зум в точку.
+
+        Цель (миникарта/меню) — по menu, иначе по self._big_mode.
+        """
+        menu = self._target_menu(menu)
         try:
             delta = float(delta)
         except (TypeError, ValueError):
             return
         if abs(delta) < 1e-6:
             return
-        left, top, z = self._view()
+        left, top, z = self._view(menu)
         new_z = max(ZOOM_MIN, min(self.MAX_ZOOM, z * (self.ZOOM_STEP ** delta)))
         if abs(new_z - z) < 1e-6:
             return
-        if new_z <= 1.001:
-            self.zoom = new_z
-            self.pan = None
-        else:
+        new_pan: Optional[Tuple[float, float]] = None
+        if new_z > 1.001:
             span = 1.0 / new_z
             size = max(1, self.size)
             if sx is not None and sy is not None:
@@ -4543,18 +4838,27 @@ class MinimapBackend:
             fy = top + py / (z * size)
             next_left = min(max(fx - px / size * span, 0.0), 1.0 - span)
             next_top = min(max(fy - py / size * span, 0.0), 1.0 - span)
+            new_pan = (next_left, next_top)
+        if menu:
+            self.menu_zoom = new_z
+            self.menu_pan = new_pan
+            self.menu_follow = False
+        else:
             self.zoom = new_z
-            self.pan = (next_left, next_top)
-        self.follow = False
-        self._mark_view_dirty()
+            self.pan = new_pan
+            self.follow = False
+        self._mark_view_dirty(menu)
         self.render()
 
-    def set_view(self, left: float, top: float, zoom: float) -> None:
-        """F9 view mode: полный (left, top, zoom) от Electron — истина.
+    def set_view(self, left: float, top: float, zoom: float,
+                 menu: Optional[bool] = None) -> None:
+        """Полный (left, top, zoom) от Electron — истина для выбранного вида.
 
+        menu=True — вид меню; menu=False/None вне меню — миникарта/F9.
         Идемпотентно: одинаковый триплет не трогает config/state (Electron
         шлёт его до ~60 раз/с). Окно карты (x/y/size) не двигается.
         """
+        menu = self._target_menu(menu)
         try:
             z = max(1.0, min(self.MAX_ZOOM, float(zoom)))
             span = 1.0 / z
@@ -4562,22 +4866,33 @@ class MinimapBackend:
             top = min(max(float(top), 0.0), 1.0 - span)
         except (TypeError, ValueError):
             return
-        current_left, current_top, current_zoom = self._view()
+        current_left, current_top, current_zoom = self._view(menu)
         if (abs(z - current_zoom) < 1e-6
                 and abs(left - current_left) < 1e-6
                 and abs(top - current_top) < 1e-6):
             return
-        self.zoom = z
-        self.pan = None if z <= 1.001 else (left, top)
-        self.follow = False
-        self._mark_view_dirty()
+        new_pan = None if z <= 1.001 else (left, top)
+        if menu:
+            self.menu_zoom = z
+            self.menu_pan = new_pan
+            self.menu_follow = False
+        else:
+            self.zoom = z
+            self.pan = new_pan
+            self.follow = False
+        self._mark_view_dirty(menu)
         self.render()
 
-    def _mark_view_dirty(self) -> None:
+    def _mark_view_dirty(self, menu: Optional[bool] = None) -> None:
         """Запомнить вид и отложить сохранение config (drag/wheel ~60 Гц)."""
+        target = self._target_menu(menu)
         self._view_dirty = True
-        self.cfg.data["zoom"] = round(float(self.zoom), 6)
-        self.cfg.data["follow"] = bool(self.follow)
+        if target:
+            self.cfg.data["menu_zoom"] = round(float(self.menu_zoom), 6)
+            self.cfg.data["menu_follow"] = bool(self.menu_follow)
+        else:
+            self.cfg.data["zoom"] = round(float(self.zoom), 6)
+            self.cfg.data["follow"] = bool(self.follow)
 
     def _save_view_if_needed(self, force: bool = False) -> None:
         if not self._view_dirty:
@@ -4589,35 +4904,53 @@ class MinimapBackend:
         self._view_saved_at = now
         self.cfg.save()
 
-    def zoom_at(self, direction: float, sx: float, sy: float) -> None:
+    def zoom_at(self, direction: float, sx: float, sy: float,
+                menu: Optional[bool] = None) -> None:
         """Зум в точку под курсором: она остаётся на месте."""
-        left, top, z = self._view()
+        menu = self._target_menu(menu)
+        left, top, z = self._view(menu)
         factor = self.ZOOM_STEP if direction > 0 else 1.0 / self.ZOOM_STEP
         new_z = max(1.0, min(self.MAX_ZOOM, z * factor))
         if abs(new_z - z) < 1e-6:
             return
-        sx = min(max(sx, 0.0), float(self.size))
-        sy = min(max(sy, 0.0), float(self.size))
-        self.zoom = new_z
-        self.cfg.data["zoom"] = new_z
-        if new_z <= 1.001:
-            self.pan = None
-        else:
+        size = max(1, int(self.size))
+        sx = min(max(sx, 0.0), float(size))
+        sy = min(max(sy, 0.0), float(size))
+        new_pan: Optional[Tuple[float, float]] = None
+        if new_z > 1.001:
             span = 1.0 / new_z
-            fx = left + sx / (z * self.size)
-            fy = top + sy / (z * self.size)
-            left = min(max(fx - sx / self.size * span, 0.0), 1.0 - span)
-            top = min(max(fy - sy / self.size * span, 0.0), 1.0 - span)
-            self.pan = (left, top)
+            fx = left + sx / (z * size)
+            fy = top + sy / (z * size)
+            nl = min(max(fx - sx / size * span, 0.0), 1.0 - span)
+            nt = min(max(fy - sy / size * span, 0.0), 1.0 - span)
+            new_pan = (nl, nt)
+        if menu:
+            self.menu_zoom = new_z
+            self.menu_pan = new_pan
+            self.cfg.data["menu_zoom"] = new_z
+            self.cfg.data["menu_follow"] = bool(self.menu_follow)
+        else:
+            self.zoom = new_z
+            self.pan = new_pan
+            self.cfg.data["zoom"] = new_z
         self.cfg.save()
         self.render()
 
-    def toggle_follow(self) -> None:
-        self.follow = not self.follow
-        self.pan = None
-        self.cfg.data["follow"] = self.follow
+    def toggle_follow(self, menu: Optional[bool] = None) -> None:
+        """Слежение за собой: в меню — menu_follow, иначе follow миникарты."""
+        menu = self._target_menu(menu)
+        if menu:
+            self.menu_follow = not self.menu_follow
+            self.menu_pan = None
+            self.cfg.data["menu_follow"] = self.menu_follow
+            on = self.menu_follow
+        else:
+            self.follow = not self.follow
+            self.pan = None
+            self.cfg.data["follow"] = self.follow
+            on = self.follow
         self.cfg.save()
-        self._notice("Слежение за собой: " + ("вкл" if self.follow else "выкл"), 2)
+        self._notice("Слежение за собой: " + ("вкл" if on else "выкл"), 2)
         self.render()
 
     def toggle_big_map(self) -> None:
@@ -4875,6 +5208,9 @@ class MinimapBackend:
         # тепловая карта не зависит от map_started/меню: тянем сразу, как
         # только есть cookie (при включённой настройке)
         self._service_heatmap(force=True)
+        # аккаунт/чаты и рынок: первый fetch сразу после логина/старта
+        self._service_account(force_profile=True, force_chats=True)
+        self._service_market(force=True)
 
     def _spawn_live_threads(self, live: dict, generation: int) -> None:
         """Запустить недостающие live/vitals-потоки (флаги против дублей)."""
@@ -4910,9 +5246,14 @@ class MinimapBackend:
             self._live_stop.set()
         except Exception:
             pass
+        # старые воркеры (аккаунт/чаты/рынок) должны увидеть смену поколения
+        self._live_gen += 1
         # другой cookie/сервер: старые cells тепловой карты невалидны, а
         # in-flight ответ должен быть отброшен
         self._reset_heatmap_state()
+        # другой аккаунт: кэш профиля/чатов/уведомлений и рынка невалиден
+        self._reset_account_state()
+        self._reset_market_state()
         # новый cookie может быть другим аккаунтом: сбрасываем кэш скоупа
         self._kf_thread_running = False
         with self._kf_lock:
@@ -5547,6 +5888,1982 @@ class MinimapBackend:
                 if len(kept) != len(self._kills):
                     self._kills = kept[:200]
 
+    # ====================================================================== #
+    # Аккаунт / бои / скины / чат / уведомления (task-54)
+    # ====================================================================== #
+
+    @staticmethod
+    def _empty_combat() -> dict:
+        return {"items": [], "totals": {"kills": 0, "deaths": 0},
+                "more": False, "error": ""}
+
+    @staticmethod
+    def _new_chat_state() -> dict:
+        return {"open": False, "id": None, "person": None, "status": "",
+                "str": "", "incoming": False, "messages": [], "last": 0,
+                "loading": False, "error": "", "sending": False}
+
+    def _render_safe(self) -> None:
+        """render() из фонового потока: ошибка записи не должна ронять поток."""
+        try:
+            self.render()
+        except Exception as exc:
+            self._dbg(f"render: {exc}")
+
+    def _reset_account_state(self) -> None:
+        """Смена cookie/сервера: забыть профиль, чаты, комнату и уведомления.
+
+        Выбранный скин (account.selected_skin) — пользовательская настройка,
+        она остаётся. Старые воркеры отбрасываются по generation/seq.
+        """
+        with self._account_lock:
+            self._chat_gen += 1
+            self._account_profile = None
+            self._account_combat = self._empty_combat()
+            self._account_skins = []
+            self._account_error = ""
+            self._account_loading = False
+            self._account_logged_error = None
+            self._account_running_seq = 0
+            self._chats_items = []
+            self._chats_loading = False
+            self._chats_error = ""
+            self._chats_running_seq = 0
+            self._chats_last_error_logged = None
+            self._chat = self._new_chat_state()
+            self._chat_seen_ids = set()
+            self._chat_deciding = False
+            self._chat_error_kind = ""
+            self._chat_loaded = False
+            self._acct_room_running = False
+            self._room_running_seq = 0
+            self._acct_account_next = 0.0
+            self._acct_chats_next = 0.0
+            self._acct_room_next = 0.0
+            with self._notif_lock:
+                self._notif_items = []
+                self._notif_ids = set()
+                self._notif_keys = set()
+                self._chat_seen_fp = None
+
+    # -- настройки уведомлений ---------------------------------------------- #
+
+    def _notify_cfg(self) -> dict:
+        cfg = self.cfg.data.get("notifications")
+        if not isinstance(cfg, dict):
+            cfg = {}
+            self.cfg.data["notifications"] = cfg
+        cfg["duration"] = _normalize_notify_duration(cfg.get("duration"))
+        return cfg
+
+    def _notify_duration(self) -> int:
+        return int(self._notify_cfg().get("duration") or NOTIFY_DEFAULT_DURATION)
+
+    def set_notification_duration(self, value: object) -> int:
+        """Команда set_notification_duration {value}: 5..120 с, сохранить в config.
+
+        Уже показанные уведомления получают новый ttlMs (от того же createdAt),
+        поэтому настройка применяется и к ним; истёкшие сразу убираются.
+        """
+        duration = _normalize_notify_duration(value)
+        self._notify_cfg()["duration"] = duration
+        self.cfg.save()
+        now_ms = int(time.time() * 1000)
+        ttl = duration * 1000
+        with self._notif_lock:
+            for item in self._notif_items:
+                item["ttlMs"] = ttl
+            self._prune_notifications_locked(now_ms)
+        self._dbg(f"notifications: duration={duration}s")
+        self.render()
+        return duration
+
+    # -- снимки состояния для overlay_state --------------------------------- #
+
+    def _account_state(self) -> dict:
+        with self._account_lock:
+            profile = dict(self._account_profile) \
+                if isinstance(self._account_profile, dict) else None
+            combat_raw = self._account_combat or {}
+            combat = {
+                "items": [dict(it) for it in (combat_raw.get("items") or [])],
+                "totals": dict(combat_raw.get("totals")
+                               or {"kills": 0, "deaths": 0}),
+                "more": bool(combat_raw.get("more")),
+                "error": str(combat_raw.get("error") or ""),
+            }
+            skins = [dict(s) for s in self._account_skins]
+            chats = {
+                "loading": bool(self._chats_loading),
+                "error": str(self._chats_error or ""),
+                "items": [dict(c) for c in self._chats_items],
+            }
+            chat = dict(self._chat)
+            chat["messages"] = [dict(m) for m in (self._chat.get("messages") or [])]
+            if isinstance(chat.get("person"), dict):
+                chat["person"] = dict(chat["person"])
+            return {
+                "profile": profile,
+                "combat": combat,
+                "skins": skins,
+                "selected_skin": self._selected_skin,
+                "chats": chats,
+                "chat": chat,
+                # дополнительно к контракту: состояние загрузки/ошибка refresh
+                "loading": bool(self._account_loading),
+                "error": str(self._account_error or ""),
+            }
+
+    def _notifications_state(self) -> dict:
+        duration = self._notify_duration()
+        with self._notif_lock:
+            items = [dict(it) for it in self._notif_items]
+        return {"duration": duration, "items": items}
+
+    # -- нормализация данных Genoma ----------------------------------------- #
+
+    @staticmethod
+    def _norm_person(raw: object) -> dict:
+        data = raw if isinstance(raw, dict) else {}
+        return {
+            "steamId": str(data.get("steamId") or data.get("steam_id") or ""),
+            "personaName": str(data.get("personaName") or "Игрок"),
+            "avatar": str(data.get("avatar") or ""),
+        }
+
+    def _norm_chat_item(self, raw: object) -> Optional[dict]:
+        if not isinstance(raw, dict):
+            return None
+        chat_id = _opt_number(raw.get("id"))
+        if chat_id is None:
+            return None
+        last_raw = raw.get("last")
+        last: Optional[dict] = None
+        if isinstance(last_raw, dict):
+            last = {
+                "text": str(last_raw.get("text") or ""),
+                "fromMe": bool(last_raw.get("fromMe")),
+                "at": _as_int(last_raw.get("at"), 0),
+            }
+            if str(last_raw.get("image") or "").strip():
+                last["image"] = str(last_raw.get("image"))
+        return {
+            "id": int(chat_id),
+            "status": str(raw.get("status") or ""),
+            "incoming": bool(raw.get("incoming")),
+            "person": self._norm_person(raw.get("person")),
+            "last": last,
+            "unread": max(0, _as_int(raw.get("unread"), 0)),
+            "lastAt": _as_int(raw.get("lastAt"), 0),
+        }
+
+    @staticmethod
+    def _norm_message(raw: object) -> Optional[dict]:
+        if not isinstance(raw, dict):
+            return None
+        mid = _opt_number(raw.get("id"))
+        if mid is None:
+            return None
+        item: dict = {
+            "id": int(mid),
+            "text": str(raw.get("text") or ""),
+            "fromMe": bool(raw.get("fromMe")),
+            "at": _as_int(raw.get("at"), 0),
+        }
+        if str(raw.get("image") or "").strip():
+            item["image"] = str(raw.get("image"))
+        return item
+
+    def _norm_fighter(self, raw: object) -> dict:
+        data = raw if isinstance(raw, dict) else {}
+        hidden = bool(data.get("hidden"))
+        name = str(data.get("name") or "").strip() or "—"
+        dino_raw = str(data.get("dino") or "").strip()
+        growth = self._kf_growth(data)
+        return {
+            "steamId": str(data.get("steamId") or data.get("steam_id")
+                           or "").strip(),
+            "name": name,
+            "dino": _dino_ru(dino_raw) if dino_raw else "",
+            "growth": int(growth) if growth is not None else 0,
+            "level": max(0, _as_int(data.get("level"), 0)),
+            "hidden": hidden,
+        }
+
+    def _normalize_combat(self, payload: dict, fb_kills: Optional[int],
+                          fb_deaths: Optional[int], me_id: str = "") -> dict:
+        """Сжать /api/account/combat; type — относительно владельца аккаунта.
+
+        Сырой API помечает 'kill' и убийства, и смерти (где victim — я),
+        поэтому type вычисляем сами: victim == я -> 'death' (в т.ч. суицид),
+        killer == я -> 'kill', иначе — сырой type (death/kill).
+        """
+        owner = str(me_id or payload.get("me") or "").strip()
+        items: List[dict] = []
+        raw_items = payload.get("items")
+        if isinstance(raw_items, list):
+            for raw in raw_items:
+                if not isinstance(raw, dict):
+                    continue
+                item_id = _opt_number(raw.get("id"))
+                if item_id is None:
+                    continue
+                raw_type = str(raw.get("type") or "").lower()
+                killer_id = str((raw.get("killer") or {}).get("steamId")
+                                or "") if isinstance(raw.get("killer"), dict) \
+                    else ""
+                victim_id = str((raw.get("victim") or {}).get("steamId")
+                                or "") if isinstance(raw.get("victim"), dict) \
+                    else ""
+                if owner and victim_id == owner:
+                    kind = "death"
+                elif owner and killer_id == owner:
+                    kind = "kill"
+                else:
+                    kind = "death" if raw_type == "death" else "kill"
+                items.append({
+                    "id": int(item_id),
+                    "ts": _as_int(raw.get("ts"), 0),
+                    "type": kind,
+                    "killer": self._norm_fighter(raw.get("killer")),
+                    "victim": self._norm_fighter(raw.get("victim")),
+                })
+        items.sort(key=lambda it: (it["ts"], it["id"]), reverse=True)
+        raw_totals = payload.get("totals")
+        if not isinstance(raw_totals, dict):
+            raw_totals = {}
+        kills = _opt_number(raw_totals.get("kills"))
+        deaths = _opt_number(raw_totals.get("deaths"))
+        if kills is None:
+            kills = fb_kills
+        if deaths is None:
+            deaths = fb_deaths
+        return {
+            "items": items,
+            "totals": {"kills": int(kills) if kills is not None else 0,
+                       "deaths": int(deaths) if deaths is not None else 0},
+            "more": bool(payload.get("more")),
+            "error": "",
+        }
+
+    @staticmethod
+    def _compose_profile(me: object, overview: object) -> Optional[dict]:
+        me_d = me if isinstance(me, dict) else {}
+        ov = overview if isinstance(overview, dict) else {}
+        if not me_d and not ov:
+            return None
+        steam_id = str(ov.get("steamId") or me_d.get("steamId") or "").strip()
+        persona = str(ov.get("personaName") or me_d.get("personaName")
+                      or "").strip()
+        avatar = str(ov.get("avatar") or me_d.get("avatar")
+                     or me_d.get("avatarCustom") or me_d.get("avatarSteam")
+                     or "").strip()
+        nick_raw = ov.get("nickColor")
+        if nick_raw is None:
+            nick_raw = me_d.get("nickColor")
+        nick = str(nick_raw).strip() if isinstance(nick_raw, str) else ""
+        stats = ov.get("stats") if isinstance(ov.get("stats"), dict) else {}
+        kills = _opt_number(stats.get("kills"))
+        deaths = _opt_number(stats.get("deaths"))
+        playtime = _opt_number(stats.get("playtimeSeconds"))
+        claws = _opt_number(ov.get("claws"))
+        kills_i = int(kills) if kills is not None else None
+        deaths_i = int(deaths) if deaths is not None else None
+        kd: Optional[float] = None
+        if kills_i is not None and deaths_i not in (None, 0):
+            kd = round(kills_i / float(deaths_i), 2)
+        return {
+            "steamId": steam_id,
+            "personaName": persona or "Игрок",
+            "avatar": avatar,
+            "nickColor": nick or None,
+            "kills": kills_i,
+            "deaths": deaths_i,
+            "kd": kd,
+            "playtimeSeconds": int(playtime) if playtime is not None else None,
+            "claws": int(claws) if claws is not None else None,
+        }
+
+    @staticmethod
+    def _hex_list(value: object) -> List[str]:
+        if not isinstance(value, list):
+            return []
+        return [str(c).strip() for c in value
+                if isinstance(c, str) and c.strip()]
+
+    def _normalize_skins_catalog(self, payload: dict) -> List[dict]:
+        out: List[dict] = []
+        raw_skins = payload.get("skins")
+        if not isinstance(raw_skins, list):
+            raw_skins = payload.get("items") if isinstance(
+                payload.get("items"), list) else []
+        for raw in raw_skins:
+            if not isinstance(raw, dict):
+                continue
+            sid = str(raw.get("id") or "").strip()
+            if not sid:
+                continue
+            out.append({
+                "id": sid,
+                "name": str(raw.get("name") or raw.get("title") or sid),
+                "rarity": str(raw.get("rarity") or "common"),
+                "swatch": self._hex_list(raw.get("swatch")),
+                "from": str(raw.get("from") or "catalog"),
+                "usesLeft": max(0, _as_int(raw.get("usesLeft"), 0)),
+                "usesTotal": max(0, _as_int(raw.get("usesTotal"), 0)),
+                "source": "catalog",
+            })
+        return out
+
+    def _normalize_skins_sub(self, payload: dict) -> List[dict]:
+        """Только реально принадлежащие игроку сабскины (mine === True)."""
+        out: List[dict] = []
+        raw_options = payload.get("options")
+        if not isinstance(raw_options, list):
+            raw_options = []
+        for raw in raw_options:
+            if not isinstance(raw, dict) or raw.get("mine") is not True:
+                continue
+            sid = str(raw.get("id") or "").strip()
+            if not sid:
+                continue
+            colors = self._hex_list(raw.get("colors"))
+            swatch = self._hex_list(raw.get("swatch")) or colors
+            item: dict = {
+                "id": sid,
+                "name": str(raw.get("name") or sid),
+                "rarity": str(raw.get("rarity") or "common"),
+                "swatch": swatch,
+                "from": "subskin",
+                "source": "subskin",
+                "mine": True,
+                "chosen": bool(raw.get("chosen")),
+                "dino": str(raw.get("dino") or ""),
+            }
+            if colors:
+                item["colors"] = colors
+            out.append(item)
+        return out
+
+    # -- уведомления: добавление/прунинг ------------------------------------ #
+
+    def _prune_notifications_locked(self, now_ms: Optional[int] = None) -> None:
+        """Удалить истёкшие (createdAt + ttlMs < now). Вызывать под _notif_lock."""
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+        kept = [it for it in self._notif_items
+                if int(it.get("createdAt") or 0) + int(it.get("ttlMs") or 0)
+                >= int(now_ms)]
+        if len(kept) != len(self._notif_items):
+            self._notif_items = kept
+
+    def _add_notification_locked(self, chat_id: int, at: int,
+                                 msg_id: Optional[int], person: object,
+                                 text: str, image: str = "",
+                                 duration: Optional[int] = None,
+                                 now_ms: Optional[int] = None
+                                 ) -> Optional[dict]:
+        """Добавить уведомление о входящем сообщении (вызывать под _notif_lock).
+
+        id: из списка чатов — chat-<chatId>-<last.at>; из комнаты —
+        chat-<chatId>-<msg.id>. Дедупликация двойная: по id и по каноническому
+        ключу chat-<chatId>-<at>, общему для обоих источников (одно и то же
+        сообщение не всплывёт дважды). Список — newest first, максимум 8.
+        """
+        now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        if duration is None:
+            duration = self._notify_duration()
+        ttl_ms = int(duration) * 1000
+        canonical = "chat-%d-%d" % (int(chat_id), int(at or 0))
+        if canonical in self._notif_keys:
+            return None
+        if msg_id is not None:
+            nid = "chat-%d-%s" % (int(chat_id), msg_id)
+        else:
+            nid = canonical
+        if nid in self._notif_ids:
+            return None
+        p = self._norm_person(person)
+        shown = str(text or "").strip() or "Фото"
+        item = {
+            "id": nid,
+            "type": "chat",
+            "title": p["personaName"],
+            "text": shown,
+            "steamId": p["steamId"],
+            "avatar": p["avatar"],
+            "createdAt": int(now_ms),
+            "ttlMs": ttl_ms,
+        }
+        self._notif_keys.add(canonical)
+        self._notif_ids.add(nid)
+        self._notif_items.insert(0, item)
+        if len(self._notif_items) > NOTIFY_MAX_ITEMS:
+            del self._notif_items[NOTIFY_MAX_ITEMS:]
+        self._prune_notifications_locked(now_ms)
+        return item
+
+    # -- список чатов: GET /api/chats + детект новых входящих ---------------- #
+
+    def _apply_chats_payload(self, payload: dict, generation: int) -> None:
+        """Применить ответ /api/chats: список, baseline/fingerprint, уведомления."""
+        if generation != self._live_gen:
+            return
+        raw_chats = payload.get("chats")
+        if not isinstance(raw_chats, list):
+            raw_chats = []
+        items: List[dict] = []
+        for raw in raw_chats:
+            item = self._norm_chat_item(raw)
+            if item is not None:
+                items.append(item)
+        now_ms = int(time.time() * 1000)
+        duration = self._notify_duration()
+        with self._notif_lock:
+            self._prune_notifications_locked(now_ms)
+            baseline = self._chat_seen_fp
+            new_fp: dict = dict(baseline or {})
+            for chat in items:
+                last = chat.get("last")
+                fp: Optional[str] = None
+                if isinstance(last, dict):
+                    fp = "%s|%d|%s|%s|%d" % (
+                        last.get("at"), 1 if last.get("fromMe") else 0,
+                        last.get("text") or "", last.get("image") or "",
+                        int(chat.get("unread") or 0))
+                new_fp[str(chat["id"])] = fp
+                if baseline is None or fp is None:
+                    continue  # первый успешный опрос — только baseline
+                prev_fp = baseline.get(str(chat["id"]))
+                if prev_fp == fp:
+                    continue
+                if isinstance(prev_fp, str) and "|" in prev_fp:
+                    prev_identity, _, prev_unread = prev_fp.rpartition("|")
+                    new_identity, _, new_unread = fp.rpartition("|")
+                    try:
+                        if prev_identity == new_identity and \
+                                int(new_unread) < int(prev_unread):
+                            # unread уменьшился при том же last (прочитано в
+                            # другом месте) — это не новое входящее
+                            continue
+                    except ValueError:
+                        pass
+                if last.get("fromMe") is False:
+                    self._add_notification_locked(
+                        chat_id=int(chat["id"]),
+                        at=int(last.get("at") or 0), msg_id=None,
+                        person=chat.get("person") or {},
+                        text=str(last.get("text") or ""),
+                        image=str(last.get("image") or ""),
+                        duration=duration, now_ms=now_ms)
+            self._chat_seen_fp = new_fp
+        with self._account_lock:
+            if generation != self._live_gen:
+                return
+            open_id = int(self._chat.get("id") or 0) \
+                if self._chat.get("open") else 0
+            for chat in items:
+                if open_id and int(chat["id"]) == open_id:
+                    chat["unread"] = 0
+            self._chats_items = items
+            self._chats_error = ""
+            self._chats_last_error_logged = None
+
+    def _chats_failed(self, msg: str, auth: bool = False,
+                      generation: Optional[int] = None) -> None:
+        if generation is not None and generation != self._live_gen:
+            return
+        with self._account_lock:
+            if generation is not None and generation != self._live_gen:
+                return
+            self._chats_error = msg or ACCOUNT_ERROR_CHATS
+            if auth:
+                # сессия недействительна: старый список и baseline невалидны
+                self._chats_items = []
+                with self._notif_lock:
+                    self._chat_seen_fp = None
+            log_line = ""
+            if self._chats_error != self._chats_last_error_logged:
+                self._chats_last_error_logged = self._chats_error
+                log_line = f"chats: error {self._chats_error}"
+        if log_line:
+            self._dbg(log_line)
+
+    def _fetch_chats_list(self, live: dict, generation: int
+                          ) -> Tuple[bool, str, bool]:
+        """GET /api/chats. Возвращает (ok, error, auth_failed)."""
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        with self._chats_io_lock:
+            if generation != self._live_gen:
+                return False, "", False
+            try:
+                payload = self._http_json(base + "/api/chats", headers)
+            except urllib.error.HTTPError as exc:
+                msg = _api_error_text(exc)
+                auth = exc.code in (401, 403)
+                self._chats_failed(msg, auth, generation)
+                return False, msg, auth
+            except Exception as exc:
+                msg = _api_error_text(exc)
+                self._chats_failed(msg, False, generation)
+                return False, msg, False
+            if generation != self._live_gen:
+                return False, "", False
+            if not isinstance(payload, dict):
+                self._chats_failed(ACCOUNT_ERROR_CHATS, False, generation)
+                return False, ACCOUNT_ERROR_CHATS, False
+            if payload.get("ok") is False:
+                msg = str(payload.get("error") or ACCOUNT_ERROR_CHATS)
+                self._chats_failed(msg, False, generation)
+                return False, msg, False
+            self._apply_chats_payload(payload, generation)
+            return True, "", False
+
+    def _chats_worker(self, live: dict, generation: int, seq: int) -> None:
+        ok = False
+        auth = False
+        try:
+            ok, _err, auth = self._fetch_chats_list(live, generation)
+        except Exception as exc:
+            self._dbg(f"chats: worker: {exc}")
+            self._chats_failed(_api_error_text(exc), False, generation)
+        finally:
+            backoff = ACCOUNT_AUTH_BACKOFF_SECONDS if auth \
+                else CHAT_POLL_SECONDS
+            with self._account_lock:
+                if self._chats_running_seq == seq:
+                    self._chats_loading = False
+                    self._acct_chats_next = time.monotonic() + backoff
+            self._render_safe()
+
+    def _refresh_chats_direct(self, live: object) -> None:
+        """Синхронно обновить список чатов из already-running воркера."""
+        if not isinstance(live, dict):
+            return
+        if not live.get("enabled") or not str(live.get("cookie") or "").strip():
+            return
+        try:
+            self._fetch_chats_list(dict(live), self._live_gen)
+        except Exception as exc:
+            self._dbg(f"chats: direct refresh: {exc}")
+
+    # -- аккаунт: профиль + бои + скины ------------------------------------- #
+
+    def _apply_account_auth_failure_locked(self) -> None:
+        """Сессия недействительна: сбросить данные аккаунта (вызывать под lock)."""
+        self._account_profile = None
+        self._account_combat = self._empty_combat()
+        self._account_combat["error"] = ACCOUNT_ERROR_AUTH
+        self._account_skins = []
+        self._account_error = ACCOUNT_ERROR_AUTH
+        self._account_logged_error = ACCOUNT_ERROR_AUTH
+
+    def _account_refresh_worker(self, live: dict, generation: int,
+                                seq: int) -> None:
+        """GET /api/me + overview + combat + skins(catalog/subskins)."""
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        next_at = time.monotonic() + ACCOUNT_RETRY_SECONDS
+        try:
+            me: object = None
+            overview: object = None
+            profile_errs: List[str] = []
+            overview_err = ""
+            skin_errs: List[str] = []
+            auth = False
+            try:
+                me = self._http_json(base + "/api/me", headers)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    auth = True
+                profile_errs.append(_api_error_text(exc))
+            except Exception as exc:
+                profile_errs.append(_api_error_text(exc))
+            if isinstance(me, dict) and me.get("loggedIn") is False:
+                auth = True
+            if auth:
+                with self._account_lock:
+                    if generation == self._live_gen:
+                        self._apply_account_auth_failure_locked()
+                next_at = time.monotonic() + ACCOUNT_AUTH_BACKOFF_SECONDS
+                self._dbg("account: auth required")
+                return
+            try:
+                overview = self._http_json(base + "/api/account/overview",
+                                           headers)
+                if isinstance(overview, dict) and overview.get("ok") is False:
+                    overview_err = str(overview.get("error")
+                                       or "Не удалось загрузить профиль")
+                    overview = None
+            except Exception as exc:
+                overview_err = _api_error_text(exc)
+                overview = None
+            profile: Optional[dict] = None
+            try:
+                profile = self._compose_profile(me, overview)
+            except Exception:
+                profile = None
+
+            # бои
+            combat_payload: object = None
+            combat_err = ""
+            try:
+                combat_payload = self._http_json(
+                    base + "/api/account/combat?limit=60", headers)
+                if isinstance(combat_payload, dict) \
+                        and combat_payload.get("ok") is False:
+                    combat_err = str(combat_payload.get("error")
+                                     or ACCOUNT_ERROR_COMBAT)
+                    combat_payload = None
+                elif not isinstance(combat_payload, dict):
+                    combat_err = ACCOUNT_ERROR_COMBAT
+                    combat_payload = None
+            except Exception as exc:
+                combat_err = _api_error_text(exc)
+                combat_payload = None
+
+            # скины: каталог (свои) + сабскины (mine === true)
+            cat_payload: object = None
+            try:
+                cat_payload = self._http_json(base + "/api/skins/catalog",
+                                              headers)
+                if not isinstance(cat_payload, dict) \
+                        or cat_payload.get("ok") is False:
+                    skin_errs.append(str(
+                        (cat_payload.get("error") if isinstance(cat_payload, dict)
+                         else "") or "Не удалось загрузить скины"))
+                    cat_payload = None
+            except Exception as exc:
+                skin_errs.append(_api_error_text(exc))
+                cat_payload = None
+            sub_payload: object = None
+            try:
+                sub_payload = self._http_json(base + "/api/subskins", headers)
+                if not isinstance(sub_payload, dict) \
+                        or sub_payload.get("ok") is False:
+                    skin_errs.append(str(
+                        (sub_payload.get("error") if isinstance(sub_payload, dict)
+                         else "") or "Не удалось загрузить скины"))
+                    sub_payload = None
+            except Exception as exc:
+                skin_errs.append(_api_error_text(exc))
+                sub_payload = None
+            skins_catalog = self._normalize_skins_catalog(cat_payload) \
+                if isinstance(cat_payload, dict) else None
+            skins_sub = self._normalize_skins_sub(sub_payload) \
+                if isinstance(sub_payload, dict) else None
+
+            now_mono = time.monotonic()
+            log_line = ""
+            with self._account_lock:
+                if generation != self._live_gen:
+                    return
+                if profile is not None:
+                    self._account_profile = profile
+                ov_stats = overview.get("stats") \
+                    if isinstance(overview, dict) \
+                    and isinstance(overview.get("stats"), dict) else {}
+                fb_kills = _opt_number(ov_stats.get("kills"))
+                fb_deaths = _opt_number(ov_stats.get("deaths"))
+                if isinstance(combat_payload, dict):
+                    combat = self._normalize_combat(
+                        combat_payload, fb_kills, fb_deaths,
+                        me_id=str((profile or {}).get("steamId")
+                                  or (self._account_profile or {}).get(
+                                      "steamId") or ""))
+                    combat["error"] = ""
+                else:
+                    prev = self._account_combat or {}
+                    prev_totals = prev.get("totals") \
+                        if isinstance(prev.get("totals"), dict) else {}
+                    totals = {
+                        "kills": int(fb_kills) if fb_kills is not None
+                        else _as_int(prev_totals.get("kills"), 0),
+                        "deaths": int(fb_deaths) if fb_deaths is not None
+                        else _as_int(prev_totals.get("deaths"), 0),
+                    }
+                    combat = {
+                        "items": [dict(it) for it in (prev.get("items") or [])],
+                        "totals": totals,
+                        "more": bool(prev.get("more", False)),
+                        "error": combat_err or ACCOUNT_ERROR_COMBAT,
+                    }
+                self._account_combat = combat
+                if skins_catalog is not None or skins_sub is not None:
+                    old = list(self._account_skins)
+                    new_cat = skins_catalog if skins_catalog is not None \
+                        else [s for s in old if s.get("source") == "catalog"]
+                    new_sub = skins_sub if skins_sub is not None \
+                        else [s for s in old if s.get("source") == "subskin"]
+                    self._account_skins = new_cat + new_sub
+                all_errs: List[str] = []
+                if profile is None:
+                    all_errs.extend(profile_errs
+                                    or ["Не удалось загрузить профиль"])
+                elif overview_err:
+                    # /api/me ответил, но overview упал: профиль неполный
+                    # (kills/deaths/claws = null) — показываем ошибку и
+                    # повторяем попытку раньше, чем через 60 с.
+                    all_errs.append(overview_err)
+                if combat_err:
+                    all_errs.append(combat_err)
+                all_errs.extend(skin_errs)
+                first_err = next((e for e in all_errs if e), "")
+                self._account_error = first_err
+                ok = (profile is not None and not combat_err and not skin_errs)
+                next_at = now_mono + (ACCOUNT_REFRESH_SECONDS if ok
+                                      else ACCOUNT_RETRY_SECONDS)
+                if first_err:
+                    if self._account_logged_error != first_err:
+                        self._account_logged_error = first_err
+                        log_line = f"account: error {first_err}"
+                elif self._account_logged_error is not None:
+                    self._account_logged_error = None
+                    log_line = "account: ok"
+            if log_line:
+                self._dbg(log_line)
+        except Exception as exc:
+            self._dbg(f"account: worker: {exc}")
+        finally:
+            with self._account_lock:
+                if self._account_running_seq == seq:
+                    self._account_loading = False
+                    self._acct_account_next = next_at
+            self._render_safe()
+
+    # -- сервис опроса аккаунта/чата (вызывается из tick и команд) ----------- #
+
+    def _service_account(self, force_profile: bool = False,
+                         force_chats: bool = False,
+                         force_room: bool = False) -> None:
+        """Запустить фоновые опросы, если пора: аккаунт ~60с, чаты ~4с, комната ~3с."""
+        if self._quitting:
+            return
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            return
+        cookie = str(live.get("cookie") or "").strip()
+        if not live.get("enabled") or not cookie:
+            with self._account_lock:
+                if not self._account_profile and not self._account_loading \
+                        and not self._account_error:
+                    self._account_error = ACCOUNT_ERROR_AUTH
+                if not self._chats_items and not self._chats_loading \
+                        and not self._chats_error:
+                    self._chats_error = ACCOUNT_ERROR_AUTH
+            return
+        if self._live_stop.is_set():
+            return
+        now = time.monotonic()
+        live_copy = dict(live)
+        generation = self._live_gen
+
+        # профиль/бои/скины
+        start_account = False
+        acc_seq = 0
+        with self._account_lock:
+            if force_profile:
+                self._acct_account_next = 0.0
+            if not self._account_loading and now >= self._acct_account_next:
+                self._account_loading = True
+                self._account_fetch_seq += 1
+                acc_seq = self._account_fetch_seq
+                self._account_running_seq = acc_seq
+                self._acct_account_next = now + ACCOUNT_RETRY_SECONDS
+                start_account = True
+        if start_account:
+            try:
+                threading.Thread(
+                    target=self._account_refresh_worker,
+                    args=(live_copy, generation, acc_seq),
+                    name="account-fetch", daemon=True).start()
+            except Exception as exc:
+                with self._account_lock:
+                    if self._account_running_seq == acc_seq:
+                        self._account_loading = False
+                        self._acct_account_next = now + ACCOUNT_RETRY_SECONDS
+                self._dbg(f"account: thread start failed: {exc}")
+
+        # список чатов
+        start_chats = False
+        chats_seq = 0
+        with self._account_lock:
+            if force_chats:
+                self._acct_chats_next = 0.0
+            if not self._chats_loading and now >= self._acct_chats_next:
+                self._chats_loading = True
+                self._chats_fetch_seq += 1
+                chats_seq = self._chats_fetch_seq
+                self._chats_running_seq = chats_seq
+                self._acct_chats_next = now + CHAT_POLL_SECONDS
+                start_chats = True
+        if start_chats:
+            try:
+                threading.Thread(
+                    target=self._chats_worker,
+                    args=(live_copy, generation, chats_seq),
+                    name="chats-fetch", daemon=True).start()
+            except Exception as exc:
+                with self._account_lock:
+                    if self._chats_running_seq == chats_seq:
+                        self._chats_loading = False
+                        self._acct_chats_next = now + CHAT_POLL_SECONDS
+                self._dbg(f"chats: thread start failed: {exc}")
+
+        # открытая комната: первичная история (если ещё не загружена) или
+        # инкрементальный опрос after=last
+        start_room = False
+        room_seq = 0
+        room_id = 0
+        chat_gen = 0
+        after = 0
+        room_initial = False
+        with self._account_lock:
+            chat = self._chat
+            if force_room:
+                self._acct_room_next = 0.0
+            if (chat.get("open") and chat.get("id") is not None
+                    and not chat.get("loading")
+                    and not self._acct_room_running
+                    and now >= self._acct_room_next):
+                self._acct_room_running = True
+                self._room_fetch_seq += 1
+                room_seq = self._room_fetch_seq
+                self._room_running_seq = room_seq
+                self._acct_room_next = now + CHAT_ROOM_POLL_SECONDS
+                room_id = int(chat["id"])
+                chat_gen = int(self._chat_gen)
+                room_initial = not bool(self._chat_loaded)
+                after = 0 if room_initial else int(chat.get("last") or 0)
+                start_room = True
+        if start_room:
+            try:
+                threading.Thread(
+                    target=self._room_poll_worker,
+                    args=(live_copy, generation, room_seq, room_id,
+                          chat_gen, after, room_initial),
+                    name="chat-room-poll", daemon=True).start()
+            except Exception as exc:
+                with self._account_lock:
+                    if self._room_running_seq == room_seq:
+                        self._acct_room_running = False
+                        self._acct_room_next = now + CHAT_ROOM_POLL_SECONDS
+                self._dbg(f"chat room: thread start failed: {exc}")
+
+    def refresh_account(self) -> None:
+        """Команда refresh_account: внеочередной опрос профиля/боёв/скинов/чатов."""
+        self._service_account(force_profile=True, force_chats=True)
+        self._render_safe()
+
+    # -- комната чата: сообщения --------------------------------------------- #
+
+    def _fetch_room_messages(self, live: dict, generation: int, room_id: int,
+                             chat_gen: int, after: int, initial: bool = False,
+                             notify: bool = True) -> Tuple[bool, str]:
+        """GET /api/chats/{id}/messages?after=N.
+
+        initial=True — первичная загрузка комнаты (after=0): история заменяет
+        messages, уведомлений нет (входящие из истории помечаются виденными).
+        initial=False — инкрементальный опрос: новые сообщения дописываются,
+        входящие (fromMe=false) дают уведомления chat-<id>-<msg.id>.
+        """
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        with self._chat_io_lock:
+            if generation != self._live_gen or chat_gen != self._chat_gen:
+                return False, ""
+            try:
+                payload = self._http_json(
+                    base + "/api/chats/%d/messages?after=%d"
+                    % (int(room_id), int(after)), headers)
+                if not isinstance(payload, dict):
+                    raise RuntimeError(ACCOUNT_ERROR_ROOM)
+                if payload.get("ok") is False:
+                    raise RuntimeError(str(payload.get("error")
+                                           or ACCOUNT_ERROR_ROOM))
+            except Exception as exc:
+                msg = _api_error_text(exc)
+                with self._account_lock:
+                    cur = self._chat
+                    if (generation == self._live_gen
+                            and chat_gen == self._chat_gen
+                            and cur.get("open")
+                            and int(cur.get("id") or 0) == int(room_id)):
+                        if initial:
+                            cur["loading"] = False
+                            cur["error"] = msg
+                            self._chat_error_kind = "open"
+                        elif self._chat_error_kind in ("", "poll"):
+                            cur["error"] = msg
+                            self._chat_error_kind = "poll"
+                self._render_safe()
+                return False, msg
+            now_ms = int(time.time() * 1000)
+            with self._account_lock:
+                if generation != self._live_gen or chat_gen != self._chat_gen:
+                    return False, ""
+                cur = self._chat
+                if not cur.get("open") or int(cur.get("id") or 0) != int(room_id):
+                    return False, ""
+                raw_msgs = payload.get("messages")
+                if not isinstance(raw_msgs, list):
+                    raw_msgs = []
+                normalized: List[dict] = []
+                for raw in raw_msgs:
+                    msg = self._norm_message(raw)
+                    if msg is not None:
+                        normalized.append(msg)
+                if isinstance(payload.get("person"), dict):
+                    cur["person"] = self._norm_person(payload["person"])
+                if isinstance(payload.get("status"), str) and payload["status"]:
+                    cur["status"] = payload["status"]
+                if "incoming" in payload:
+                    cur["incoming"] = bool(payload.get("incoming"))
+                cur["str"] = _chat_status_text(cur.get("status"),
+                                               bool(cur.get("incoming")))
+                fresh: List[dict] = []
+                if initial:
+                    unique: List[dict] = []
+                    seen: set = set()
+                    for msg in normalized:
+                        if msg["id"] in seen:
+                            continue
+                        seen.add(msg["id"])
+                        unique.append(msg)
+                    cur["messages"] = unique
+                    self._chat_seen_ids = seen
+                    self._chat_loaded = True
+                    if self._chat_error_kind in ("", "open", "poll", "decide"):
+                        cur["error"] = ""
+                        self._chat_error_kind = ""
+                    cur["loading"] = False
+                else:
+                    seen_ids = self._chat_seen_ids
+                    for msg in normalized:
+                        if msg["id"] in seen_ids:
+                            continue
+                        seen_ids.add(msg["id"])
+                        cur["messages"].append(msg)
+                        fresh.append(msg)
+                    if self._chat_error_kind == "poll":
+                        cur["error"] = ""
+                        self._chat_error_kind = ""
+                # курсор last: j.last, иначе максимальный id известных сообщений
+                cur_last = _as_int(cur.get("last"), 0)
+                candidate: Optional[int] = None
+                raw_last = _opt_number(payload.get("last"))
+                if raw_last is not None and int(raw_last) > 0:
+                    candidate = int(raw_last)
+                if initial and cur["messages"]:
+                    top = max(int(m["id"]) for m in cur["messages"])
+                    candidate = top if candidate is None else max(candidate, top)
+                if fresh:
+                    top = max(int(m["id"]) for m in fresh)
+                    candidate = top if candidate is None else max(candidate, top)
+                if candidate is not None:
+                    cur["last"] = max(cur_last, int(candidate))
+                self._acct_room_next = time.monotonic() + CHAT_ROOM_POLL_SECONDS
+                person = dict(cur.get("person") or {})
+                if initial:
+                    # история прочитана пользователем: не даём list-поллу
+                    # поднять по ней toast позже
+                    with self._notif_lock:
+                        for msg in cur["messages"]:
+                            if msg.get("fromMe"):
+                                continue
+                            self._notif_keys.add("chat-%d-%d" % (
+                                int(room_id), int(msg.get("at") or 0)))
+                elif notify and fresh:
+                    duration = self._notify_duration()
+                    with self._notif_lock:
+                        self._prune_notifications_locked(now_ms)
+                        for msg in fresh:
+                            if msg.get("fromMe"):
+                                continue
+                            self._add_notification_locked(
+                                chat_id=int(room_id),
+                                at=int(msg.get("at") or 0),
+                                msg_id=int(msg["id"]), person=person,
+                                text=str(msg.get("text") or ""),
+                                image=str(msg.get("image") or ""),
+                                duration=duration, now_ms=now_ms)
+            self._render_safe()
+            return True, ""
+
+    def _room_poll_worker(self, live: dict, generation: int, seq: int,
+                          room_id: int, chat_gen: int, after: int,
+                          initial: bool = False) -> None:
+        try:
+            self._fetch_room_messages(live, generation, room_id, chat_gen,
+                                      after, initial=bool(initial))
+        except Exception as exc:
+            self._dbg(f"chat room: worker: {exc}")
+        finally:
+            with self._account_lock:
+                if self._room_running_seq == seq:
+                    self._acct_room_running = False
+                    self._acct_room_next = time.monotonic() + \
+                        CHAT_ROOM_POLL_SECONDS
+            self._render_safe()
+
+    # -- команды чата -------------------------------------------------------- #
+
+    def _chat_fail(self, gen: int, msg: str, kind: str,
+                   loading: Optional[bool] = None,
+                   sending: Optional[bool] = None) -> None:
+        with self._account_lock:
+            if gen != self._chat_gen:
+                return
+            chat = self._chat
+            chat["error"] = str(msg or "")
+            self._chat_error_kind = kind
+            if loading is not None:
+                chat["loading"] = bool(loading)
+            if sending is not None:
+                chat["sending"] = bool(sending)
+
+    def open_chat(self, steam_id: object = "", chat_id: object = None) -> bool:
+        """Команда account_chat_open {steamId?|chatId?|id?}. Не блокирует tick."""
+        sid = str(steam_id or "").strip()
+        cid = _opt_number(chat_id) if chat_id not in (None, "") else None
+        with self._account_lock:
+            self._chat_gen += 1
+            gen = self._chat_gen
+            self._chat["loading"] = True
+            self._chat["error"] = ""
+            self._chat_error_kind = ""
+            self._chat_deciding = False
+            self._acct_room_running = False
+            self._room_running_seq = 0
+            self._acct_room_next = 0.0
+        live = self.cfg.data.get("live")
+        cookie = str(live.get("cookie") or "").strip() \
+            if isinstance(live, dict) else ""
+        if not isinstance(live, dict) or not live.get("enabled") or not cookie:
+            self._chat_fail(gen, ACCOUNT_ERROR_AUTH, "open", loading=False)
+            self._render_safe()
+            return False
+        try:
+            threading.Thread(
+                target=self._chat_open_worker,
+                args=(dict(live), self._live_gen, gen, sid, cid),
+                name="chat-open", daemon=True).start()
+        except Exception as exc:
+            self._chat_fail(gen, str(exc) or "Не удалось открыть чат",
+                            "open", loading=False)
+            self._render_safe()
+            return False
+        return True
+
+    def _chat_open_worker(self, live: dict, generation: int, gen: int,
+                          sid: str, cid: Optional[int]) -> None:
+        try:
+            self._chat_open_flow(live, generation, gen, sid, cid)
+        except Exception as exc:
+            self._chat_fail(gen, _api_error_text(exc), "open",
+                            loading=False)
+        finally:
+            self._render_safe()
+
+    def _chat_open_flow(self, live: dict, generation: int, gen: int,
+                        sid: str, cid: Optional[int]) -> None:
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        with self._account_lock:
+            if gen != self._chat_gen:
+                return
+            known = [dict(c) for c in self._chats_items]
+        found: Optional[dict] = None
+        if cid is not None:
+            for chat in known:
+                if int(chat.get("id") or 0) == int(cid):
+                    found = chat
+                    break
+            if found is None:
+                self._chat_fail(gen, CHAT_ERROR_NOT_FOUND, "open",
+                                loading=False)
+                return
+        elif sid:
+            for chat in known:
+                person = chat.get("person") or {}
+                if str(person.get("steamId") or "") == sid:
+                    found = chat
+                    break
+            if found is None:
+                # новый чат: POST /api/chats/open {steamId}
+                try:
+                    payload = self._http_post_json(
+                        base + "/api/chats/open", headers, {"steamId": sid})
+                except Exception as exc:
+                    self._chat_fail(gen, _api_error_text(exc), "open",
+                                    loading=False)
+                    return
+                if not isinstance(payload, dict) or not payload.get("ok"):
+                    err = str((payload.get("error") if isinstance(payload, dict)
+                               else "") or "Не удалось открыть чат")
+                    self._chat_fail(gen, err, "open", loading=False)
+                    return
+                new_id = _opt_number(payload.get("id"))
+                if new_id is None:
+                    self._chat_fail(gen, "Не удалось открыть чат", "open",
+                                    loading=False)
+                    return
+                person = self._norm_person(payload.get("person"))
+                if not person["steamId"]:
+                    person["steamId"] = sid
+                found = {
+                    "id": int(new_id),
+                    "status": str(payload.get("status") or "open"),
+                    "incoming": bool(payload.get("incoming")),
+                    "person": person,
+                }
+        else:
+            self._chat_fail(gen, "Не указан чат", "open", loading=False)
+            return
+        room_id = int(found["id"])
+        status = str(found.get("status") or "open")
+        person = self._norm_person(found.get("person"))
+        incoming = bool(found.get("incoming"))
+        status_text = _chat_status_text(status, incoming)
+        with self._account_lock:
+            if gen != self._chat_gen:
+                return
+            self._chat = {
+                "open": True, "id": room_id, "person": person,
+                "status": status, "str": status_text,
+                "incoming": incoming,
+                "messages": [], "last": 0, "loading": True,
+                "error": "", "sending": False,
+            }
+            self._chat_seen_ids = set()
+            self._chat_error_kind = ""
+            self._chat_deciding = False
+            self._chat_loaded = False
+            for chat in self._chats_items:
+                if int(chat.get("id") or 0) == room_id:
+                    chat["unread"] = 0
+        self._render_safe()
+        self._fetch_room_messages(live, generation, room_id, gen, 0,
+                                  initial=True)
+        with self._account_lock:
+            if gen == self._chat_gen:
+                self._acct_chats_next = 0.0
+                self._acct_room_next = time.monotonic() + \
+                    CHAT_ROOM_POLL_SECONDS
+
+    def close_chat(self) -> None:
+        """Команда account_chat_close: закрыть комнату, список чатов сохранить."""
+        with self._account_lock:
+            self._chat_gen += 1
+            self._chat = self._new_chat_state()
+            self._chat_seen_ids = set()
+            self._chat_deciding = False
+            self._chat_error_kind = ""
+            self._chat_loaded = False
+            self._acct_room_running = False
+            self._room_running_seq = 0
+            self._acct_room_next = 0.0
+        self._render_safe()
+
+    def send_chat(self, text: object) -> bool:
+        """Команда account_chat_send {text}: trim, nonempty, cap 1000; поток."""
+        body = "" if text is None else str(text)
+        body = body.strip()[:CHAT_TEXT_MAX]
+        with self._account_lock:
+            chat = self._chat
+            if not chat.get("open") or chat.get("id") is None:
+                chat["error"] = CHAT_ERROR_NOT_OPEN
+                self._chat_error_kind = "send"
+                self._render_safe()
+                return False
+            if chat.get("sending"):
+                return False
+            if not body:
+                chat["error"] = CHAT_ERROR_EMPTY
+                self._chat_error_kind = "send"
+                self._render_safe()
+                return False
+            chat["sending"] = True
+            chat["error"] = ""
+            self._chat_error_kind = ""
+            room_id = int(chat["id"])
+            gen = self._chat_gen
+        live = self.cfg.data.get("live")
+        cookie = str(live.get("cookie") or "").strip() \
+            if isinstance(live, dict) else ""
+        if not isinstance(live, dict) or not live.get("enabled") or not cookie:
+            self._chat_fail(gen, ACCOUNT_ERROR_AUTH, "send", sending=False)
+            self._render_safe()
+            return False
+        try:
+            threading.Thread(
+                target=self._chat_send_worker,
+                args=(dict(live), self._live_gen, gen, room_id, body),
+                name="chat-send", daemon=True).start()
+        except Exception as exc:
+            self._chat_fail(gen, str(exc) or "Не отправилось", "send",
+                            sending=False)
+            self._render_safe()
+            return False
+        return True
+
+    def _chat_send_worker(self, live: dict, generation: int, gen: int,
+                          room_id: int, text: str) -> None:
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        err = ""
+        try:
+            payload = self._http_post_json(
+                base + "/api/chats/%d/messages" % int(room_id), headers,
+                {"text": text})
+            if isinstance(payload, dict) and payload.get("ok"):
+                ok = True
+            else:
+                err = str((payload.get("error") if isinstance(payload, dict)
+                           else "") or "Не отправилось")
+        except Exception as exc:
+            err = _api_error_text(exc)
+        try:
+            if not ok:
+                self._chat_fail(gen, err or "Не отправилось", "send",
+                                sending=False)
+                return
+            # отправлено: сбрасываем прошлую ошибку, сверяем комнату after=last
+            with self._account_lock:
+                if gen != self._chat_gen:
+                    return
+                self._chat["error"] = ""
+                self._chat_error_kind = ""
+                loaded = bool(self._chat_loaded)
+                after = int(self._chat.get("last") or 0) if loaded else 0
+            # если первичная история ещё не загружена (например, первый GET
+            # не удался) — сверяем комнату целиком, без уведомлений по истории
+            self._fetch_room_messages(live, generation, room_id, gen, after,
+                                      initial=not loaded)
+            self._refresh_chats_direct(live)
+        except Exception as exc:
+            self._dbg(f"chat send: worker: {exc}")
+        finally:
+            with self._account_lock:
+                if gen == self._chat_gen:
+                    self._chat["sending"] = False
+            self._render_safe()
+
+    def decide_chat(self, accept: object) -> bool:
+        """Команда account_chat_decide {accept}: ответ на входящий запрос."""
+        decision = bool(accept)
+        with self._account_lock:
+            chat = self._chat
+            if not chat.get("open") or chat.get("id") is None:
+                chat["error"] = CHAT_ERROR_NOT_OPEN
+                self._chat_error_kind = "decide"
+                self._render_safe()
+                return False
+            if not chat.get("incoming") or self._chat_deciding:
+                return False  # решать нечего / уже решается
+            self._chat_deciding = True
+            chat["error"] = ""
+            self._chat_error_kind = ""
+            room_id = int(chat["id"])
+            gen = self._chat_gen
+        live = self.cfg.data.get("live")
+        cookie = str(live.get("cookie") or "").strip() \
+            if isinstance(live, dict) else ""
+        if not isinstance(live, dict) or not live.get("enabled") or not cookie:
+            with self._account_lock:
+                self._chat_deciding = False
+            self._chat_fail(gen, ACCOUNT_ERROR_AUTH, "decide")
+            self._render_safe()
+            return False
+        try:
+            threading.Thread(
+                target=self._chat_decide_worker,
+                args=(dict(live), self._live_gen, gen, room_id, decision),
+                name="chat-decide", daemon=True).start()
+        except Exception as exc:
+            with self._account_lock:
+                if gen == self._chat_gen:
+                    self._chat_deciding = False
+            self._chat_fail(gen, str(exc) or "Не получилось", "decide")
+            self._render_safe()
+            return False
+        return True
+
+    def _chat_decide_worker(self, live: dict, generation: int, gen: int,
+                            room_id: int, decision: bool) -> None:
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        err = ""
+        try:
+            payload = self._http_post_json(
+                base + "/api/chats/%d/decide" % int(room_id), headers,
+                {"accept": bool(decision)})
+            if isinstance(payload, dict) and payload.get("ok"):
+                ok = True
+            else:
+                err = str((payload.get("error") if isinstance(payload, dict)
+                           else "") or "Не получилось")
+        except Exception as exc:
+            err = _api_error_text(exc)
+        try:
+            if not ok:
+                self._chat_fail(gen, err or "Не получилось", "decide")
+                return
+            self._refresh_chats_direct(live)
+            # перечитываем комнату целиком: статус/incoming/сообщения
+            with self._account_lock:
+                if gen != self._chat_gen:
+                    return
+                self._chat["error"] = ""
+                self._chat_error_kind = ""
+            self._fetch_room_messages(live, generation, room_id, gen, 0,
+                                      initial=True)
+        except Exception as exc:
+            self._dbg(f"chat decide: worker: {exc}")
+        finally:
+            with self._account_lock:
+                if gen == self._chat_gen:
+                    self._chat_deciding = False
+            self._render_safe()
+
+    def select_skin(self, raw_id: object) -> Optional[str]:
+        """Команда account_select_skin {id}: только сохранить выбор в config.
+
+        Никаких apply-catalog/3D-вызовов. Пустой id/None снимает выбор.
+        """
+        if raw_id is None:
+            sid: Optional[str] = None
+        else:
+            text = str(raw_id).strip()
+            sid = text or None
+        with self._account_lock:
+            self._selected_skin = sid
+        account = self.cfg.data.get("account")
+        if not isinstance(account, dict):
+            account = {}
+            self.cfg.data["account"] = account
+        account["selected_skin"] = sid
+        self.cfg.save()
+        self._dbg(f"account: selected_skin={sid!r}")
+        self._render_safe()
+        return sid
+
+    # ====================================================================== #
+    # Рынок: отдельный market_state.json + market_refresh / market_buy
+    # ====================================================================== #
+
+    @staticmethod
+    def _default_market_state(loading: bool = False) -> dict:
+        return {
+            "ok": False,
+            "loading": bool(loading),
+            "error": "",
+            "updatedAt": 0,
+            "balance": {"claws": 0, "gen": 0},
+            "eligibility": {"allowed": False, "ageDays": 0, "needDays": 0,
+                            "hours": 0, "needHours": 0},
+            "count": 0,
+            "species": [],
+            "listings": [],
+            "buying": {"id": None, "state": "idle", "message": "", "ts": 0},
+        }
+
+    def _market_snapshot_locked(self) -> dict:
+        """Снимок market_state (вызывать под _market_lock; списки неизменяемы)."""
+        st = self._market
+        return {
+            "ok": bool(st.get("ok")),
+            "loading": bool(st.get("loading")),
+            "error": str(st.get("error") or ""),
+            "updatedAt": int(st.get("updatedAt") or 0),
+            "balance": dict(st.get("balance") or {"claws": 0, "gen": 0}),
+            "eligibility": dict(st.get("eligibility") or {}),
+            "count": int(st.get("count") or 0),
+            "species": list(st.get("species") or []),
+            "listings": list(st.get("listings") or []),
+            "buying": dict(st.get("buying") or {}),
+        }
+
+    def _write_market_state_snapshot(self, snapshot: dict) -> None:
+        _write_json_atomic(self._market_path, snapshot)
+
+    def _write_market_state(self) -> None:
+        with self._market_lock:
+            snapshot = self._market_snapshot_locked()
+        self._write_market_state_snapshot(snapshot)
+
+    def _market_summary(self) -> dict:
+        """Маленькая сводка рынка для overlay_state.market (не 500 лотов)."""
+        with self._market_lock:
+            st = self._market
+            buying = dict(st.get("buying") or {})
+            return {
+                "updatedAt": int(st.get("updatedAt") or 0),
+                "count": int(st.get("count") or 0),
+                "loading": bool(st.get("loading")),
+                "ok": bool(st.get("ok")),
+                "error": str(st.get("error") or ""),
+                "buying": {
+                    "id": buying.get("id"),
+                    "state": str(buying.get("state") or "idle"),
+                    "message": str(buying.get("message") or ""),
+                    "ts": int(buying.get("ts") or 0),
+                },
+            }
+
+    @staticmethod
+    def _market_dino_name(dino_class: object) -> str:
+        """Русское название вида из DINO_RU; неизвестный — сырой вид."""
+        species = _dino_species(dino_class)
+        if not species:
+            return "—"
+        return DINO_RU.get(species) or species
+
+    def _market_loc(self, raw: object) -> Tuple[Optional[dict], Optional[dict]]:
+        """locApprox {x,y} -> (loc {fx,fy}|null, locApprox {x,y}|null)."""
+        if not isinstance(raw, dict):
+            return None, None
+        x = self._heat_num(raw.get("x"))
+        y = self._heat_num(raw.get("y"))
+        if x is None or y is None:
+            return None, None
+        approx = {
+            "x": int(x) if float(x).is_integer() else x,
+            "y": int(y) if float(y).is_integer() else y,
+        }
+        frac = self._world_to_frac(x, y)
+        if not frac or len(frac) != 2:
+            return None, approx
+        try:
+            fx, fy = float(frac[0]), float(frac[1])
+        except (TypeError, ValueError):
+            return None, approx
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return None, approx
+        if not (0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0):
+            return None, approx
+        return {"fx": round(fx, 6), "fy": round(fy, 6)}, approx
+
+    def _market_vitals(self, raw: object) -> dict:
+        """Виталии лота -> целые проценты 0..100 (None/мусор -> 0)."""
+        data = raw if isinstance(raw, dict) else {}
+        max_keys = {"health": "maxHealth", "stamina": "maxStamina",
+                    "hunger": "maxHunger", "thirst": "maxThirst"}
+        out: dict = {}
+        for key in ("health", "stamina", "hunger", "thirst"):
+            value = self._heat_num(data.get(key))
+            if value is None:
+                out[key] = 0
+                continue
+            maximum = self._heat_num(data.get(max_keys[key]))
+            if maximum is not None and maximum > 0:
+                value = value / maximum * 100.0
+            out[key] = max(0, min(100, int(round(value))))
+        return out
+
+    @staticmethod
+    def _market_mutations(raw: object) -> List[str]:
+        """Активные непустые mutationSlot1..4 + parentMutationSlot1..4.
+
+        Stat-аддеры (photosyntheticTissueStatAdder и т.п.) игнорируются.
+        """
+        out: List[str] = []
+        if not isinstance(raw, dict):
+            return out
+        for prefix in ("mutationSlot", "parentMutationSlot"):
+            for index in (1, 2, 3, 4):
+                value = raw.get("%s%d" % (prefix, index))
+                if isinstance(value, str) and value.strip():
+                    out.append(value.strip())
+        return out
+
+    def _market_parse_listings(self, payload: dict
+                               ) -> Tuple[List[dict], List[dict], int]:
+        """listings/hist из /api/market/listings -> compact listings + species."""
+        raw_listings = payload.get("listings")
+        if not isinstance(raw_listings, list):
+            raw_listings = []
+        hist = payload.get("hist")
+        if not isinstance(hist, dict):
+            hist = {}
+        raw_hist_species = hist.get("species")
+        if not isinstance(raw_hist_species, list):
+            raw_hist_species = []
+        price_by_cls: Dict[str, int] = {}
+        for entry in raw_hist_species:
+            if not isinstance(entry, dict):
+                continue
+            cls = str(entry.get("cls") or "").strip()
+            if not cls:
+                continue
+            price = _opt_number(entry.get("price"))
+            if price is not None and price > 0:
+                price_by_cls[cls] = int(price)
+        parsed: List[dict] = []
+        counts: Dict[str, int] = {}
+        for raw in raw_listings:
+            if not isinstance(raw, dict):
+                continue
+            status = str(raw.get("status") or "active").lower()
+            if status and status != "active":
+                continue  # в market_state только активные лоты
+            lot_id = _opt_number(raw.get("id"))
+            if lot_id is None:
+                continue
+            dino_class = str(raw.get("dinoClass") or "")
+            price = max(0, _as_int(raw.get("price"), 0))
+            ref_claws = _as_int(raw.get("refClaws"), price)
+            if ref_claws < 0:
+                ref_claws = price
+            market_price = price_by_cls.get(dino_class)
+            discount_base = market_price if (market_price is not None
+                                             and market_price > 0) else ref_claws
+            if discount_base > 0:
+                discount = int(round(
+                    (discount_base - price) / float(discount_base) * 100.0))
+            else:
+                discount = 0
+            grow = self._heat_num(raw.get("grow"))
+            grow = 0.0 if grow is None else float(grow)
+            if grow > 1.0001:
+                grow = grow / 100.0
+            grow = max(0.0, min(1.0, grow))
+            grow_pct = int(round(grow * 100.0))
+            loc, loc_approx = self._market_loc(raw.get("locApprox"))
+            mutations = self._market_mutations(raw.get("mutations"))
+            parsed.append({
+                "id": int(lot_id),
+                "sellerName": str(raw.get("sellerName") or ""),
+                "sellerSteamId": str(raw.get("sellerSteamId") or ""),
+                "dinoClass": dino_class,
+                "dino": self._market_dino_name(dino_class),
+                "grow": round(grow, 4),
+                "growPct": grow_pct,
+                "isPrime": bool(raw.get("isPrime")),
+                "price": int(price),
+                "currency": "claws",
+                "refClaws": int(ref_claws),
+                "marketPrice": int(market_price)
+                if market_price is not None else None,
+                "discountPct": int(discount),
+                "elderStacks": max(0, _as_int(raw.get("elderStacks"), 0)),
+                "mutationCount": len(mutations),
+                "mutations": mutations,
+                "vitals": self._market_vitals(raw.get("vitals")),
+                "loc": loc,
+                "locApprox": loc_approx,
+                "durationDays": _as_int(raw.get("durationDays"), 0),
+                "createdAt": _as_int(raw.get("createdAt"), 0),
+                "expiresAt": _as_int(raw.get("expiresAt"), 0),
+                "isWindow": bool(raw.get("isWindow")),
+            })
+            counts[dino_class] = counts.get(dino_class, 0) + 1
+        all_cls = set(counts) | set(price_by_cls)
+        raw_species = payload.get("species")
+        if isinstance(raw_species, list):
+            for cls in raw_species:
+                if isinstance(cls, str) and cls.strip():
+                    all_cls.add(cls.strip())
+        species_list = [{
+            "cls": cls,
+            "name": self._market_dino_name(cls),
+            "count": int(counts.get(cls, 0)),
+            "price": price_by_cls.get(cls),
+        } for cls in all_cls]
+        species_list.sort(key=lambda sp: (-sp["count"], sp["name"], sp["cls"]))
+        return parsed, species_list, len(parsed)
+
+    def _market_fetch_all(self, base: str, headers: dict) -> dict:
+        """GET listings + balance + eligibility. Сеть без locks (для воркеров)."""
+        errors = {"listings": "", "balance": "", "eligibility": ""}
+        listings: Optional[List[dict]] = None
+        species: List[dict] = []
+        balance: Optional[dict] = None
+        eligibility: Optional[dict] = None
+        try:
+            payload = self._http_json(base + "/api/market/listings", headers)
+            if not isinstance(payload, dict):
+                raise RuntimeError("Не удалось загрузить рынок")
+            if payload.get("ok") is False:
+                raise RuntimeError(str(payload.get("error")
+                                       or "Не удалось загрузить рынок"))
+            listings, species, _count = self._market_parse_listings(payload)
+        except Exception as exc:
+            errors["listings"] = _api_error_text(exc)
+        try:
+            payload = self._http_json(base + "/api/market/balance", headers)
+            if not isinstance(payload, dict):
+                raise RuntimeError("Не удалось загрузить баланс")
+            if payload.get("ok") is False:
+                raise RuntimeError(str(payload.get("error")
+                                       or "Не удалось загрузить баланс"))
+            balance = {
+                "claws": max(0, _as_int(payload.get("claws"), 0)),
+                "gen": max(0, _as_int(payload.get("gen"), 0)),
+            }
+        except Exception as exc:
+            errors["balance"] = _api_error_text(exc)
+        try:
+            payload = self._http_json(
+                base + "/api/market/eligibility", headers)
+            if not isinstance(payload, dict):
+                raise RuntimeError("Не удалось проверить доступ")
+            if payload.get("ok") is False:
+                raise RuntimeError(str(payload.get("error")
+                                       or "Не удалось проверить доступ"))
+            eligibility = {
+                "allowed": bool(payload.get("allowed")),
+                "ageDays": _as_int(payload.get("ageDays"), 0),
+                "needDays": _as_int(payload.get("needDays"), 0),
+                "hours": _as_int(payload.get("hours"), 0),
+                "needHours": _as_int(payload.get("needHours"), 0),
+            }
+        except Exception as exc:
+            errors["eligibility"] = _api_error_text(exc)
+        return {
+            "listings": listings,
+            "species": species,
+            "balance": balance,
+            "eligibility": eligibility,
+            "errors": errors,
+            "updatedAt": int(time.time() * 1000),
+        }
+
+    def _market_apply_fetch(self, generation: int, seq: int, fetched: dict,
+                            finished_mono: float) -> Optional[dict]:
+        """Применить результат fetch к market_state (под lock, с проверкой stale)."""
+        with self._market_lock:
+            if generation != self._market_gen:
+                return None
+            if seq < self._market_applied_seq:
+                return None
+            self._market_applied_seq = seq
+            st = self._market
+            st["loading"] = False
+            errs = fetched.get("errors") or {}
+            if fetched.get("listings") is None:
+                # ошибка listings: последний удачный кэш сохраняется
+                st["ok"] = False
+                st["error"] = str(errs.get("listings")
+                                  or "Не удалось загрузить рынок")
+                self._market_next_at = finished_mono + MARKET_RETRY_SECONDS
+            else:
+                lots = fetched["listings"]
+                st["listings"] = lots
+                st["species"] = fetched.get("species") or []
+                st["count"] = len(lots)
+                st["updatedAt"] = int(fetched.get("updatedAt")
+                                      or int(time.time() * 1000))
+                if fetched.get("balance") is not None:
+                    st["balance"] = dict(fetched["balance"])
+                if fetched.get("eligibility") is not None:
+                    st["eligibility"] = dict(fetched["eligibility"])
+                err = str(errs.get("balance") or errs.get("eligibility") or "")
+                if err:
+                    st["ok"] = False
+                    st["error"] = err
+                else:
+                    st["ok"] = True
+                    st["error"] = ""
+                self._market_next_at = finished_mono + MARKET_REFRESH_SECONDS
+            return self._market_snapshot_locked()
+
+    def _log_market_result(self, snapshot: Optional[dict]) -> None:
+        if not isinstance(snapshot, dict):
+            return
+        err = str(snapshot.get("error") or "")
+        line = ""
+        if err:
+            if self._market_logged_error != err:
+                self._market_logged_error = err
+                line = f"market: error {err}"
+        elif self._market_logged_error is not None:
+            self._market_logged_error = None
+            line = f"market: ok, count={snapshot.get('count')}"
+        if line:
+            self._dbg(line)
+
+    def _market_worker(self, live: dict, generation: int, seq: int) -> None:
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        try:
+            fetched = self._market_fetch_all(base, headers)
+            finished = time.monotonic()
+            snapshot = self._market_apply_fetch(generation, seq, fetched,
+                                                finished)
+            if snapshot is not None:
+                self._write_market_state_snapshot(snapshot)
+                self._log_market_result(snapshot)
+        except Exception as exc:
+            self._dbg(f"market: worker: {exc}")
+            snapshot = None
+            with self._market_lock:
+                if generation == self._market_gen \
+                        and seq >= self._market_applied_seq:
+                    st = self._market
+                    st["loading"] = False
+                    st["ok"] = False
+                    st["error"] = _api_error_text(exc)
+                    self._market_next_at = time.monotonic() + \
+                        MARKET_RETRY_SECONDS
+                    snapshot = self._market_snapshot_locked()
+            if snapshot is not None:
+                self._write_market_state_snapshot(snapshot)
+                self._log_market_result(snapshot)
+        finally:
+            with self._market_lock:
+                if self._market_worker_seq == seq:
+                    self._market_inflight = False
+            self._render_safe()
+
+    def _reset_market_state(self) -> None:
+        """Новый cookie/сервер: сбросить кэш и показать loading в файле."""
+        with self._market_lock:
+            self._market_gen += 1
+            self._market_applied_seq = self._market_req_seq
+            self._market_next_at = 0.0
+            self._market_last_start = 0.0
+            self._market_inflight = False
+            self._market_worker_seq = 0
+            self._market = self._default_market_state(loading=True)
+            snapshot = self._market_snapshot_locked()
+        self._write_market_state_snapshot(snapshot)
+
+    def _service_market(self, force: bool = False) -> None:
+        """Запустить фоновый fetch рынка, если пора (60с; force — не чаще 3с)."""
+        if self._quitting:
+            return
+        live = self.cfg.data.get("live")
+        if not isinstance(live, dict):
+            live = {}
+        cookie = str(live.get("cookie") or "").strip()
+        now = time.monotonic()
+        start = False
+        gen = 0
+        seq = 0
+        write_snapshot: Optional[dict] = None
+        with self._market_lock:
+            st = self._market
+            if not live.get("enabled") or not cookie:
+                changed = False
+                if st.get("loading"):
+                    st["loading"] = False
+                    changed = True
+                if int(st.get("updatedAt") or 0) == 0 \
+                        and not st.get("listings") \
+                        and st.get("error") != ACCOUNT_ERROR_AUTH:
+                    st["ok"] = False
+                    st["error"] = ACCOUNT_ERROR_AUTH
+                    changed = True
+                if changed:
+                    write_snapshot = self._market_snapshot_locked()
+            elif not self._quitting and not self._market_inflight:
+                if force:
+                    if self._market_last_start <= 0.0 or \
+                            now - self._market_last_start >= \
+                            MARKET_MIN_FORCE_SECONDS:
+                        start = True
+                elif now >= self._market_next_at:
+                    start = True
+                if start:
+                    self._market_req_seq += 1
+                    seq = self._market_req_seq
+                    gen = self._market_gen
+                    self._market_last_start = now
+                    self._market_next_at = now + MARKET_REFRESH_SECONDS
+                    self._market_inflight = True
+                    self._market_worker_seq = seq
+                    st["loading"] = True
+                    write_snapshot = self._market_snapshot_locked()
+        if write_snapshot is not None:
+            self._write_market_state_snapshot(write_snapshot)
+        if start:
+            try:
+                threading.Thread(
+                    target=self._market_worker,
+                    args=(dict(live), gen, seq),
+                    name="market-fetch", daemon=True).start()
+            except Exception as exc:
+                snapshot = None
+                with self._market_lock:
+                    if self._market_worker_seq == seq:
+                        self._market_inflight = False
+                    if gen == self._market_gen \
+                            and seq >= self._market_applied_seq:
+                        st = self._market
+                        st["loading"] = False
+                        st["ok"] = False
+                        st["error"] = ACCOUNT_ERROR_NET
+                        self._market_next_at = now + MARKET_RETRY_SECONDS
+                        snapshot = self._market_snapshot_locked()
+                if snapshot is not None:
+                    self._write_market_state_snapshot(snapshot)
+                self._dbg(f"market: thread start failed: {exc}")
+
+    def refresh_market(self, force: bool = True,
+                       reset_buying: bool = True) -> None:
+        """Команда market_refresh: force-fetch (троттлинг 3с) + сброс buying."""
+        reset = False
+        snapshot: Optional[dict] = None
+        with self._market_lock:
+            st = self._market
+            if reset_buying and st.get("buying", {}).get("state") in (
+                    "error", "done"):
+                st["buying"] = {"id": None, "state": "idle",
+                                "message": "", "ts": 0}
+                reset = True
+                snapshot = self._market_snapshot_locked()
+        if reset and snapshot is not None:
+            self._write_market_state_snapshot(snapshot)
+        self._service_market(force=bool(force))
+        self._render_safe()
+
+    def buy_market(self, raw_id: object) -> bool:
+        """Команда market_buy {id}: проверка eligibility/лота, POST в потоке.
+
+        Пока buying.state == 'buying', повторный market_buy игнорируется
+        (защита от двойной покупки). Никаких реальных POST в тестах — только
+        локальный mock HTTP.
+        """
+        now_ms = int(time.time() * 1000)
+        lot_id = _opt_number(raw_id)
+        if lot_id is None:
+            with self._market_lock:
+                self._market["buying"] = {
+                    "id": None, "state": "error",
+                    "message": MARKET_ERROR_BAD_ID, "ts": now_ms}
+                snapshot = self._market_snapshot_locked()
+            self._write_market_state_snapshot(snapshot)
+            self._render_safe()
+            return False
+        lot_id = int(lot_id)
+        live = self.cfg.data.get("live")
+        live_copy = dict(live) if isinstance(live, dict) else {}
+        cookie = str(live_copy.get("cookie") or "").strip()
+        spawn = False
+        gen = 0
+        seq = 0
+        with self._market_lock:
+            st = self._market
+            if st.get("buying", {}).get("state") == "buying":
+                return False  # покупка уже выполняется
+            eligibility = st.get("eligibility") or {}
+            found = None
+            for listing in (st.get("listings") or []):
+                if int(listing.get("id") or 0) == lot_id:
+                    found = listing
+                    break
+            error_msg = ""
+            if not live_copy.get("enabled") or not cookie:
+                error_msg = ACCOUNT_ERROR_AUTH
+            elif not eligibility.get("allowed"):
+                error_msg = MARKET_ERROR_BUY
+            elif found is None:
+                error_msg = MARKET_ERROR_NOT_FOUND
+            if error_msg:
+                st["buying"] = {"id": lot_id, "state": "error",
+                                "message": error_msg, "ts": now_ms}
+            else:
+                st["buying"] = {"id": lot_id, "state": "buying",
+                                "message": "", "ts": now_ms}
+                # резерв seq, чтобы старый периодический refresh не затёр
+                # пост-покупный снимок
+                self._market_req_seq += 1
+                seq = self._market_req_seq
+                gen = self._market_gen
+                spawn = True
+            snapshot = self._market_snapshot_locked()
+        self._write_market_state_snapshot(snapshot)
+        if not spawn:
+            self._render_safe()
+            return False
+        try:
+            threading.Thread(
+                target=self._market_buy_worker,
+                args=(live_copy, gen, seq, lot_id),
+                name="market-buy", daemon=True).start()
+        except Exception as exc:
+            snapshot = None
+            with self._market_lock:
+                if gen == self._market_gen:
+                    self._market["buying"] = {
+                        "id": lot_id, "state": "error",
+                        "message": str(exc) or MARKET_ERROR_BUY_FAILED,
+                        "ts": int(time.time() * 1000)}
+                    snapshot = self._market_snapshot_locked()
+            if snapshot is not None:
+                self._write_market_state_snapshot(snapshot)
+            self._render_safe()
+            return False
+        self._render_safe()
+        return True
+
+    def _market_buy_worker(self, live: dict, generation: int, buy_seq: int,
+                           lot_id: int) -> None:
+        """POST /api/market/buy/{id}; успех → refresh balance/listings/elig."""
+        base = str(live.get("base_url") or GENOMA_BASE_LEGACY).rstrip("/")
+        headers = self._live_headers(base, live)
+        ok = False
+        msg = ""
+        done_message = MARKET_BUY_DONE_MESSAGE
+        try:
+            payload = self._http_post_json(
+                base + "/api/market/buy/%d" % int(lot_id), headers, {})
+            if isinstance(payload, dict) and payload.get("ok") is True:
+                ok = True
+                server_msg = payload.get("message")
+                if isinstance(server_msg, str) and server_msg.strip():
+                    done_message = server_msg.strip()
+            else:
+                msg = str((payload.get("error")
+                           if isinstance(payload, dict) else "")
+                          or MARKET_ERROR_BUY_FAILED)
+        except Exception as exc:
+            msg = _api_error_text(exc) or MARKET_ERROR_BUY_FAILED
+        if not ok:
+            snapshot = None
+            with self._market_lock:
+                if generation == self._market_gen:
+                    self._market["buying"] = {
+                        "id": int(lot_id), "state": "error",
+                        "message": msg or MARKET_ERROR_BUY_FAILED,
+                        "ts": int(time.time() * 1000)}
+                    snapshot = self._market_snapshot_locked()
+            if snapshot is not None:
+                self._write_market_state_snapshot(snapshot)
+                self._dbg(f"market: buy {lot_id} failed: {msg}")
+            self._render_safe()
+            return
+        # успех: перечитать баланс/лоты/доступ (и /mine не храним в state)
+        try:
+            fetched = self._market_fetch_all(base, headers)
+            with self._market_lock:
+                self._market_req_seq += 1
+                rseq = self._market_req_seq
+                if rseq <= buy_seq:
+                    rseq = buy_seq + 1
+                    self._market_req_seq = rseq
+            finished = time.monotonic()
+            self._market_apply_fetch(generation, rseq, fetched, finished)
+        except Exception as exc:
+            self._dbg(f"market: post-buy refresh failed: {exc}")
+        snapshot = None
+        with self._market_lock:
+            if generation == self._market_gen:
+                self._market["buying"] = {
+                    "id": int(lot_id), "state": "done",
+                    "message": done_message,
+                    "ts": int(time.time() * 1000)}
+                snapshot = self._market_snapshot_locked()
+        if snapshot is not None:
+            self._write_market_state_snapshot(snapshot)
+            self._log_market_result(snapshot)
+            self._dbg(f"market: buy {lot_id} done")
+        self._render_safe()
+
     @staticmethod
     def _num_or_none(value: object) -> Optional[float]:
         """Число из int/float/строки ("78", "0.78", "78%"), иначе None."""
@@ -5745,6 +8062,19 @@ class MinimapBackend:
             if now - self._teleport_service_at > 1.0:
                 self._teleport_service_at = now
                 self._service_teleport()
+            # аккаунт/чат/уведомления и рынок: только фоновые потоки, тик не ждёт
+            if now - self._account_service_at > 0.25:
+                self._account_service_at = now
+                self._service_account()
+            try:
+                now_ms = int(now * 1000)
+                with self._notif_lock:
+                    self._prune_notifications_locked(now_ms)
+            except Exception:
+                pass
+            if now - self._market_service_at > 0.5:
+                self._market_service_at = now
+                self._service_market()
             self._write_overlay_state()
             if now - self._launcher_state_at > 0.15:
                 self._launcher_state_at = now
