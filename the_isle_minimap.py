@@ -1265,6 +1265,12 @@ class MinimapBackend:
 
     MAX_ZOOM = ZOOM_MAX
     ZOOM_STEP = 1.3
+    # Задержки попыток забрать фокус окну меню (сек; суммарно ~5 с).
+    # Electron может создавать/показывать окно заметно позже открытия меню,
+    # особенно при game_only и без запущенного процесса игры.
+    BIG_MAP_FOCUS_DELAYS = (
+        0.06, 0.10, 0.15, 0.22, 0.30, 0.40, 0.55, 0.65, 0.75, 0.85, 0.95,
+    )
     STATS = (
         ("health", "HP", "#ff6b81"),
         ("stamina", "ST", "#4ade80"),
@@ -1459,6 +1465,9 @@ class MinimapBackend:
         self._geom_applied_at = 0.0
 
         self._prev: Dict[int, bool] = {}
+        # Пользователь печатает в input/textarea меню: глобальные хоткеи
+        # подавляются (команда set_typing); сбрасывается при закрытии меню.
+        self._ui_typing = False
         self._launcher_state_at = 0.0
         self._preview_at = 0.0
         # F9 view mode: drag/wheel даёт до ~60 событий/с — config пишем лениво
@@ -3942,6 +3951,10 @@ class MinimapBackend:
             self._kick_launcher_focus()
         if not value and self._edit_mode:
             self._edit_mode = False
+        if not value and not self._big_mode and not self._editor_open:
+            # лаунчер скрыт и меню/редактор не открыты — флаг «печатаю»
+            # мог остаться от полей лаунчера; хоткеи снова активны
+            self._reset_ui_typing("launcher hidden")
         self._update_visibility()
         self.render()
         self._write_launcher_state()
@@ -3976,6 +3989,8 @@ class MinimapBackend:
             # редактор открывали из лаунчера — возвращаем его после «Готово»
             self._launcher_visible = True
             self._launcher_before_editor = False
+        if not value:
+            self._reset_ui_typing("editor closed")
         self._update_visibility()
         self.render()
         self._write_launcher_state()
@@ -3990,6 +4005,7 @@ class MinimapBackend:
         """
         saved = self._big_saved
         self._big_mode = False
+        self._reset_ui_typing("big map closed for editor")
         self._big_pos = None
         self._big_saved = None
         # меню закрыто ради редактора: фокус игре не возвращаем и забываем
@@ -4413,6 +4429,10 @@ class MinimapBackend:
                 else:
                     # меню уже закрыто, но «Паркинг» мог остаться включённым
                     self._reset_parked_on_menu_close()
+            elif name == "focus_big_map":
+                # main/overlay просят повторно забрать фокус окну меню
+                # (например, после создания/показа окна или клика по меню)
+                self.request_big_map_focus()
             elif name == "toggle_follow":
                 self.toggle_follow(menu=menu_arg)
             elif name == "zoom_in":
@@ -4562,6 +4582,16 @@ class MinimapBackend:
                 self.refresh_market(force=True, reset_buying=True)
             elif name == "market_buy":
                 self.buy_market(args.get("id"))
+            elif name in ("set_typing", "set_input_typing", "set_ui_typing"):
+                # пользователь печатает в input/textarea меню: глобальные
+                # хоткеи подавляются до blur/закрытия меню
+                raw_typing = args.get("value")
+                if raw_typing is None:
+                    for alt_key in ("typing", "on", "state"):
+                        if alt_key in args:
+                            raw_typing = args.get(alt_key)
+                            break
+                self.set_ui_typing(raw_typing)
             else:
                 self._dbg(f"unknown command: {name}")
         except Exception as exc:
@@ -4997,6 +5027,7 @@ class MinimapBackend:
                 self.size, x, y = self._big_saved
                 self._big_saved = None
                 self._big_mode = False
+                self._reset_ui_typing("big map closed")
                 self._big_pos = None
                 self._geom_lock_until = time.time() + 1.2
                 self._edit_mode = False
@@ -5037,19 +5068,72 @@ class MinimapBackend:
         close_big_map, _close_big_map_for_editor). set_parked_mode(False) не
         открывает меню обратно и не трогает _big_mode — рекурсии нет.
         """
+        self._reset_ui_typing("menu closed")
         if getattr(self, "_parked_mode", False):
             self.set_parked_mode(False)
+
+    # -- подавление глобальных хоткеев при вводе текста ---------------------- #
+
+    def _reset_ui_typing(self, reason: str = "") -> None:
+        """Сбросить runtime-флаг «пользователь печатает» (в config не пишется)."""
+        if getattr(self, "_ui_typing", False):
+            self._ui_typing = False
+            self._dbg(f"ui typing: off ({reason})" if reason
+                      else "ui typing: off")
+
+    def set_ui_typing(self, value: object) -> bool:
+        """Команда set_typing {value}: подавить глобальные хоткеи на время ввода.
+
+        Пока флаг True, _poll_hotkeys не выполняет действий (M/Y/F8/F9/F12/F1/
+        +/-/F10 и т.д.), но продолжает обновлять _prev, чтобы зажатая клавиша
+        не сработала после отпускания/снятия флага. Сбрасывается при закрытии
+        меню/редактора, скрытии лаунчера и выходе.
+        """
+        if isinstance(value, str):
+            new = value.strip().lower() in ("1", "true", "yes", "on",
+                                            "да", "вкл")
+        else:
+            new = bool(value)
+        old = bool(getattr(self, "_ui_typing", False))
+        self._ui_typing = new
+        if new != old:
+            self._dbg(f"ui typing: {'on' if new else 'off'}")
+        return new
+
+    def request_big_map_focus(self) -> bool:
+        """Команда focus_big_map {}: повторно забрать фокус окну меню.
+
+        Работает только при открытом меню (big_mode) и закрытом редакторе;
+        воркер сам прекращает попытки при закрытии меню/выходе. Если прошлая
+        попытка ещё идёт, _kick_big_map_focus не плодит второй поток.
+        """
+        if self._quitting or self._editor_open or not self._big_mode:
+            self._dbg(
+                f"focus_big_map ignored: big_mode={bool(self._big_mode)} "
+                f"editor={bool(self._editor_open)}")
+            return False
+        self._kick_big_map_focus()
+        return True
 
     def _kick_big_map_focus(self) -> None:
         """Запустить фоновую попытку сделать окно большой карты foreground."""
         if sys.platform != "win32":
             return
+        if getattr(self, "_quitting", False) or \
+                getattr(self, "_editor_open", False):
+            return
+        if not getattr(self, "_big_mode", False):
+            return  # меню не открыто — фокусировать нечего
         if getattr(self, "_focus_worker_running", False):
             return  # предыдущая попытка ещё возится — не плодим потоки
+        # флаг ставим ДО старта потока: два быстрых вызова (открытие меню +
+        # focus_big_map от Electron) не должны запустить два воркера
+        self._focus_worker_running = True
         try:
             threading.Thread(target=self._focus_big_map_worker,
                              name="big-map-focus", daemon=True).start()
         except Exception as exc:
+            self._focus_worker_running = False
             self._dbg(f"big map focus: thread start failed: {exc}")
 
     def _focus_big_map_worker(self) -> None:
@@ -5057,24 +5141,59 @@ class MinimapBackend:
 
         Windows не даёт чужому процессу просто так SetForegroundWindow —
         обходим через AttachThreadInput к потоку текущего foreground-окна.
-        Несколько попыток: Electron может создать/показать окно не сразу.
+        Попыток много и они растянуты (~5 с суммарно: BIG_MAP_FOCUS_DELAYS):
+        Electron может создавать/показывать окно с задержкой, особенно при
+        game_only и без запущенного процесса игры. Если окно уже foreground —
+        не дёргаем Win32 повторно. Останавливаемся, если приложение выходит,
+        меню закрыли или открыт редактор. Успех логируем один раз и выходим.
         """
-        delays = (0.08, 0.12, 0.15, 0.20, 0.25)
         self._focus_worker_running = True
+        delays = tuple(getattr(self, "BIG_MAP_FOCUS_DELAYS", ()) or ())
+        if not delays:
+            delays = tuple(type(self).BIG_MAP_FOCUS_DELAYS)
         try:
             for attempt, delay in enumerate(delays, start=1):
-                time.sleep(delay)
-                if self._quitting or not self._big_mode:
-                    return  # карту уже закрыли — фокус не воруем
-                hwnd = find_top_window(BIG_MAP_WINDOW_TITLE)
+                try:
+                    time.sleep(max(0.0, float(delay)))
+                except (TypeError, ValueError):
+                    time.sleep(0.1)
+                if self._quitting or not self._big_mode or self._editor_open:
+                    return  # карту уже закрыли/выходим — фокус не воруем
+                hwnd = 0
+                try:
+                    hwnd = int(find_top_window(BIG_MAP_WINDOW_TITLE) or 0)
+                except Exception as exc:
+                    self._dbg(
+                        f"big map focus: find failed, try {attempt}: {exc}")
                 if not hwnd:
                     self._dbg(
                         f"big map focus: window not found, try {attempt}")
                     continue
-                if force_window_foreground(hwnd):
+                # окно уже в фокусе — не трогаем SetForegroundWindow/Attach
+                try:
+                    current = int(
+                        ctypes.windll.user32.GetForegroundWindow() or 0)
+                except Exception:
+                    current = 0
+                if current == hwnd:
+                    self._dbg(
+                        f"big map focus: ok (already foreground), "
+                        f"try {attempt}")
+                    return
+                exc_msg = ""
+                try:
+                    focused = bool(force_window_foreground(hwnd))
+                except Exception as exc:
+                    focused = False
+                    exc_msg = str(exc)
+                if focused:
                     self._dbg(f"big map focus: ok, try {attempt}")
                     return
-                self._dbg(f"big map focus: failed, try {attempt}")
+                if exc_msg:
+                    self._dbg(
+                        f"big map focus: failed, try {attempt}: {exc_msg}")
+                else:
+                    self._dbg(f"big map focus: failed, try {attempt}")
             self._dbg("big map focus: giving up")
         finally:
             self._focus_worker_running = False
@@ -7366,18 +7485,45 @@ class MinimapBackend:
 
     @staticmethod
     def _market_mutations(raw: object) -> List[str]:
-        """Активные непустые mutationSlot1..4 + parentMutationSlot1..4.
+        """Все непустые слоты мутаций лота (до 16), в стабильном порядке.
 
-        Stat-аддеры (photosyntheticTissueStatAdder и т.п.) игнорируются.
+        Берутся значения-строки из ВСЕХ ключей, чьё имя (lower) содержит
+        'mutationslot': mutationSlot1..4, parentMutationSlot1..4,
+        elderMutationSlot1A..4A, elderMutationSlot1B..4B (+ любые прочие
+        *MutationSlot* в порядке следования в JSON — на случай новых слотов).
+        Пустые строки, None/null/'unknown' (без учёта регистра) и не-строки
+        пропускаются; stat-аддеры (photosyntheticTissueStatAdder и т.п.) не
+        содержат 'mutationslot' и игнорируются. Дубликаты значений не
+        схлопываются: каждый слот считается отдельно (например, Hemomania
+        в активном слоте и в elder-слоте — это 2 мутации).
         """
         out: List[str] = []
         if not isinstance(raw, dict):
             return out
+        empty_tokens = {"", "none", "null", "unknown", "undefined", "nan",
+                        "n/a", "-", "—"}
+        ordered: List[str] = []
         for prefix in ("mutationSlot", "parentMutationSlot"):
             for index in (1, 2, 3, 4):
-                value = raw.get("%s%d" % (prefix, index))
-                if isinstance(value, str) and value.strip():
-                    out.append(value.strip())
+                ordered.append("%s%d" % (prefix, index))
+        for suffix in ("A", "B"):
+            for index in (1, 2, 3, 4):
+                ordered.append("elderMutationSlot%d%s" % (index, suffix))
+        known = set(ordered)
+        # прочие ключи с 'mutationslot' (если API добавит слоты) — стабильно
+        for key in raw.keys():
+            if isinstance(key, str) and "mutationslot" in key.lower() \
+                    and key not in known:
+                ordered.append(key)
+                known.add(key)
+        for key in ordered:
+            value = raw.get(key)
+            if not isinstance(value, str):
+                continue
+            text = value.strip()
+            if text.lower() in empty_tokens:
+                continue
+            out.append(text)
         return out
 
     def _market_parse_listings(self, payload: dict
@@ -8120,13 +8266,25 @@ class MinimapBackend:
                                or self._editor_open)
         # «+» и «-» в основном ряду (VK_OEM_PLUS/MINUS) плюс NumPad +/-.
         zoom_aliases = {0xBB: (0x6B,), 0xBD: (0x6D,)}
+        typing = bool(getattr(self, "_ui_typing", False))
         for action, name in (self.cfg.data.get("hotkeys") or {}).items():
             vk = vk_for_name(name)
             if vk is None:
                 continue
             aliases = zoom_aliases.get(vk, ()) if action in ("zoom_in", "zoom_out") else ()
-            down = key_down(vk) or any(key_down(alt) for alt in aliases)
-            if down and not self._prev.get(vk) and action in actions:
+            primary_down = bool(key_down(vk))
+            alias_state = {alt: bool(key_down(alt)) for alt in aliases}
+            down = primary_down or any(alias_state.values())
+            was_down = bool(self._prev.get(vk, False))
+            # _prev обновляем ВСЕГДА (и для алиасов), даже когда ввод подавляет
+            # действия: клавиша, зажатая во время печати, не должна сработать
+            # после отпускания или снятия флага.
+            self._prev[vk] = down
+            for alt, alt_down in alias_state.items():
+                self._prev[alt] = alt_down
+            if typing:
+                continue  # пользователь печатает в input/textarea — тишина
+            if down and not was_down and action in actions:
                 allowed = action in always or (
                     action in contextual
                     and (overlay_visible or self._game_foreground()))
@@ -8144,7 +8302,6 @@ class MinimapBackend:
                         actions[action]()
                     except Exception as exc:
                         sys.stderr.write(f"hotkey {name}: {exc}\n")
-            self._prev[vk] = down
         try:
             self.root.after(50, self._poll_hotkeys)
         except Exception:
@@ -8164,6 +8321,7 @@ class MinimapBackend:
         # редактор и режим правки закрываются вместе с приложением
         self._editor_open = False
         self._edit_mode = False
+        self._reset_ui_typing("quit")
         self._save_view_if_needed(force=True)
         self._persist_geometry()
         self.cfg.save()
@@ -8189,6 +8347,7 @@ class MinimapBackend:
     def _shutdown(self) -> None:
         already = self._quitting
         self._quitting = True
+        self._reset_ui_typing("shutdown")
         self._big_prev_hwnd = 0
         self._focus_restore_gen = int(
             getattr(self, "_focus_restore_gen", 0) or 0) + 1
