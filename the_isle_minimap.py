@@ -1157,7 +1157,7 @@ CAPTION_H = 24
 # рендерере Electron (2 колонки, не масштабируется с size окна карты).
 # rows = ceil(stats/2): 1 ряд -> 45 px, 2 ряда -> 71 px.
 PANEL_HEIGHTS = {1: 45, 2: 71}
-APP_VERSION = "2.23.19-beta.1"
+APP_VERSION = "2.23.20-beta.1"
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 
 DEFAULT_UA = (
@@ -4766,6 +4766,14 @@ class MinimapBackend:
             self._stop_map()
 
     def toggle_visible(self) -> None:
+        # game_only: F8 is an in-game show/hide hotkey. Outside the focused
+        # game it must not toggle the state (so returning to the game does not
+        # unexpectedly turn the minimap/HUD on or off). The launcher CTA still
+        # works to pre-arm the map for the next game session.
+        if bool(self.ui.get("game_only")) and not self._big_mode \
+                and not self._edit_mode and not self._game_foreground():
+            self._dbg("toggle_visible ignored: game_only, game not foreground")
+            return
         if self.map_started:
             self._stop_map()
         else:
@@ -4777,10 +4785,13 @@ class MinimapBackend:
                 and not self._game_foreground():
             self._dbg("interactive ignored: game_only, game not foreground")
             return
+        was = bool(self._edit_mode)
         self._edit_mode = value
         self._update_visibility()
         self.render()
         self._write_launcher_state()
+        if was and not value:
+            self._restore_menu_focus()
 
     def toggle_interactive(self) -> None:
         self._toggle_edit_mode()
@@ -4790,6 +4801,7 @@ class MinimapBackend:
                 and not self._game_foreground():
             self._dbg("F9 ignored: game_only, game not foreground")
             return
+        was = bool(self._edit_mode)
         self._edit_mode = not self._edit_mode
         if self._edit_mode and not self.map_started:
             self.map_started = True
@@ -4797,6 +4809,11 @@ class MinimapBackend:
         self.render()
         self._write_launcher_state()
         self._write_launcher_preview()
+        if was and not self._edit_mode:
+            # F9 view mode ended: give focus back to the game (it was in the
+            # foreground when F9 was pressed). Keeps keyboard/mouse in game and
+            # game_only overlays visible after leaving F9.
+            self._restore_menu_focus()
 
     def _hotkey_edit_mode(self) -> None:
         if not self._edit_mode and bool(self.ui.get("game_only")) \
